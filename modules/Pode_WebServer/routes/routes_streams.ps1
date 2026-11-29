@@ -426,3 +426,56 @@ function Invoke-RouteMediaMtxProxy {
     } finally { Close-HttpResponse -Response $response }
     return
 }
+
+# API: GET /api/external-streams
+# The RUNNING external streams (OBS publishing over WHIP to this server's mediamtx) with
+# their playback URLs, plus the WHIP address to put in OBS. Read by help.html and the
+# kiosk push panel. One loopback mediamtx API call (1.5 s cap), so it stays on the fast lane.
+function Invoke-RouteExternalStreams {
+    # GET /api/external-streams
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        # Address viewers and OBS must use: the one the browser reached us on, unless that
+        # is a loopback name (then this server's LAN address, so OBS on another PC works).
+        $hostName = [string]$request.Url.Host
+        if ([string]::IsNullOrWhiteSpace($hostName) -or $hostName -eq 'localhost' -or $hostName -like '127.*' -or $hostName -eq '::1' -or $hostName -eq '[::1]') {
+            $hostName = ''
+            try {
+                $lan = Get-ServerLanUrl
+                if ($lan) { $hostName = ([Uri]$lan).Host }
+            } catch { }
+            if (-not $hostName) { $hostName = 'localhost' }
+        }
+
+        $states = Get-MediaMtxPathStates
+        $avail  = Get-ExternalStreamAvailability -PathStates $states -HavePathStates
+        $streams = @()
+        if ($avail.Available) {
+            $known = @(Get-KnownHeadsetsCached)
+            $streams = @(Get-ExternalStreams -PathStates $states -KnownHeadsets $known | ForEach-Object {
+                $u = Get-ExternalStreamUrls -Name $_.Name -HostName $hostName
+                [ordered]@{
+                    name      = $_.Name
+                    source    = $_.Source
+                    readers   = $_.Readers
+                    readyTime = $_.ReadyTime
+                    urls      = if ($u) { [ordered]@{ whep = $u.Whep; rtsp = $u.Rtsp; hls = $u.Hls; player = $u.Player } } else { $null }
+                }
+            })
+        }
+        $body = [ordered]@{
+            ok           = $true
+            available    = [bool]$avail.Available
+            reason       = [string]$avail.Reason
+            whipTemplate = "http://${hostName}:$($global:mediamtxWebrtcPort)/<name>/whip"
+            host         = $hostName
+            streams      = $streams
+        }
+        Send-JsonResponse -Response $response -Body $body -Depth 6
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' }
+    } finally { Close-HttpResponse -Response $response }
+    return
+}

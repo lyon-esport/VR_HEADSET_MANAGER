@@ -213,6 +213,9 @@
         NoFiles     = "Aucun fichier de log trouve dans '{0}'."
         Opening     = "Ouverture du fichier de log : {0}"
         Cancel      = "`t 0. Annuler"
+        BundleBuilding = "Creation du zip des logs pour le support..."
+        BundleDone     = "Zip de support cree : {0} ({1} fichiers, {2} Mo). Envoyez ce fichier pour analyse."
+        BundleFailed   = "Echec du zip de support : {0}"
     }
     # Open-File
     FileNotExist = "Le fichier '{0}' n'existe pas."
@@ -574,7 +577,11 @@
         ActionShutdown      = "  H. Eteindre le PC kiosk (kiosks avances)"
         ActionDelete        = "  D. Supprimer"
         ActionCancel        = "  0. Annuler"
-        PushUrlPrompt       = "Entrez l'URL a envoyer (ou W pour un mur de casques personnalise) : "
+        PushUrlPrompt       = "Entrez l'URL a envoyer (ou W pour un mur de casques personnalise, S pour un flux OBS en direct) : "
+        ExternalStreamsHeader      = "Flux externes en direct (OBS en WHIP) :"
+        ExternalStreamsNone        = "Aucun flux externe en direct. Dans OBS : Parametres > Stream, Service WHIP, Serveur http://<ce PC>:<port WebRTC>/<nom>/whip"
+        ExternalStreamsPick        = "Numero du flux a envoyer (vide = annuler)"
+        ExternalStreamsUnavailable = "Les flux externes ne sont pas disponibles ({0})."
         PushWallIdsPrompt   = "IDs des casques dans l'ordre d'affichage, separes par des virgules (vide = tous) : "
         LocalhostWarning    = "Cette URL utilise 'localhost', qui pointe vers l'ecran kiosk lui-meme, pas vers ce PC. URL suggeree : {0}"
         LocalhostConfirm    = "Utiliser l'URL suggeree a la place ? (O/N) : "
@@ -1325,6 +1332,7 @@
         FilesConfig       = "Modifier config.json"
         FilesExport       = "Exporter le registre des casques (CSV)"
         FilesLogPick      = "Ouvrir un fichier de log"
+        FilesBundle       = "Creer un zip des logs pour le support (2 derniers jours)"
         QualityTitle      = "AUTOMATISATION DE LA QUALITE VIDEO"
         BenchmarkTitle    = "BENCHMARK DES FLUX"
     }

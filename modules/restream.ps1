@@ -464,12 +464,149 @@ function Get-MediaMtxPathStates {
         if (-not $item -or -not $item.name) { continue }
         $source = ''
         if ($item.source -and $item.source.type) { $source = [string]$item.source.type }
+        # Readers / ReadyTime: used by the external stream list (Get-ExternalStreams).
+        $readyTime = ''
+        if ($item.PSObject.Properties.Name -contains 'availableTime' -and $item.availableTime) { $readyTime = [string]$item.availableTime }
+        elseif ($item.PSObject.Properties.Name -contains 'readyTime' -and $item.readyTime) { $readyTime = [string]$item.readyTime }
+        $readers = 0
+        if ($item.PSObject.Properties.Name -contains 'readers' -and $item.readers) { $readers = @($item.readers).Count }
         $states[[string]$item.name] = @{
-            Ready  = ([bool]$item.available -or [bool]$item.ready)
-            Source = $source
+            Ready     = ([bool]$item.available -or [bool]$item.ready)
+            Source    = $source
+            Readers   = [int]$readers
+            ReadyTime = $readyTime
         }
     }
     return $states
+}
+
+
+function Test-ExternalStreamName {
+    <#
+    .SYNOPSIS
+    $true when a text is an acceptable external stream name (a mediamtx path a remote OBS
+    publishes to over WHIP): letters, digits and _ . ~ - only, 1 to 64 characters.
+    .EXAMPLE
+    Test-ExternalStreamName -Name 'obs_stage'    # -> $true
+    #>
+    param([string]$Name)
+    if ([string]::IsNullOrEmpty($Name)) { return $false }
+    return ($Name -cmatch '^[A-Za-z0-9_.~-]{1,64}$')
+}
+
+
+function Get-ExternalStreamAvailability {
+    <#
+    .SYNOPSIS
+    Whether this server can receive an external stream (OBS over WHIP) right now:
+    @{ Available; Reason }. Reason is '' when available, else 'disabled' (mediamtx off),
+    'localwindow' (capture mode LocalWindow: mediamtx has no catch-all path, so WHIP is
+    refused) or 'down' (the mediamtx API does not answer). Pass -PathStates when a
+    Get-MediaMtxPathStates result is already at hand. Never throws.
+    .EXAMPLE
+    (Get-ExternalStreamAvailability).Reason
+    #>
+    param(
+        [object]$PathStates = $null,
+        [switch]$HavePathStates
+    )
+    if (-not $global:mediamtxEnabled) { return @{ Available = $false; Reason = 'disabled' } }
+    if ($global:CaptureMode -eq 'LocalWindow') { return @{ Available = $false; Reason = 'localwindow' } }
+    $states = $PathStates
+    if (-not $HavePathStates) { $states = Get-MediaMtxPathStates }
+    if ($null -eq $states) { return @{ Available = $false; Reason = 'down' } }
+    return @{ Available = $true; Reason = '' }
+}
+
+
+function Get-ExternalStreams {
+    <#
+    .SYNOPSIS
+    The RUNNING external streams: mediamtx paths published by something other than VRHM
+    (typically OBS over WHIP), as @(@{ Name; Source; Readers; ReadyTime }), sorted by name.
+
+    .DESCRIPTION
+    A path is external when it is ready and its name is not a headset stream name
+    (ConvertTo-RestreamPathName of a registered headset), not a recording preview
+    (playback_*) and not a catch-all entry (all, all_others, ~...). Reads ONE
+    Get-MediaMtxPathStates unless -PathStates is given. @() when mediamtx is down or
+    nothing external is published. Never throws. Wrap the call in @().
+
+    .EXAMPLE
+    @(Get-ExternalStreams) | ForEach-Object { $_.Name }
+    #>
+    param(
+        [object]$PathStates = $null,
+        [object[]]$KnownHeadsets = $null
+    )
+    try {
+        $states = $PathStates
+        if ($null -eq $states) { $states = Get-MediaMtxPathStates }
+        if ($null -eq $states) { return @() }
+
+        $headsetPaths = @{}
+        $rows = $KnownHeadsets
+        if ($null -eq $rows -and (Get-Command Get-KnownHeadsets -ErrorAction SilentlyContinue)) {
+            $rows = @(Get-KnownHeadsets)
+        }
+        foreach ($h in @($rows)) {
+            if (-not $h -or -not $h.Name) { continue }
+            try { $headsetPaths[(ConvertTo-RestreamPathName -HeadsetName ([string]$h.Name))] = $true } catch { }
+        }
+
+        $list = New-Object System.Collections.Generic.List[object]
+        foreach ($name in @($states.Keys)) {
+            $n = [string]$name
+            if ($headsetPaths.ContainsKey($n.ToLower())) { continue }
+            if ($n -like 'playback_*' -or $n -eq 'all' -or $n -eq 'all_others' -or $n.StartsWith('~')) { continue }
+            $s = $states[$name]
+            if (-not $s -or -not $s.Ready) { continue }
+            $list.Add(@{
+                Name      = $n
+                Source    = [string]$s.Source
+                Readers   = [int]$s.Readers
+                ReadyTime = [string]$s.ReadyTime
+            })
+        }
+        $sorted = @($list | Sort-Object { $_.Name })
+        return $sorted
+    } catch {
+        return @()
+    }
+}
+
+
+function Get-ExternalStreamUrls {
+    <#
+    .SYNOPSIS
+    The URLs of one external stream: @{ Whip; Whep; Rtsp; Hls; Player }. Whip is where OBS
+    publishes (Settings > Stream > Service WHIP), Whep the browser playback endpoint, Player
+    the VRHM page that plays it full screen (what a kiosk is pushed to). -HostName is the
+    address viewers use; default = this server's LAN address (Get-ServerLanUrl), else
+    localhost. $null for an invalid name. Never throws.
+    .EXAMPLE
+    (Get-ExternalStreamUrls -Name 'obs_stage').Whip   # -> http://192.168.1.37:8889/obs_stage/whip
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$HostName = ''
+    )
+    if (-not (Test-ExternalStreamName -Name $Name)) { return $null }
+    $h = $HostName
+    if ([string]::IsNullOrWhiteSpace($h)) {
+        $lan = $null
+        try { if (Get-Command Get-ServerLanUrl -ErrorAction SilentlyContinue) { $lan = Get-ServerLanUrl } } catch { }
+        if ($lan) { try { $h = ([Uri]$lan).Host } catch { $h = '' } }
+        if ([string]::IsNullOrWhiteSpace($h)) { $h = 'localhost' }
+    }
+    $enc = [Uri]::EscapeDataString($Name)
+    return @{
+        Whip   = "http://${h}:$($global:mediamtxWebrtcPort)/$Name/whip"
+        Whep   = "http://${h}:$($global:mediamtxWebrtcPort)/$Name/whep"
+        Rtsp   = "rtsp://${h}:$($global:mediamtxRtspPort)/$Name"
+        Hls    = "http://${h}:$($global:mediamtxHlsPort)/$Name/index.m3u8"
+        Player = "http://${h}:$($global:WebServer_port)/stream_player.html?path=$enc"
+    }
 }
 
 

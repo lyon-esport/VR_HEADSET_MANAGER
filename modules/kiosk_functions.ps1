@@ -484,6 +484,23 @@ function Get-KioskWallUrl {
     return $url
 }
 
+function Get-KioskStreamUrl {
+    <#
+    .SYNOPSIS
+    URL to push to a kiosk so it plays ONE external stream (OBS over WHIP) full screen:
+    the stream_player.html page of this server for that mediamtx path. Console counterpart
+    of the "Live stream (OBS)" select on kiosk_screens.html. Falls back to localhost when
+    no LAN address is found, so the caller's Resolve-LocalhostReplacement guard still
+    applies. $null for an invalid stream name.
+    .EXAMPLE
+    Get-KioskStreamUrl -Name 'obs_stage'   # -> http://192.168.1.37:8080/stream_player.html?path=obs_stage
+    #>
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $u = Get-ExternalStreamUrls -Name $Name
+    if (-not $u) { return $null }
+    return $u.Player
+}
+
 
 # Get-KioskCommandFolder and ConvertTo-KioskIpToken were removed here.
 #

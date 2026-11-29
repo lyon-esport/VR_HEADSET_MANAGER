@@ -600,7 +600,15 @@
       <div class="panel-title">Push New Link to Kiosk Screens</div>
       <div class="launcher-modal-desc">Tick the screens in the table below, then push a link or stop their kiosk session.</div>
       <div class="launcher-modal-desc">For twitch streams use <a href="https://pwn.sh/tools/getstream.html" target="_blank" rel="noopener">this link</a> to get a clean feed.</div>
-      <div class="form-row">
+      <div class="form-row" id="push-ext-stream-row">
+        <label for="push-ext-stream" style="min-width:0">Live stream (OBS)</label>
+        <select id="push-ext-stream" disabled title="Streams sent to this server from OBS (WHIP). See Help > External streams.">
+          <option value="">No live stream</option>
+        </select>
+        <button class="btn" id="push-ext-stream-refresh" type="button" title="Refresh the list of live streams">&#x21bb;</button>
+        <span id="push-ext-stream-note" style="font-size:11px;color:#888"></span>
+      </div>
+      <div class="form-row" id="push-cast-all-row">
         <label class="cast-all-row" for="push-cast-all">
           <input type="checkbox" id="push-cast-all">
           All headsets in a wall (follows the headset list automatically)
@@ -1308,6 +1316,10 @@
       var overlayOff = !document.getElementById('push-headset-overlay').checked;
       var base = window.location.protocol + '//' + window.location.host;
       var url;
+      // An external stream (OBS over WHIP) wins over the headset selection.
+      if (extStreamSel) {
+        return base + '/stream_player.html?path=' + encodeURIComponent(extStreamSel);
+      }
       if (castAll) {
         url = base + '/?hidetopbar=1';
         if (overlayOff) { url += '&nooverlay=1'; }
@@ -1335,7 +1347,10 @@
     // Single refresh point after any change to the selection (does NOT save prefs).
     function updateCastUi() {
       var castUrl = getCastUrl();
-      document.getElementById('push-headset-overlay-row').style.display = castUrl ? 'flex' : 'none';
+      var streamMode = !!extStreamSel;
+      document.getElementById('push-headset-list').classList.toggle('cast-list-off', castAll || streamMode);
+      document.getElementById('push-cast-all-row').classList.toggle('cast-list-off', streamMode);
+      document.getElementById('push-headset-overlay-row').style.display = (castUrl && !streamMode) ? 'flex' : 'none';
       document.getElementById('push-url-preview-row').style.display = castUrl ? 'flex' : 'none';
       document.getElementById('push-url-preview').value = castUrl || '';
       if (castUrl) { document.getElementById('push-url-input').value = ''; }
@@ -1357,6 +1372,51 @@
     });
 
     document.getElementById('push-headset-overlay').addEventListener('change', updateCastUi);
+
+    // ── External streams (OBS over WHIP) ──────────────────────────────────
+    // GET /api/external-streams lists the RUNNING ones. Selecting one makes the push
+    // target stream_player.html?path=<name>. Not saved: streams come and go.
+    var extStreamSel = '';
+    var EXT_STREAM_REASONS = {
+      disabled: 'MediaMTX disabled',
+      localwindow: 'not available in Local window capture mode',
+      down: 'MediaMTX not answering'
+    };
+    function loadExternalStreamsForCast() {
+      return fetch('/api/external-streams', { cache: 'no-store' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          var sel  = document.getElementById('push-ext-stream');
+          var note = document.getElementById('push-ext-stream-note');
+          var list = (d && d.available && d.streams) ? d.streams : [];
+          var names = list.map(function(s) { return s.name; });
+          // A selected stream that stopped stays selected (the player waits for it) but is flagged.
+          sel.innerHTML = '';
+          var none = document.createElement('option');
+          none.value = '';
+          none.textContent = names.length ? '- none (use headsets or a link) -' : 'No live stream';
+          sel.appendChild(none);
+          var all = names.slice();
+          if (extStreamSel && all.indexOf(extStreamSel) < 0) { all.push(extStreamSel); }
+          all.forEach(function(n) {
+            var o = document.createElement('option');
+            o.value = n;
+            o.textContent = n + (names.indexOf(n) < 0 ? ' (stopped)' : '');
+            sel.appendChild(o);
+          });
+          sel.value = extStreamSel;
+          sel.disabled = all.length === 0;
+          note.textContent = (d && !d.available) ? (EXT_STREAM_REASONS[d.reason] || 'not available') : '';
+        })
+        .catch(function() {
+          document.getElementById('push-ext-stream-note').textContent = 'could not load the live streams';
+        });
+    }
+    document.getElementById('push-ext-stream').addEventListener('change', function() {
+      extStreamSel = this.value || '';
+      updateCastUi();
+    });
+    document.getElementById('push-ext-stream-refresh').addEventListener('click', loadExternalStreamsForCast);
 
     (function bindCastList() {
       var box = document.getElementById('push-headset-list');
@@ -2199,6 +2259,7 @@
 
     kioskPoller = VRHM.poll(fetchKiosks, { intervalMs: 4000, maxBackoffMs: 30000 });
     loadHeadsetsForCast();
+    VRHM.poll(loadExternalStreamsForCast, { intervalMs: 10000, maxBackoffMs: 30000 });
   </script>
 </body>
 </html>

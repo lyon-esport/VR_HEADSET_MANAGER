@@ -221,6 +221,8 @@ $script:SlowRoutes = @{
     '/api/scrcpy-check-update'           = $true
     '/api/gpu-list'                      = $true   # WMI + perf counters
     '/api/wifi-detect'                   = $true   # netsh
+    '/api/logs/bundle'                   = $true   # zip of the recent logs, seconds
+    '/api/logs/search'                   = $true   # scans a whole log file, bounded 45 s
     '/api/kiosks/scan'                   = $true   # subnet sweep
     '/api/kiosks/push'                   = $true   # CDP over HTTP
     '/api/kiosks/kill-browser'           = $true
@@ -545,6 +547,7 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/headsets/discovered',               'Invoke-RouteHeadsetsDiscovered')
     ,@('POST',  '/api/headsets/discovered/forget',        'Invoke-RouteHeadsetsDiscoveredForget')
     ,@('POST',  '/api/restartmediamtx',                   'Invoke-RouteRestartmediamtx')
+    ,@('GET',   '/api/external-streams',                  'Invoke-RouteExternalStreams')
     ,@('POST',  '/api/app-shutdown',                      'Invoke-RouteAppShutdown')
     ,@('POST',  '/api/app-restart',                       'Invoke-RouteAppRestart')
     ,@('POST',  '/api/host-shutdown',                     'Invoke-RouteHostShutdown')
@@ -561,6 +564,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/openfolder',                        'Invoke-RouteOpenfolder')
     ,@('POST',  '/api/browse-folder',                     'Invoke-RouteBrowseFolder')
     ,@('GET',   '/api/logs/sources',                      'Invoke-RouteLogsSources')
+    ,@('GET',   '/api/logs/bundle',                       'Invoke-RouteLogsBundle')
+    ,@('GET',   '/api/logs/search',                       'Invoke-RouteLogsSearch')
     ,@('GET',   '/api/logs',                              'Invoke-RouteLogs')
     ,@('GET',   '/api/version',                           'Invoke-RouteVersion')
     ,@('GET',   '/api/appinfo',                           'Invoke-RouteAppinfo')

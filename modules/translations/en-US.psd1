@@ -215,6 +215,9 @@
         NoFiles     = "No log files found in '{0}'."
         Opening     = "Opening log file: {0}"
         Cancel      = "`t 0. Cancel"
+        BundleBuilding = "Building the support zip of the logs..."
+        BundleDone     = "Support zip created: {0} ({1} files, {2} MB). Send this file for analysis."
+        BundleFailed   = "Support zip failed: {0}"
     }
     # Open-File
     FileNotExist = "The file '{0}' does not exist."
@@ -574,7 +577,11 @@
         ActionShutdown      = "  H. Shut down the kiosk PC (advanced kiosks)"
         ActionDelete        = "  D. Delete"
         ActionCancel        = "  0. Cancel"
-        PushUrlPrompt       = "Enter URL to push (or W for a custom headset wall): "
+        PushUrlPrompt       = "Enter URL to push (or W for a custom headset wall, S for a live OBS stream): "
+        ExternalStreamsHeader      = "Live external streams (OBS over WHIP):"
+        ExternalStreamsNone        = "No external stream is live. In OBS: Settings > Stream, Service WHIP, Server http://<this PC>:<WebRTC port>/<name>/whip"
+        ExternalStreamsPick        = "Stream number to push (empty = cancel)"
+        ExternalStreamsUnavailable = "External streams are not available ({0})."
         PushWallIdsPrompt   = "Headset IDs in display order, comma separated (empty = all headsets): "
         LocalhostWarning    = "This URL uses 'localhost', which resolves to the kiosk screen itself, not this PC. Suggested URL: {0}"
         LocalhostConfirm    = "Use the suggested URL instead? (Y/N): "
@@ -1325,6 +1332,7 @@
         FilesConfig       = "Edit config.json"
         FilesExport       = "Export the headset registry (CSV)"
         FilesLogPick      = "Open a log file"
+        FilesBundle       = "Create a support zip of the logs (last 2 days)"
         QualityTitle      = "VIDEO QUALITY AUTOMATION"
         BenchmarkTitle    = "STREAM BENCHMARK"
     }

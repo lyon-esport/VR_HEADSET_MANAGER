@@ -422,3 +422,123 @@ function Get-LogTail {
         $fs.Close()
     }
 }
+
+
+function Find-LogLines {
+    <#
+    .SYNOPSIS
+    Searches ONE log file of the log folder: lines containing a text (or matching a regex)
+    and/or inside a time window, as a hashtable with the matching lines.
+
+    .DESCRIPTION
+    Remote debugging counterpart of Get-LogTail, which only sees the end of a file: the main
+    log of a busy day is several MB and an event of the morning is far before its last 2000
+    lines. Reads the file forward with shared access (it may still be written).
+
+    Time window: -From / -To accept 'HH:mm', 'HH:mm:ss' or 'yyyy-MM-dd HH:mm[:ss]'. A time
+    without a date takes the date in the file name (log_2026-11-29.txt), else the date of the
+    file's last write. A line's time is its leading 'yyyy-MM-dd HH:mm:ss' stamp; a line with
+    no stamp (stack trace, continuation, untimestamped log) takes the last stamp seen above
+    it, and lines before the first stamp count as inside the window.
+
+    -Text is a plain, case-insensitive text unless -Regex. Without -Text every line of the
+    window matches. The LAST -MaxLines matches are kept. The scan stops after -TimeoutSec
+    (Partial = $true) so a huge file cannot hold the slow lane for minutes.
+
+    Returns @{Ok;Error;File;Scanned;Matched;Partial;Lines}; never throws.
+
+    .EXAMPLE
+    (Find-LogLines -Name 'log_2026-11-29.txt' -Text 'slow request' -From '11:40' -To '11:55').Lines
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$Text = '',
+        [switch]$Regex,
+        [string]$From = '',
+        [string]$To = '',
+        [int]$MaxLines = 500,
+        [ValidateSet('ansi', 'utf8')][string]$Encoding = 'utf8',
+        [int]$TimeoutSec = 45,
+        [string]$Folder = $global:logFolder
+    )
+
+    $result = @{ Ok = $false; Error = ''; File = $Name; Scanned = 0; Matched = 0; Partial = $false; Lines = @() }
+    try {
+        if (-not $Folder) { $result.Error = 'no log folder'; return $result }
+        if ($MaxLines -lt 1) { $MaxLines = 1 }
+        if ($MaxLines -gt 5000) { $MaxLines = 5000 }
+        if ([System.IO.Path]::GetFileName($Name) -ne $Name) { $result.Error = 'invalid file'; return $result }
+        $fullPath = Test-RequestPath -Path (Join-Path $Folder $Name) -Root $Folder
+        if (-not $fullPath -or -not (Test-Path -LiteralPath $fullPath -PathType Leaf)) { $result.Error = 'file not found'; return $result }
+
+        # Date used for a bare HH:mm: the one in the file name, else the last write date.
+        $baseDate = (Get-Item -LiteralPath $fullPath).LastWriteTime.Date
+        if ($Name -match '(\d{4}-\d{2}-\d{2})') {
+            $baseDate = [DateTime]::ParseExact($matches[1], 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+        }
+        $parseWhen = {
+            param([string]$s)
+            $s = $s.Trim()
+            if (-not $s) { return $null }
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $d = [DateTime]::MinValue
+            foreach ($fmt in @('yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd HH:mm', 'yyyy-MM-ddTHH:mm:ss', 'yyyy-MM-ddTHH:mm')) {
+                if ([DateTime]::TryParseExact($s, $fmt, $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d)) { return $d }
+            }
+            foreach ($fmt in @('HH:mm:ss', 'HH:mm', 'H:mm')) {
+                if ([DateTime]::TryParseExact($s, $fmt, $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d)) { return $baseDate.Add($d.TimeOfDay) }
+            }
+            throw "unreadable time '$s'"
+        }
+        $fromT = & $parseWhen $From
+        $toT   = & $parseWhen $To
+        # A bare 'to' minute includes the whole minute.
+        if ($toT -and $To.Trim() -match '^\d{1,2}:\d{2}$|\d{2}:\d{2}$' -and $To.Trim() -notmatch ':\d{2}:\d{2}$') { $toT = $toT.AddSeconds(59) }
+
+        $matcher = $null
+        if ($Text) {
+            $pattern = if ($Regex) { $Text } else { [regex]::Escape($Text) }
+            $matcher = New-Object System.Text.RegularExpressions.Regex($pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        }
+        $stampRx = New-Object System.Text.RegularExpressions.Regex('^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})')
+
+        $encoder = if ($Encoding -eq 'utf8') { [System.Text.Encoding]::UTF8 } else { [System.Text.Encoding]::Default }
+        $ring    = New-Object 'System.Collections.Generic.Queue[string]'
+        $current = $null
+        $sw      = [System.Diagnostics.Stopwatch]::StartNew()
+        $fs = [System.IO.File]::Open($fullPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+              [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        try {
+            $reader = New-Object System.IO.StreamReader($fs, $encoder, $true, 65536)
+            while ($null -ne ($line = $reader.ReadLine())) {
+                $result.Scanned++
+                if (($result.Scanned % 20000) -eq 0 -and $sw.Elapsed.TotalSeconds -gt $TimeoutSec) {
+                    $result.Partial = $true
+                    break
+                }
+                if ($fromT -or $toT) {
+                    $m = $stampRx.Match($line)
+                    if ($m.Success) {
+                        $t = [DateTime]::MinValue
+                        if ([DateTime]::TryParse($m.Groups[1].Value.Replace('T', ' '), [System.Globalization.CultureInfo]::InvariantCulture,
+                                [System.Globalization.DateTimeStyles]::None, [ref]$t)) { $current = $t }
+                    }
+                    if ($current) {
+                        if ($toT -and $current -gt $toT) { break }   # stamps only grow: nothing later can match
+                        if ($fromT -and $current -lt $fromT) { continue }
+                    }
+                }
+                if ($matcher -and -not $matcher.IsMatch($line)) { continue }
+                $result.Matched++
+                $ring.Enqueue($line)
+                if ($ring.Count -gt $MaxLines) { [void]$ring.Dequeue() }
+            }
+        } finally { $fs.Dispose() }
+
+        $result.Lines = $ring.ToArray()
+        $result.Ok    = $true
+    } catch {
+        $result.Error = $_.Exception.Message
+    }
+    return $result
+}

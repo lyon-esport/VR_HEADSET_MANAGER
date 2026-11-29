@@ -227,6 +227,90 @@ function Invoke-RouteLogs {
     return
 }
 
+# API: GET /api/logs/search?file=<id>&q=<text>&regex=1&from=HH:mm&to=HH:mm&max=500
+# Lines of ONE log file containing a text and/or inside a time window (Find-LogLines,
+# logging.ps1). /api/logs only sees the end of a file; this reaches any time of the day.
+# 'file' must be an id from /api/logs/sources (default: newest main log). Slow lane: a
+# large file takes seconds to scan (bounded at 45 s, 'partial' then true).
+function Invoke-RouteLogsSearch {
+    # GET /api/logs/search
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+
+    try {
+        $q       = [System.Web.HttpUtility]::ParseQueryString($request.Url.Query)
+        $sources = @(Get-LogSources)
+        $source  = $null
+        if ($q['file']) { $source = $sources | Where-Object { $_.Id -eq $q['file'] } | Select-Object -First 1 }
+        else { $source = $sources | Where-Object { $_.Type -eq 'main' } | Select-Object -First 1 }
+        if (-not $source) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'unknown file' } -StatusCode 404
+            return
+        }
+        $max = 500
+        if ($q['max'] -and $q['max'] -match '^\d{1,4}$') { $max = [int]$q['max'] }
+        $text = [string]$q['q']
+        if ($text.Length -gt 200) { $text = $text.Substring(0, 200) }
+
+        $r = Find-LogLines -Name $source.Id -Text $text -Regex:($q['regex'] -eq '1') `
+                -From ([string]$q['from']) -To ([string]$q['to']) -MaxLines $max -Encoding $source.Encoding
+        $status = if ($r.Ok) { 200 } else { 400 }
+        Send-JsonResponse -Response $response -StatusCode $status -Body @{
+            ok = $r.Ok; error = $r.Error; file = $source.Id; scanned = $r.Scanned
+            matched = $r.Matched; partial = $r.Partial; lines = @($r.Lines)
+        }
+    } catch {
+        Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: GET /api/logs/bundle?days=2  (1..30 days, or days=all = every file, full content)
+# Builds a support zip of the recent logs (New-LogBundle, log_bundle.ps1) and sends it as a
+# download. Slow lane: reading and compressing tens of MB takes seconds.
+function Invoke-RouteLogsBundle {
+    # GET /api/logs/bundle
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    $aborted  = $false
+
+    try {
+        $q    = [System.Web.HttpUtility]::ParseQueryString($request.Url.Query)
+        $days = 2
+        # days=all (or 0): every log file of the folder, full content (can be large).
+        if ($q['days'] -eq 'all') { $days = 0 }
+        elseif ($q['days'] -and $q['days'] -match '^\d{1,2}$') { $days = [int]$q['days'] }
+        if ($days -lt 0) { $days = 0 }
+        if ($days -gt 30) { $days = 30 }
+
+        $bundle = New-LogBundle -Days $days
+        if (-not $bundle.Ok) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = $bundle.Error } -StatusCode 500
+            return
+        }
+        $response.StatusCode      = 200
+        $response.ContentType     = 'application/zip'
+        $response.ContentLength64 = [long]$bundle.SizeBytes
+        $response.Headers.Add('Content-Disposition', 'attachment; filename="' + $bundle.Name + '"')
+        $response.Headers.Add('Cache-Control', 'no-store')
+        $fs = [System.IO.File]::Open($bundle.Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        try { $fs.CopyTo($response.OutputStream, 81920) } finally { $fs.Dispose() }
+    } catch {
+        if (Test-HttpClientAbort -Exception $_.Exception) {
+            Write-Log ("Web server: log bundle download aborted by the client") -Level DEBUG
+        } else {
+            Write-Log ("Web server: log bundle failed: " + $_.Exception.Message) -Level WARNING
+        }
+        $aborted = $true
+        try { $response.Abort() } catch {}
+    } finally {
+        if (-not $aborted) { Close-HttpResponse -Response $response }
+    }
+    return
+}
+
 # API: GET /api/version  - returns the application version string from version.txt
 function Invoke-RouteVersion {
     # GET /api/version

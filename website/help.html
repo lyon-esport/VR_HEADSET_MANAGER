@@ -403,6 +403,28 @@
         <div id="stream-links-body"><div class="stream-status-txt">Loading...</div></div>
       </div>
 
+      <!-- External streams: OBS publishing to this server over WHIP -->
+      <div class="card" style="margin-bottom:10px">
+        <div class="stream-header">
+          <div class="stream-header-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/>
+            </svg>
+            <span>External streams &mdash; OBS (WHIP)</span>
+          </div>
+          <button class="stream-refresh-btn" id="btn-refresh-ext-streams">Refresh</button>
+        </div>
+        <div class="stream-status-txt" id="ext-streams-howto">
+          Send a live OBS output to this server: in OBS, <b>Settings &gt; Stream</b>, Service <b>WHIP</b>,
+          Server = the address below with <code>&lt;name&gt;</code> replaced by a name of your choice
+          (letters, digits, <code>_ . ~ -</code>; not a headset name), Bearer Token empty.
+          In <b>Settings &gt; Output</b> set the keyframe interval to 1 s. Start Streaming: the stream appears below
+          and can be pushed to a kiosk from the Kiosk Screens page.
+        </div>
+        <div id="ext-streams-whip"></div>
+        <div id="ext-streams-body"><div class="stream-status-txt">Loading...</div></div>
+      </div>
+
       <!-- MediaMTX API debug links -->
       <div class="card table-scroll">
         <table class="link-table">
@@ -471,15 +493,32 @@
     <!-- Live logs -->
     <section class="section logs-section">
       <div class="section-title">Live Logs</div>
-      <button class="action-btn" id="btn-open-logs" style="margin-bottom:8px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin-bottom:8px">
+      <button class="action-btn" id="btn-open-logs">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
         </svg>
         <div>
           <div>Open Logs Folder</div>
-          <div class="btn-desc">Opens in Explorer</div>
+          <div class="btn-desc">Opens in Explorer on the server</div>
         </div>
       </button>
+      <button class="action-btn" id="btn-log-bundle" title="One zip with the recent logs, a summary (version, headsets, processes, load) and the config without passwords. Send it for analysis.">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+        <div>
+          <div>Download logs for support</div>
+          <div class="btn-desc">Zip of the logs + summary, to this PC</div>
+        </div>
+      </button>
+      <select class="logs-select" id="log-bundle-days" title="How many days of logs to include" style="align-self:center">
+        <option value="1">Today</option>
+        <option value="2" selected>Last 2 days</option>
+        <option value="7">Last 7 days</option>
+        <option value="all">All logs (full files, can be large)</option>
+      </select>
+      </div>
       <div class="logs-card">
         <div class="logs-header">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -750,6 +789,72 @@
 
     document.getElementById('btn-refresh-streams').addEventListener('click', loadStreamLinks);
 
+    // External streams (OBS over WHIP): GET /api/external-streams lists the running ones.
+    var EXT_REASONS = {
+      disabled: 'MediaMTX is disabled in the configuration: external streams cannot be received.',
+      localwindow: 'Capture mode is "Local window": MediaMTX does not accept external streams in this mode.',
+      down: 'MediaMTX is not answering right now.'
+    };
+    var _extSig = null;
+    function extEsc(s) {
+      return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function extRow(protoCls, protoLabel, url) {
+      return '<div class="stream-url-row">' +
+        '<span class="stream-proto ' + protoCls + '">' + protoLabel + '</span>' +
+        '<span class="stream-url" title="' + extEsc(url) + '">' + extEsc(url) + '</span>' +
+        '<button class="stream-copy-btn" data-url="' + extEsc(url) + '">Copy</button>' +
+      '</div>';
+    }
+    function bindCopy(el) {
+      el.querySelectorAll('.stream-copy-btn').forEach(function(btn) {
+        btn.addEventListener('click', function() { copyToClipboard(this.getAttribute('data-url'), this); });
+      });
+    }
+    function loadExternalStreams() {
+      return VRHM.fetchJson('/api/external-streams').then(function(d) {
+        var whipEl = document.getElementById('ext-streams-whip');
+        var body   = document.getElementById('ext-streams-body');
+        if (!whipEl || !body || !d) return;
+        var sig = JSON.stringify([d.available, d.reason, d.whipTemplate, (d.streams || []).map(function(s) { return s.name + ':' + s.readers; })]);
+        if (sig === _extSig) return;
+        _extSig = sig;
+        whipEl.innerHTML = extRow('proto-whep', 'WHIP', d.whipTemplate || '');
+        bindCopy(whipEl);
+        if (!d.available) {
+          body.innerHTML = '<div class="stream-status-txt" style="color:#f87171">' + extEsc(EXT_REASONS[d.reason] || 'External streams are not available.') + '</div>';
+          return;
+        }
+        var list = d.streams || [];
+        if (list.length === 0) {
+          body.innerHTML = '<div class="stream-status-txt">No external stream is live right now.</div>';
+          return;
+        }
+        body.innerHTML = list.map(function(s) {
+          var u = s.urls || {};
+          return '<div class="stream-row">' +
+            '<div class="stream-name-row">' +
+              '<span class="stream-name">' + extEsc(s.name) + '</span>' +
+              '<span class="stream-badge">LIVE</span>' +
+              '<span class="stream-status-txt" style="padding:0 8px">' + (s.readers || 0) + ' viewer(s)</span>' +
+            '</div>' +
+            extRow('proto-whep', 'PAGE', u.player || '') +
+            extRow('proto-whep', 'WHEP', u.whep || '') +
+            extRow('proto-rtsp', 'RTSP', u.rtsp || '') +
+            extRow('proto-hls',  'HLS',  u.hls  || '') +
+          '</div>';
+        }).join('');
+        bindCopy(body);
+      }).catch(function() {
+        var body = document.getElementById('ext-streams-body');
+        _extSig = null;
+        if (body) body.innerHTML = '<div class="stream-status-txt" style="color:#f87171">Could not load the external streams.</div>';
+      });
+    }
+    document.getElementById('btn-refresh-ext-streams').addEventListener('click', function() { _extSig = null; loadExternalStreams(); });
+    loadExternalStreams();
+    VRHM.poll(loadExternalStreams, { intervalMs: 5000, immediate: false });
+
     function showInfo(id, msg) {
       var el = document.getElementById(id);
       if (!el) return;
@@ -784,6 +889,17 @@
         .then(function(r) { return r.json(); })
         .then(function(j) { showToast(j.ok ? 'Logs folder opened' : 'Folder not found'); })
         .catch(function() { showToast('Server unreachable'); });
+    });
+
+    // Support bundle: the server builds the zip (a few seconds), then the browser
+    // downloads it. A plain navigation keeps the page: the answer is an attachment.
+    document.getElementById('btn-log-bundle').addEventListener('click', function() {
+      var btn  = this;
+      var days = document.getElementById('log-bundle-days').value || '2';
+      btn.disabled = true;
+      showToast(days === 'all' ? 'Building the zip of ALL logs, this can take a few minutes...' : 'Building the log bundle, the download starts in a few seconds...');
+      window.location.href = '/api/logs/bundle?days=' + encodeURIComponent(days);
+      setTimeout(function() { btn.disabled = false; }, 8000);
     });
 
     // Live logs

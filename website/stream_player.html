@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VR Headsets - Live stream</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: Segoe UI, Arial, sans-serif; }
+    #stream { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+    #waiting {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; color: #9fb3c8; text-align: center; gap: 14px; pointer-events: none;
+    }
+    #waiting .title { font-size: 2.2vw; color: #e6edf3; }
+    #waiting .sub { font-size: 1.2vw; }
+    #waiting .spin {
+      width: 3vw; height: 3vw; min-width: 28px; min-height: 28px; border-radius: 50%;
+      border: 4px solid rgba(255,255,255,.15); border-top-color: #4ea1ff; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #unmute {
+      position: fixed; right: 18px; bottom: 18px; padding: 8px 14px; border: 0; border-radius: 6px;
+      background: rgba(0,0,0,.65); color: #fff; font-size: 14px; cursor: pointer;
+    }
+    [hidden] { display: none !important; }
+  </style>
+  <script src="assets/offline_guard.js"></script>
+</head>
+<body>
+  <video id="stream" autoplay playsinline></video>
+  <div id="waiting">
+    <div class="spin"></div>
+    <div class="title" id="waiting-title">Waiting for stream</div>
+    <div class="sub" id="waiting-sub"></div>
+  </div>
+  <button id="unmute" type="button" hidden>Unmute</button>
+  <script src="assets/whep_player.js"></script>
+  <script>
+  // Full-screen player of ONE mediamtx path published from outside VRHM (OBS over WHIP).
+  // URL: stream_player.html?path=<name>[&nocontrols=1]. Pushed to kiosks from
+  // kiosk_screens.html ("Live stream (OBS)") or the console (Get-KioskStreamUrl).
+  // The stream may not exist yet or may stop: the page waits and reconnects by itself.
+  (function () {
+    'use strict';
+    var params = new URLSearchParams(window.location.search);
+    var path = params.get('path') || '';
+    var noControls = params.get('nocontrols') === '1';
+    var video = document.getElementById('stream');
+    var waiting = document.getElementById('waiting');
+    var wTitle = document.getElementById('waiting-title');
+    var wSub = document.getElementById('waiting-sub');
+    var unmuteBtn = document.getElementById('unmute');
+
+    function showWaiting(title, sub) {
+      wTitle.textContent = title;
+      wSub.textContent = sub || '';
+      waiting.hidden = false;
+    }
+
+    if (!/^[A-Za-z0-9_.~-]{1,64}$/.test(path)) {
+      showWaiting('No stream selected', 'Add ?path=<stream name> to the address.');
+      return;
+    }
+    document.title = 'VR Headsets - ' + path;
+
+    var webrtcPort = 8889;
+    var handle = null;
+    var retryTimer = null;
+    var lastTime = -1;
+    var stallSince = 0;
+
+    function whepUrl() {
+      var host = window.location.hostname || 'localhost';
+      return 'http://' + host + ':' + webrtcPort + '/' + encodeURIComponent(path) + '/whep';
+    }
+
+    function startPlayback() {
+      // Try with sound first; a browser that refuses autoplay with sound gets the muted
+      // fallback and an Unmute button (hidden with nocontrols=1).
+      video.muted = false;
+      var p = video.play();
+      if (p && p.catch) {
+        p.catch(function () {
+          video.muted = true;
+          video.play().catch(function () {});
+          if (!noControls) unmuteBtn.hidden = false;
+        });
+      }
+    }
+
+    function scheduleRetry(delayMs) {
+      if (retryTimer) return;
+      retryTimer = setTimeout(function () { retryTimer = null; connect(); }, delayMs);
+    }
+
+    function disconnect() {
+      if (handle) { try { WhepPlayer.close(handle); } catch (e) {} handle = null; }
+    }
+
+    function connect() {
+      disconnect();
+      showWaiting('Waiting for stream "' + path + '"', 'The page starts playing as soon as the stream is live.');
+      var p = WhepPlayer.connect(video, whepUrl(), { attempts: 2 });
+      handle = p.handle;
+      handle.onDrop = function () { scheduleRetry(1000); };
+      p.then(function () {
+        lastTime = -1; stallSince = Date.now();
+        startPlayback();
+      }).catch(function () {
+        scheduleRetry(3000);
+      });
+    }
+
+    video.addEventListener('playing', function () { waiting.hidden = true; });
+
+    // Watchdog: when the publisher stops, the picture freezes before ICE gives up.
+    setInterval(function () {
+      if (!handle || retryTimer) return;
+      var t = video.currentTime;
+      if (t !== lastTime) { lastTime = t; stallSince = Date.now(); return; }
+      if (Date.now() - stallSince > 6000) {
+        showWaiting('Stream "' + path + '" interrupted', 'Reconnecting...');
+        scheduleRetry(500);
+      }
+    }, 1000);
+
+    unmuteBtn.addEventListener('click', function () {
+      video.muted = false;
+      video.play().catch(function () {});
+      unmuteBtn.hidden = true;
+    });
+
+    fetch('/api/appinfo', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (info) { if (info && info.mediamtxWebrtcPort) webrtcPort = info.mediamtxWebrtcPort; })
+      .catch(function () {})
+      .then(connect);
+  })();
+  </script>
+</body>
+</html>

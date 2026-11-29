@@ -4436,7 +4436,8 @@ function Show-SubMenu-FilesAndFolders {
             @{ Key = '3'; Label = $c.FilesApp },
             @{ Key = '4'; Label = $c.FilesConfig },
             @{ Key = '5'; Label = $c.FilesExport },
-            @{ Key = '6'; Label = $c.FilesLogPick }
+            @{ Key = '6'; Label = $c.FilesLogPick },
+            @{ Key = '7'; Label = $c.FilesBundle }
         )
         Write-UiMenu -Title $c.FilesTitle -Subtitle 'VRHM > Files & logs' -Items $items -Footer $c.Back -Bg 'DarkGray'
         $userInput = Read-UiKey
@@ -4487,6 +4488,18 @@ function Invoke-FilesMenuChoice {
         }
         '6' {
             Show-SubMenu-LogFiles
+        }
+        '7' {
+            # Support zip of the recent logs (New-LogBundle), then show it in Explorer.
+            Write-Host (Get-MessageString -Key 'Logs.BundleBuilding') -ForegroundColor Cyan
+            $bundle = New-LogBundle -Days 2
+            if ($bundle.Ok) {
+                Write-Host ((Get-MessageString -Key 'Logs.BundleDone') -f $bundle.Path, $bundle.Files, [Math]::Round($bundle.SizeBytes / 1MB, 1)) -ForegroundColor Green
+                try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $bundle.Path + '"') } catch {}
+            } else {
+                Write-Host ((Get-MessageString -Key 'Logs.BundleFailed') -f $bundle.Error) -ForegroundColor Red
+            }
+            Wait-UiKey
         }
         # Any other key: single-key menu, nothing to do (the menu is simply drawn again).
         default { }
@@ -4754,6 +4767,27 @@ function Show-SubMenu-KioskScreens {
                         $idsRaw = (Read-Host $msg.Kiosk.PushWallIdsPrompt).Trim()
                         $wallIds = @($idsRaw -split '[,\s]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
                         $url = Get-KioskWallUrl -HeadsetId $wallIds
+                    } elseif ($url.ToUpper() -eq 'S') {
+                        # External stream (OBS over WHIP): same choice as the web "Live stream (OBS)" select
+                        $url = ''
+                        Write-Host ""
+                        $avail = Get-ExternalStreamAvailability
+                        $streams = @()
+                        if ($avail.Available) { $streams = @(Get-ExternalStreams) }
+                        if (-not $avail.Available) {
+                            Write-Host ($msg.Kiosk.ExternalStreamsUnavailable -f $avail.Reason) -ForegroundColor Yellow
+                        } elseif ($streams.Count -eq 0) {
+                            Write-Host $msg.Kiosk.ExternalStreamsNone -ForegroundColor Yellow
+                        } else {
+                            Write-Host $msg.Kiosk.ExternalStreamsHeader -ForegroundColor Cyan
+                            for ($i = 0; $i -lt $streams.Count; $i++) {
+                                Write-Host ("  {0,3}  {1}  ({2})" -f ($i + 1), $streams[$i].Name, $streams[$i].Source)
+                            }
+                            $pick = (Read-Host $msg.Kiosk.ExternalStreamsPick).Trim()
+                            if ($pick -match '^\d+$' -and [int]$pick -ge 1 -and [int]$pick -le $streams.Count) {
+                                $url = Get-KioskStreamUrl -Name $streams[[int]$pick - 1].Name
+                            }
+                        }
                     }
                     if (-not $url) {
                         Write-Host $msg.Kiosk.PushCancelled -ForegroundColor DarkGray
