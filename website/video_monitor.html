@@ -756,26 +756,16 @@
       return out;
     }
     var filterIds = parseFilterIds(new URLSearchParams(window.location.search).get('filterid'));
-    // Two meanings of ?filterid=, decided at load:
-    // - with hidetopbar (kiosk wall, idWall): ONLY these headsets are built, in this order,
-    //   every listed headset shown (offline ones as OFFLINE tiles), no drag and drop;
-    // - with the bar visible: every headset is built (all stay in the Headsets list) and the
-    //   listed ones are just the starting manual selection, so a refresh does not lose any.
-    var idWall = filterIds.length > 0 && (function() {
+    // ?filterid= never limits what is built: every headset gets a cell and stays in the
+    // Headsets list; the listed ones are the starting manual selection (shown whatever their
+    // status, offline ones as OFFLINE tiles), the others are hidden. A hidden cell does not
+    // load its stream (see applyOfflineState / setHeadsetVisible).
+    // linkOrder: kiosk wall link (?hidetopbar&filterid=) - the cells also take the order of
+    // the link, and drag and drop / registry reorders are ignored, until the bar is shown.
+    var linkOrder = filterIds.length > 0 && (function() {
       var q = new URLSearchParams(window.location.search);
       return q.has('hidetopbar') && ['0', 'false'].indexOf((q.get('hidetopbar') || '').toLowerCase()) === -1;
     })();
-
-    // Rows to build cells for: the listed IDs in list order, or every row when no filter is set
-    // or none of its IDs exists (a stale link must still show something).
-    function applyIdFilter(rows) {
-      if (!idWall) return rows;
-      var byId = {};
-      rows.forEach(function(r) { byId[String(r['ID'] || '').trim()] = r; });
-      var picked = [];
-      filterIds.forEach(function(id) { if (byId[id]) picked.push(byId[id]); });
-      return picked.length ? picked : rows;
-    }
 
     function applyPresetFilter(f) {
       Object.keys(headsetVisible).forEach(function(dn) {
@@ -881,8 +871,11 @@
       headsetVisible[dn] = visible;
       var cell = document.querySelector('#grid .cell[data-display="' + dn + '"]');
       if (cell) {
+        var wasVisible = !cell.classList.contains('hidden');
         cell.classList.toggle('hidden', !visible);
         if (!visible) cell.style.width = '';
+        // Start / stop the cell's stream with its visibility (applyOfflineState owns the rule).
+        if (wasVisible !== visible && typeof applyOfflineState === 'function' && headsetStatus) applyOfflineState();
       }
       var btn = document.querySelector('.headsets-filter-item[data-headset="' + dn + '"]');
       if (btn) btn.classList.toggle('checked', visible);
@@ -1257,14 +1250,16 @@
             initialFilterApplied = true;
             if (filterIds.length) {
               // ?filterid= is a manual selection and wins over status: every listed headset
-              // is shown, offline ones as their OFFLINE tile. With the bar visible the other
-              // headsets stay in the grid and the Headsets list (hidden); on a kiosk wall
-              // (idWall) only the listed ones were built, in the order of the link.
-              var wanted = {};
+              // is shown, offline ones as their OFFLINE tile; the other headsets stay in the
+              // grid and the Headsets list, hidden. A link naming no known id shows them all.
+              var wanted = {}, anyKnown = false;
               filterIds.forEach(function(id) { wanted[id] = true; });
+              document.querySelectorAll('#grid .cell').forEach(function(cell) {
+                if (wanted[cell.dataset.id]) anyKnown = true;
+              });
               currentPresetFilter = null;
               document.querySelectorAll('#grid .cell').forEach(function(cell) {
-                setHeadsetVisible(cell.dataset.display, idWall || !!wanted[cell.dataset.id]);
+                setHeadsetVisible(cell.dataset.display, !anyKnown || !!wanted[cell.dataset.id]);
               });
               TopBar.clearPresetFilters();
             } else {
@@ -1350,17 +1345,19 @@
         cell.classList.toggle('no-stream', !streaming);
         if (!streaming) cell.style.width = ''; // clear layout width for compact offline tile
 
-        // Manage video-frame src: load only when streaming, clear otherwise
+        // Manage video-frame src: load only when streaming AND shown (a headset filtered out
+        // must not cost the kiosk a decoder), clear otherwise
         var videoFrame  = cell.querySelector('.video-frame');
         var expectedSrc = dn + '[video].html';
+        var shown       = headsetVisible[dn] !== false;
         if (videoFrame) {
           var curSrc = videoFrame.getAttribute('src') || '';
-          if (streaming && curSrc !== expectedSrc) {
+          if (streaming && shown && curSrc !== expectedSrc) {
             videoFrame.setAttribute('src', expectedSrc);
             var lastRatio = _detectedRatios[dn]; // keep as placeholder while re-detecting
             delete _detectedRatios[dn]; // reset so ratio is re-detected on new stream
             cell.style.aspectRatio = lastRatio ? String(lastRatio) : '16 / 9';
-          } else if (!streaming && curSrc !== '') {
+          } else if ((!streaming || !shown) && curSrc !== '') {
             videoFrame.setAttribute('src', ''); // stop loading stream
           }
         }
@@ -1584,10 +1581,6 @@
     });
 
     // ---- Wall view: hide status bar ----
-    // ?filterid= the page was loaded with ('' = none). Kept in the URL whenever no manual
-    // selection is active, because the grid was built from it.
-    var loadedFilterIdParam = new URLSearchParams(window.location.search).get('filterid') || '';
-
     // Keeps the address bar in step with the wall, so the link can be copied as is (kiosk,
     // OBS): hidetopbar when the bar is hidden; filterid=<visible ids in wall order> while a
     // manual headset selection is active (presets online / live / offline stay dynamic and
@@ -1611,8 +1604,6 @@
         });
         ids = visibleIds.join(',');
       }
-      // A kiosk wall grid was built from its ?filterid=, so keep it while no manual selection.
-      if (!ids && idWall) ids = loadedFilterIdParam;
       if (ids) parts.push('filterid=' + ids);
       if (!statusVisible && !timerGlobalVisible) parts.push('nooverlay');
       else if (!statusVisible) parts.push('nostatus');
@@ -1633,6 +1624,14 @@
     function setHideTopbar(hide) {
       document.body.classList.toggle('hidetopbar', hide);
       // Hiding the bar keeps the operator's filter as it is (preset or manual selection).
+      if (!hide && linkOrder) {
+        // Leaving a kiosk wall link: back to the registry order (and drag and drop).
+        linkOrder = false;
+        VRHM.fetchJson('/api/headsets').then(function(rows) {
+          if (rows) applyOrder(rows.map(function(r) { return toDisplayName((r['Name'] || '').trim()); }));
+          syncWallUrl();
+        }).catch(function() {});
+      }
       syncWallUrl();
       applyAll();
     }
@@ -1820,9 +1819,9 @@
       cell.dataset.name    = name;
       cell.dataset.display = dn;
       cell.dataset.id      = id;
-      // Reorder by drag and drop only on the full wall: a ?filterid= wall shows a subset, and
-      // saving a subset would push every other headset to the end of the registry.
-      var dragHandle = idWall ? '' :
+      // Drag and drop is refused while a kiosk wall link imposes its order (linkOrder); the
+      // grip itself is hidden whenever the bar is hidden (CSS).
+      var dragHandle =
           // A span, not a button: Firefox does not start a drag from a <button>.
           '<span class="cell-action-btn drag-handle-btn" draggable="true" data-drag-cell="' + dn + '" title="Drag to reorder" aria-label="Drag to reorder">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none">' +
@@ -1832,7 +1831,7 @@
             '</svg>' +
           '</span>';
       cell.innerHTML =
-        '<iframe class="video-frame" src="' + dn + '[video].html" allow="autoplay" scrolling="no"></iframe>' +
+        '<iframe class="video-frame" src="" allow="autoplay" scrolling="no"></iframe>' +
         '<div class="status-wrapper">' +
           '<iframe class="status-frame" src="' + dn + '[monitoring].html" scrolling="no"></iframe>' +
         '</div>' +
@@ -1914,9 +1913,9 @@
             if (callback) callback();
             return;
           }
-          // lastHeadsetsSignature above stays on the UNFILTERED rows (checkHeadsetListChanged
-          // compares against the unfiltered API list); only the cells built are filtered/ordered.
-          applyIdFilter(rows).forEach(function(row, pos) {
+          // Every headset gets a cell (?filterid= only selects which are shown, see the initial
+          // filter in pollHeadsetsStatus), so the Headsets list is always the full fleet.
+          rows.forEach(function(row, pos) {
             var name = (row['Name'] || '').trim();
             var id   = String(row['ID'] || '').trim();
             if (!name) return;
@@ -1928,6 +1927,14 @@
             var fr = cell.querySelector('.status-frame');
             if (fr) fr.addEventListener('load', function() { detectFrameHeight(fr, cell); });
           });
+          if (linkOrder) {
+            // Kiosk wall link: listed headsets first, in the order of the link (display only,
+            // nothing saved); the others keep their order after them, hidden.
+            var dnById = {};
+            document.querySelectorAll('#grid .cell').forEach(function(c) { dnById[c.dataset.id] = c.dataset.display; });
+            applyOrder(filterIds.filter(function(fid) { return dnById[fid]; })
+                                .map(function(fid) { return dnById[fid]; }));
+          }
           if (callback) callback();
         })
         .catch(function() { if (callback) callback(); });
@@ -1950,7 +1957,7 @@
           var sameSet = sig.split('|').sort().join('|') === lastHeadsetsSignature.split('|').sort().join('|');
           if (!sameSet) { location.reload(); return; }
           lastHeadsetsSignature = sig;
-          if (idWall) return; // a ?filterid= wall keeps the order of its URL
+          if (linkOrder) return; // a kiosk wall link keeps the order of its URL
           applyOrder(rows.map(function(r) { return toDisplayName((r['Name'] || '').trim()); }));
         });   // a failure rejects: the poller backs off and tries again
     }
@@ -2020,7 +2027,7 @@
 
       grid.addEventListener('dragstart', function(e) {
         var handle = e.target.closest && e.target.closest('.drag-handle-btn');
-        if (!handle || idWall) return;
+        if (!handle || linkOrder) return;
         var cell = handle.closest('.cell');
         if (!cell) return;
         dragSrc = cell;
