@@ -952,7 +952,7 @@ $slowWorkerBlock = {
             $itemPath = ''
             try { $itemPath = [string]$item.Request.Url.LocalPath } catch { }
             Sync-WebRouteConfig -State $state -Lane 'worker'
-            Invoke-HttpRouteGuarded -Context $item
+            Invoke-HttpRouteGuarded -Context $item -Lane 'worker'
             Set-WebRouteConfigWritten -State $state -Lane 'worker' -Path $itemPath
         }
     } finally {
@@ -1050,7 +1050,7 @@ function Test-SlowLaneUsable {
         while ($script:SlowQueue.Count -gt 0) {
             $stranded = $null
             try { $stranded = $script:SlowQueue.Dequeue() } catch { }
-            if ($stranded) { Invoke-HttpRouteGuarded -Context $stranded }
+            if ($stranded) { Invoke-HttpRouteGuarded -Context $stranded -Lane 'inline' }
         }
     }
     if (-not $script:SlowWorker) {
@@ -1159,7 +1159,7 @@ try {
             continue
         }
 
-        Invoke-HttpRouteGuarded -Context $context
+        Invoke-HttpRouteGuarded -Context $context -Lane 'loop'
         Set-WebRouteConfigWritten -State $script:SlowState -Lane 'loop' -Path $reqPath
         } catch {
             # ---- end of the per-request guard (S1-1) ----

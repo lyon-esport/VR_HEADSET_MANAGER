@@ -158,6 +158,8 @@
     [data-theme=light] .proto-rtsp  { background: #dbeafe; color: #1d4ed8; }
     [data-theme=light] .proto-hls   { background: #ede9fe; color: #6d28d9; }
     [data-theme=light] .proto-whep  { background: #dcfce7; color: #15803d; }
+    .proto-timer { background: #3a2a1a; color: #fbbf24; }
+    [data-theme=light] .proto-timer { background: #fef3c7; color: #b45309; }
     .stream-url {
       flex: 1; font-family: 'Cascadia Code','Consolas',monospace; font-size: 11px;
       color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -697,6 +699,10 @@
           var rtspUrl   = 'rtsp://'  + host + ':' + rtspPort   + '/' + path;
           var hlsUrl    = 'http://'  + host + ':' + hlsPort    + '/' + path + '/index.m3u8';
           var whepUrl   = 'http://'  + host + ':' + webrtcPort + '/' + path;
+          // OBS Browser Source timer overlay, served by this web server (Update-HeadsetTimerFile).
+          // Brackets percent-encoded so OBS accepts the URL; the static route decodes them.
+          var timerUrl  = window.location.protocol + '//' + window.location.host + '/' +
+                          encodeURIComponent(VRHM.toDisplayName(h.Name) + '[timer]') + '.html';
           // VLC icon: orange cone
           var VLC_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" style="display:inline;vertical-align:middle">' +
             '<polygon points="12,2 21,20 3,20" fill="#ff7800"/>' +
@@ -729,6 +735,7 @@
             row('proto-rtsp', 'RTSP', rtspUrl, TAG_VLC) +
             row('proto-hls',  'HLS',  hlsUrl,  TAG_VLC) +
             row('proto-whep', 'WHEP', whepUrl, TAG_OBS) +
+            row('proto-timer', 'TIMER', timerUrl, TAG_OBS) +
           '</div>';
         }).join('');
 

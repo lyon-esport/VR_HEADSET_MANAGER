@@ -360,17 +360,29 @@ function Set-WebRouteConfigWritten {
     } catch { }
 }
 
+# A request that holds its lane at least this long is logged at WARNING ("slow request").
+# Diagnostic for the web UI freezes seen on a dedicated server (2026-11-29): the accept loop
+# is single-threaded, so one long request (e.g. a response write blocked by a client that
+# stopped reading) freezes every page. 1000 ms is far above a normal request (a few ms).
+$script:SlowRequestWarnMs = 1000
+
 function Invoke-HttpRouteGuarded {
     # Per-request guard (S1-1) for BOTH lanes: one failed request must never stop the listener
     # or the worker. A client abort (64/995/1229) is routine and logged at DEBUG.
-    param([Parameter(Mandatory = $true)] $Context)
+    # -Lane only labels the slow-request line: 'loop' (accept loop), 'worker' (slow-lane
+    # worker runspace) or 'inline' (stranded slow-lane queue served by the accept loop).
+    param(
+        [Parameter(Mandatory = $true)] $Context,
+        [string]$Lane = 'loop'
+    )
+    $reqWatch = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         Invoke-HttpRoute -Context $Context
     } catch {
         $reqMethod = '?'
         $reqPath   = '?'
         try { $reqMethod = $Context.Request.HttpMethod; $reqPath = $Context.Request.Url.LocalPath } catch { }
-        $reqLine = "Web server: request failed ($reqMethod $reqPath): " + $_.Exception.Message
+        $reqLine = "Web server: request failed ($reqMethod $reqPath) after " + $reqWatch.ElapsedMilliseconds + " ms: " + $_.Exception.Message
         if ($_.Exception -is [System.IO.InvalidDataException] -and $_.Exception.Message -eq 'BODY_TOO_LARGE') {
             # Read-RequestBody already answered 413 and closed the response.
             Write-Log $reqLine -Level DEBUG
@@ -383,6 +395,23 @@ function Invoke-HttpRouteGuarded {
         }
         # Abort, not Close: the response state is unknown at this point.
         try { $Context.Response.Abort() } catch { }
+    } finally {
+        $reqWatch.Stop()
+        $reqMs = $reqWatch.ElapsedMilliseconds
+        # Fallback guards a runspace where the script variable is not visible: -ge $null
+        # would be true for every request and flood the log.
+        $warnMs = 1000
+        if ($script:SlowRequestWarnMs -gt 0) { $warnMs = [int]$script:SlowRequestWarnMs }
+        if ($reqMs -ge $warnMs) {
+            # Every read is guarded: the response may already be closed or aborted.
+            $slowMethod = '?'; $slowPath = '?'; $slowClient = '?'; $slowStatus = '?'; $slowBytes = '?'
+            try { $slowMethod = $Context.Request.HttpMethod } catch { }
+            try { $slowPath   = $Context.Request.Url.LocalPath } catch { }
+            try { $slowClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
+            try { $slowStatus = [string]$Context.Response.StatusCode } catch { }
+            try { $slowBytes  = [string]$Context.Response.ContentLength64 } catch { }
+            Write-Log ("Web server: slow request $slowMethod $slowPath took $reqMs ms (lane $Lane, client $slowClient, status $slowStatus, $slowBytes bytes)") -Level WARNING
+        }
     }
 }
 
