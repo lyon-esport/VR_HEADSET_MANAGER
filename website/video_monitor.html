@@ -626,7 +626,7 @@
         </svg>
         <span class="topbar-btn-label">Timer</span>
       </button>
-      <button class="actions-btn" id="hidetopbar-toggle" title="Hide status bar (wall view: live streams only, fills the window)">
+      <button class="actions-btn" id="hidetopbar-toggle" title="Hide status bar (wall view: keeps the current filter, fills the window)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><line x1="3" y1="3" x2="21" y2="21"/>
         </svg>
@@ -758,7 +758,7 @@
     var filterIds = parseFilterIds(new URLSearchParams(window.location.search).get('filterid'));
     // Two meanings of ?filterid=, decided at load:
     // - with hidetopbar (kiosk wall, idWall): ONLY these headsets are built, in this order,
-    //   live streams only (offline ones hidden), no drag and drop;
+    //   every listed headset shown (offline ones as OFFLINE tiles), no drag and drop;
     // - with the bar visible: every headset is built (all stay in the Headsets list) and the
     //   listed ones are just the starting manual selection, so a refresh does not lose any.
     var idWall = filterIds.length > 0 && (function() {
@@ -1255,24 +1255,21 @@
           updateRunningApps();
           if (!initialFilterApplied) {
             initialFilterApplied = true;
-            if (filterIds.length && !idWall) {
-              // ?filterid= with the bar visible: start on that manual selection; every
-              // headset stays in the grid and in the Headsets list.
+            if (filterIds.length) {
+              // ?filterid= is a manual selection and wins over status: every listed headset
+              // is shown, offline ones as their OFFLINE tile. With the bar visible the other
+              // headsets stay in the grid and the Headsets list (hidden); on a kiosk wall
+              // (idWall) only the listed ones were built, in the order of the link.
               var wanted = {};
               filterIds.forEach(function(id) { wanted[id] = true; });
               currentPresetFilter = null;
               document.querySelectorAll('#grid .cell').forEach(function(cell) {
-                setHeadsetVisible(cell.dataset.display, !!wanted[cell.dataset.id]);
+                setHeadsetVisible(cell.dataset.display, idWall || !!wanted[cell.dataset.id]);
               });
               TopBar.clearPresetFilters();
-            } else if (document.body.classList.contains('hidetopbar') || idWall) {
-              // Wall view (hidetopbar) or custom ?filterid= wall: always live-streams-only,
-              // regardless of what was streaming at page-load time. Offline listed headsets
-              // are hidden; the remaining cells keep the ?filterid= order (DOM order).
-              currentPresetFilter = 'scrcpy';
-              applyPresetFilter('scrcpy');
-              TopBar.setActiveFilter('scrcpy');
             } else {
+              // No ?filterid= (bar visible or hidden): live streams when any is running,
+              // else every headset.
               var anyActive = Object.keys(headsetVisible).some(function(dn) {
                 return (headsetStatus[dn] || { scrcpy: false }).scrcpy;
               });
@@ -1586,7 +1583,7 @@
       syncWallUrl();
     });
 
-    // ---- Wall view: hide status bar, live-streams-only ----
+    // ---- Wall view: hide status bar ----
     // ?filterid= the page was loaded with ('' = none). Kept in the URL whenever no manual
     // selection is active, because the grid was built from it.
     var loadedFilterIdParam = new URLSearchParams(window.location.search).get('filterid') || '';
@@ -1635,9 +1632,7 @@
 
     function setHideTopbar(hide) {
       document.body.classList.toggle('hidetopbar', hide);
-      // Hiding the bar keeps the operator's filter (manual headset selection or preset);
-      // only an unfiltered wall ("All") switches to live streams only.
-      if (hide && currentPresetFilter === 'all') { TopBar.triggerFilter('scrcpy'); }
+      // Hiding the bar keeps the operator's filter as it is (preset or manual selection).
       syncWallUrl();
       applyAll();
     }

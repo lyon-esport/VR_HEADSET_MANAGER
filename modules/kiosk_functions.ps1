@@ -461,7 +461,7 @@ function Get-KioskWallUrl {
     .SYNOPSIS
     Builds the video-wall URL to push to a kiosk screen: the wall page in kiosk mode
     (?hidetopbar), optionally restricted to an ORDERED list of headset IDs (?filterid=3,1 -
-    video_monitor.html shows only those headsets, in that order, hiding the offline ones).
+    video_monitor.html shows only those headsets, in that order, offline ones shown as OFFLINE tiles).
     Console counterpart of the ticked/reordered headset list on kiosk_screens.html.
     Without -HeadsetId the URL is the whole live wall. Falls back to localhost when no LAN
     address is found, so the caller's Resolve-LocalhostReplacement guard still applies.
