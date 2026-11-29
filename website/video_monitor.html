@@ -784,6 +784,7 @@
     TopBar.initFilters(function(f) {
       currentPresetFilter = f;
       applyPresetFilter(f);
+      syncWallUrl();
     });
 
     var CHECK_SVG_HF =
@@ -830,6 +831,7 @@
           var allOn = Object.keys(headsetVisible).every(function(k) { return headsetVisible[k]; });
           if (allOn) { currentPresetFilter = 'all'; TopBar.setActiveFilter('all'); }
           else { currentPresetFilter = null; TopBar.clearPresetFilters(); }
+          syncWallUrl();
         });
         panel.appendChild(item);
       });
@@ -861,6 +863,7 @@
           var allOn = Object.keys(headsetVisible).every(function(k) { return headsetVisible[k]; });
           if (allOn) { currentPresetFilter = 'all'; TopBar.setActiveFilter('all'); }
           else { currentPresetFilter = null; TopBar.clearPresetFilters(); }
+          syncWallUrl();
         });
       });
     }
@@ -1532,6 +1535,7 @@
         cell.classList.toggle('status-hidden', !statusVisible);
       });
       this.style.color = statusVisible ? 'var(--filter-active-bg)' : '';
+      syncWallUrl();
     });
 
 
@@ -1560,37 +1564,44 @@
           if (btn) btn.style.display = 'none';
         }
       });
+      syncWallUrl();
     });
 
     // ---- Wall view: hide status bar, live-streams-only ----
-    // ?filterid= the page was loaded with ('' = none). Restored when the bar comes back, so a
-    // manual selection written to the URL on hide does not outlive the wall view.
+    // ?filterid= the page was loaded with ('' = none). Kept in the URL whenever no manual
+    // selection is active, because the grid was built from it.
     var loadedFilterIdParam = new URLSearchParams(window.location.search).get('filterid') || '';
+
+    // Keeps the address bar in step with the wall, so the link can be copied as is (kiosk,
+    // OBS): hidetopbar=1 when the bar is hidden; filterid=<visible ids in wall order> while a
+    // manual headset selection is active (presets online / live / offline stay dynamic and
+    // write nothing); nooverlay=1 when both the status and the timer overlays are off.
+    // Commas are written plainly (filterid=2,1, not 2%2C1): a comma is legal in a query.
+    function syncWallUrl() {
+      var url = new URL(window.location.href);
+      var p = url.searchParams;
+      if (document.body.classList.contains('hidetopbar')) p.set('hidetopbar', '1'); else p.delete('hidetopbar');
+      var ids = '';
+      if (currentPresetFilter === null) {
+        var visibleIds = [];
+        getOrderedCells().forEach(function(c) {
+          if (!c.classList.contains('hidden') && /^\d+$/.test(c.dataset.id || '')) visibleIds.push(c.dataset.id);
+        });
+        ids = visibleIds.join(',');
+      }
+      if (!ids) ids = loadedFilterIdParam;
+      if (ids) p.set('filterid', ids); else p.delete('filterid');
+      if (!statusVisible && !timerGlobalVisible) p.set('nooverlay', '1'); else p.delete('nooverlay');
+      var search = p.toString().replace(/%2C/gi, ',');
+      history.replaceState(null, '', url.pathname + (search ? '?' + search : '') + url.hash);
+    }
 
     function setHideTopbar(hide) {
       document.body.classList.toggle('hidetopbar', hide);
-      var url = new URL(window.location.href);
-      if (hide) {
-        url.searchParams.set('hidetopbar', '1');
-        // Manual headset selection: write the visible cells, in wall order, as ?filterid= so
-        // the wall view keeps exactly these headsets on a refresh and the URL can be reused
-        // (kiosk / OBS). Presets (online / live / offline) stay dynamic and write nothing.
-        if (currentPresetFilter === null) {
-          var visibleIds = [];
-          getOrderedCells().forEach(function(c) {
-            if (!c.classList.contains('hidden') && /^\d+$/.test(c.dataset.id || '')) visibleIds.push(c.dataset.id);
-          });
-          if (visibleIds.length) url.searchParams.set('filterid', visibleIds.join(','));
-        }
-      } else {
-        url.searchParams.delete('hidetopbar');
-        if (loadedFilterIdParam) { url.searchParams.set('filterid', loadedFilterIdParam); }
-        else { url.searchParams.delete('filterid'); }
-      }
-      history.replaceState(null, '', url.pathname + url.search + url.hash);
       // Hiding the bar keeps the operator's filter (manual headset selection or preset);
       // only an unfiltered wall ("All") switches to live streams only.
       if (hide && currentPresetFilter === 'all') { TopBar.triggerFilter('scrcpy'); }
+      syncWallUrl();
       applyAll();
     }
     document.getElementById('hidetopbar-toggle').addEventListener('click', function() {
