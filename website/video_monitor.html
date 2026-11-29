@@ -756,11 +756,20 @@
       return out;
     }
     var filterIds = parseFilterIds(new URLSearchParams(window.location.search).get('filterid'));
+    // Two meanings of ?filterid=, decided at load:
+    // - with hidetopbar (kiosk wall, idWall): ONLY these headsets are built, in this order,
+    //   live streams only (offline ones hidden), no drag and drop;
+    // - with the bar visible: every headset is built (all stay in the Headsets list) and the
+    //   listed ones are just the starting manual selection, so a refresh does not lose any.
+    var idWall = filterIds.length > 0 && (function() {
+      var q = new URLSearchParams(window.location.search);
+      return q.has('hidetopbar') && ['0', 'false'].indexOf((q.get('hidetopbar') || '').toLowerCase()) === -1;
+    })();
 
     // Rows to build cells for: the listed IDs in list order, or every row when no filter is set
     // or none of its IDs exists (a stale link must still show something).
     function applyIdFilter(rows) {
-      if (!filterIds.length) return rows;
+      if (!idWall) return rows;
       var byId = {};
       rows.forEach(function(r) { byId[String(r['ID'] || '').trim()] = r; });
       var picked = [];
@@ -1246,7 +1255,17 @@
           updateRunningApps();
           if (!initialFilterApplied) {
             initialFilterApplied = true;
-            if (document.body.classList.contains('hidetopbar') || filterIds.length) {
+            if (filterIds.length && !idWall) {
+              // ?filterid= with the bar visible: start on that manual selection; every
+              // headset stays in the grid and in the Headsets list.
+              var wanted = {};
+              filterIds.forEach(function(id) { wanted[id] = true; });
+              currentPresetFilter = null;
+              document.querySelectorAll('#grid .cell').forEach(function(cell) {
+                setHeadsetVisible(cell.dataset.display, !!wanted[cell.dataset.id]);
+              });
+              TopBar.clearPresetFilters();
+            } else if (document.body.classList.contains('hidetopbar') || idWall) {
               // Wall view (hidetopbar) or custom ?filterid= wall: always live-streams-only,
               // regardless of what was streaming at page-load time. Offline listed headsets
               // are hidden; the remaining cells keep the ?filterid= order (DOM order).
@@ -1595,7 +1614,8 @@
         });
         ids = visibleIds.join(',');
       }
-      if (!ids) ids = loadedFilterIdParam;
+      // A kiosk wall grid was built from its ?filterid=, so keep it while no manual selection.
+      if (!ids && idWall) ids = loadedFilterIdParam;
       if (ids) parts.push('filterid=' + ids);
       if (!statusVisible && !timerGlobalVisible) parts.push('nooverlay');
       else if (!statusVisible) parts.push('nostatus');
@@ -1807,7 +1827,7 @@
       cell.dataset.id      = id;
       // Reorder by drag and drop only on the full wall: a ?filterid= wall shows a subset, and
       // saving a subset would push every other headset to the end of the registry.
-      var dragHandle = filterIds.length ? '' :
+      var dragHandle = idWall ? '' :
           // A span, not a button: Firefox does not start a drag from a <button>.
           '<span class="cell-action-btn drag-handle-btn" draggable="true" data-drag-cell="' + dn + '" title="Drag to reorder" aria-label="Drag to reorder">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none">' +
@@ -1935,7 +1955,7 @@
           var sameSet = sig.split('|').sort().join('|') === lastHeadsetsSignature.split('|').sort().join('|');
           if (!sameSet) { location.reload(); return; }
           lastHeadsetsSignature = sig;
-          if (filterIds.length) return; // a ?filterid= wall keeps the order of its URL
+          if (idWall) return; // a ?filterid= wall keeps the order of its URL
           applyOrder(rows.map(function(r) { return toDisplayName((r['Name'] || '').trim()); }));
         });   // a failure rejects: the poller backs off and tries again
     }
@@ -2005,7 +2025,7 @@
 
       grid.addEventListener('dragstart', function(e) {
         var handle = e.target.closest && e.target.closest('.drag-handle-btn');
-        if (!handle || filterIds.length) return;
+        if (!handle || idWall) return;
         var cell = handle.closest('.cell');
         if (!cell) return;
         dragSrc = cell;
