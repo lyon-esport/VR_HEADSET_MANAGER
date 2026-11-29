@@ -1602,6 +1602,12 @@
     var _updUploads = [];      // [{tempId, manifest, name}]
     var _updPollTimer = null;
     var _updBusy = false;
+    var _updInstalledVer = '';   // version shown in "Installed" (from /api/app-update/status)
+    var _updRestartFromVer = ''; // version running when the update restart began
+    var _updRestartAt = 0;       // ms timestamp of that restart, 0 = not waiting
+    var _updSawDown = false;     // server failed to answer at least once since that restart
+    var UPD_RELOAD_KEY = 'vrhm_upd_reload';
+    var UPD_RESTART_MAX_MS = 10 * 60 * 1000;
     var UPD_IMPORT_ITEMS = [
       { id: 'headsets',  label: 'Headsets',  on: true },
       { id: 'profiles',  label: 'Profiles',  on: true },
@@ -1766,11 +1772,17 @@
       loadMediaMtxVersion();
     }
 
-    function updLoadStatus() {
+    function updLoadStatus(announce) {
       var el = document.getElementById('upd-installed');
       if (!el) return;
       fetch('/api/app-update/status').then(function(r) { return r.json(); }).then(function(j) {
         if (!j || !j.ok) { el.textContent = 'Status unavailable'; return; }
+        _updInstalledVer = String(j.version || '');
+        if (announce === true) {
+          var ph = String((j.state && j.state.Phase) || '').toLowerCase();
+          if (ph === 'rolledback' || ph === 'failed' || ph === 'aborted') showToast('Update did not complete (' + ph + '). Running ' + _updInstalledVer + '.', 6000);
+          else showToast('Application updated. Now running ' + _updInstalledVer + '.', 5000);
+        }
         var h = '<div style="font-size:14px;color:#e5e7eb;margin-bottom:6px"><b>' + esc(j.version || '?') + '</b> ';
         if (j.kind) h += updBadge(String(j.kind).toUpperCase(), 'var(--accent)');
         if (j.devTree) h += updBadge('DEV TREE', '#d97706');
@@ -2040,10 +2052,50 @@
       updPollOnce();
     }
 
+    // After the update restart the application goes away, then comes back (possibly in a new
+    // version). Wait for it, then reload so the page shows what now runs.
+    function updWaitRestart() {
+      var pn = document.getElementById('upd-progress');
+      var setMsg = function(t) {
+        if (!pn) return;
+        pn.style.display = 'block';
+        pn.innerHTML = '<b>The application is restarting...</b> ' + esc(t) + ' The page reloads by itself.';
+      };
+      fetch('/api/app-update/status', { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(j) {
+        if (!j || !j.ok) { setMsg('Waiting for the application to come back.'); _updPollTimer = setTimeout(updWaitRestart, 3000); return; }
+        var ver = String(j.version || '');
+        var phase = String((j.state && j.state.Phase) || '').toLowerCase();
+        // The previous update left a terminal phase in state.json, so a phase only counts once the
+        // server was seen down (the restart really happened).
+        var terminal = _updSawDown && (phase === 'healthy' || phase === 'rolledback' || phase === 'failed' || phase === 'aborted');
+        var changed = (ver && _updRestartFromVer && ver !== _updRestartFromVer);
+        var timedOut = (Date.now() - _updRestartAt) > UPD_RESTART_MAX_MS;
+        if (changed || terminal || timedOut) {
+          try { sessionStorage.setItem(UPD_RELOAD_KEY, '1'); } catch (e) { }
+          location.reload();
+          return;
+        }
+        setMsg('Update in progress (' + (phase || 'starting') + ').');
+        _updPollTimer = setTimeout(updWaitRestart, 3000);
+      }).catch(function() {
+        _updSawDown = true;
+        setMsg('Waiting for the application to come back.');
+        _updPollTimer = setTimeout(updWaitRestart, 3000);
+      });
+    }
+
     function updPollOnce() {
       var pn = document.getElementById('upd-progress');
       fetch('/api/app-update/progress').then(function(r) { return r.json(); }).then(function(p) {
         var s = p && p.status;
+        if (s === 'restarting' && !_updRestartAt) {
+          _updBusy = true;
+          _updRestartFromVer = _updInstalledVer;
+          _updRestartAt = Date.now();
+          if (pn) { pn.style.display = 'block'; pn.innerHTML = '<b>The application is restarting...</b> The page reloads by itself.'; }
+          _updPollTimer = setTimeout(updWaitRestart, 3000);
+          return;
+        }
         var active = (s === 'running' || s === 'staged' || s === 'restarting');
         _updBusy = active;
         if (!pn) return;
@@ -2160,7 +2212,13 @@
         updUploadFiles(this.files);
         this.value = '';
       });
-      updLoadStatus();
+      var justUpdated = false;
+      try { justUpdated = sessionStorage.getItem(UPD_RELOAD_KEY) === '1'; sessionStorage.removeItem(UPD_RELOAD_KEY); } catch (e) { }
+      if (justUpdated) {
+        if (!acc.classList.contains('open')) accToggle('acc-updates');
+        setTimeout(function() { acc.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
+      }
+      updLoadStatus(justUpdated);
       updLoadPending();
       renderUpdateDev();
       updPollStart();
