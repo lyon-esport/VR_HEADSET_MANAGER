@@ -713,7 +713,10 @@
         refreshStreamMask();
 
         var inIframe = (window.self !== window.top);
-        var noOverlay = new URLSearchParams(window.location.search).get('nooverlay') === '1';
+        // ?nooverlay (bare) or ?nooverlay=1; ?nooverlay=0 / =false leaves the overlays on.
+        var noOverlayQ = new URLSearchParams(window.location.search);
+        var noOverlay = noOverlayQ.has('nooverlay') &&
+          ['0', 'false'].indexOf((noOverlayQ.get('nooverlay') || '').toLowerCase()) === -1;
 
         // Hide action buttons only when embedded in an iframe (e.g. video_monitor.html grid)
         if (inIframe) {
@@ -723,7 +726,7 @@
           document.getElementById('btn-snapshot').style.display  = 'none';
         }
 
-        // Auto-show overlays by default, unless embedded, previously dismissed, or ?nooverlay=1
+        // Auto-show overlays by default, unless embedded, previously dismissed, or ?nooverlay
         // (buttons stay visible/clickable in the nooverlay case so the user can toggle manually)
         if (!inIframe && !noOverlay) {
           try {

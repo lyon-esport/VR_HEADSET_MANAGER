@@ -1006,7 +1006,7 @@
       }
       var url = castUrlForHeadset(castTargetDn);
       var overlayChk = document.getElementById('cast-overlay-chk');
-      if (overlayChk && !overlayChk.checked) { url += '?nooverlay=1'; }
+      if (overlayChk && !overlayChk.checked) { url += '?nooverlay'; }
       if (pushBtn) pushBtn.disabled = true;
       if (statusEl) { statusEl.textContent = 'Pushing...'; statusEl.style.color = '#888'; }
 
@@ -1573,14 +1573,20 @@
     var loadedFilterIdParam = new URLSearchParams(window.location.search).get('filterid') || '';
 
     // Keeps the address bar in step with the wall, so the link can be copied as is (kiosk,
-    // OBS): hidetopbar=1 when the bar is hidden; filterid=<visible ids in wall order> while a
+    // OBS): hidetopbar when the bar is hidden; filterid=<visible ids in wall order> while a
     // manual headset selection is active (presets online / live / offline stay dynamic and
-    // write nothing); nooverlay=1 when both the status and the timer overlays are off.
-    // Commas are written plainly (filterid=2,1, not 2%2C1): a comma is legal in a query.
+    // write nothing); nooverlay when both the status and the timer overlays are off,
+    // nostatus / notimer when only one of them is.
+    // Flags are written bare (?hidetopbar&notimer, no "=1") and commas plainly
+    // (filterid=2,1, not 2%2C1). Other query parameters are kept as they were.
     function syncWallUrl() {
       var url = new URL(window.location.href);
-      var p = url.searchParams;
-      if (document.body.classList.contains('hidetopbar')) p.set('hidetopbar', '1'); else p.delete('hidetopbar');
+      var own = { hidetopbar: 1, filterid: 1, nooverlay: 1, nostatus: 1, notimer: 1 };
+      var parts = [];
+      new URLSearchParams(url.search).forEach(function(v, k) {
+        if (!own[k]) parts.push(encodeURIComponent(k) + (v === '' ? '' : '=' + encodeURIComponent(v)));
+      });
+      if (document.body.classList.contains('hidetopbar')) parts.push('hidetopbar');
       var ids = '';
       if (currentPresetFilter === null) {
         var visibleIds = [];
@@ -1590,10 +1596,21 @@
         ids = visibleIds.join(',');
       }
       if (!ids) ids = loadedFilterIdParam;
-      if (ids) p.set('filterid', ids); else p.delete('filterid');
-      if (!statusVisible && !timerGlobalVisible) p.set('nooverlay', '1'); else p.delete('nooverlay');
-      var search = p.toString().replace(/%2C/gi, ',');
+      if (ids) parts.push('filterid=' + ids);
+      if (!statusVisible && !timerGlobalVisible) parts.push('nooverlay');
+      else if (!statusVisible) parts.push('nostatus');
+      else if (!timerGlobalVisible) parts.push('notimer');
+      var search = parts.join('&').replace(/%2C/gi, ',');
       history.replaceState(null, '', url.pathname + (search ? '?' + search : '') + url.hash);
+    }
+
+    // A wall flag is on when its name is present, bare (?notimer) or with any value except
+    // 0 / false (?notimer=1 keeps working for links made before the bare form).
+    function urlFlag(name) {
+      var q = new URLSearchParams(window.location.search);
+      if (!q.has(name)) return false;
+      var v = (q.get(name) || '').toLowerCase();
+      return v !== '0' && v !== 'false';
     }
 
     function setHideTopbar(hide) {
@@ -1610,19 +1627,26 @@
     document.getElementById('hidetopbar-restore').addEventListener('click', function() {
       setHideTopbar(false);
     });
-    if (new URLSearchParams(window.location.search).get('hidetopbar') === '1') {
+    if (urlFlag('hidetopbar')) {
       document.body.classList.add('hidetopbar');
     }
 
     // ---- Wall view: optionally suppress the monitor/timer overlays too ----
     // (companion to hidetopbar - same query param name used by the per-headset
-    // [video].html?nooverlay=1 page, applied here to every cell in the grid).
-    if (new URLSearchParams(window.location.search).get('nooverlay') === '1') {
-      statusVisible = false;
-      timerGlobalVisible = false;
-      statusToggleBtn.style.color = '';
-      timerToggleBtn.style.color = '';
-    }
+    // [video].html?nooverlay page, applied here to every cell in the grid).
+    // nooverlay hides both; nostatus hides only the monitoring overlay, notimer only
+    // the timer overlay.
+    (function() {
+      var noAll = urlFlag('nooverlay');
+      if (noAll || urlFlag('nostatus')) {
+        statusVisible = false;
+        statusToggleBtn.style.color = '';
+      }
+      if (noAll || urlFlag('notimer')) {
+        timerGlobalVisible = false;
+        timerToggleBtn.style.color = '';
+      }
+    })();
 
     function syncCellTimerBtn(tid) {
       fetch('/api/timer?id=' + tid + '&action=status')

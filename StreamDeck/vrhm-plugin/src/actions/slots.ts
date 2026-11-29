@@ -136,7 +136,7 @@ export class KioskSlotAction extends VrhmAction<SlotSettings> {
 		const kk = kiosks?.[slotIndex(k) - 1];
 		if (!h || !kk) return k.action.showAlert();
 		// Same URL as kiosk_screens.html castUrlForHeadset(): the headset's own video page.
-		const url = `${getServerUrl()}/${displayName(h.Name)}[video].html?nooverlay=1`;
+		const url = `${getServerUrl()}/${displayName(h.Name)}[video].html?nooverlay`;
 		let r = await post("/api/kiosks/push", { id: Number(kk.ID), url }, 20000);
 		if (!r.ok && r.data?.needsConfirmation && r.data?.suggestedUrl) {
 			// localhost is not reachable from the kiosk: use the LAN address the server proposes.

@@ -1321,19 +1321,19 @@
         return base + '/stream_player.html?path=' + encodeURIComponent(extStreamSel);
       }
       if (castAll) {
-        url = base + '/?hidetopbar=1';
-        if (overlayOff) { url += '&nooverlay=1'; }
+        url = base + '/?hidetopbar';
+        if (overlayOff) { url += '&nooverlay'; }
         return url;
       }
       var picked = castHeadsets.filter(function(h) { return h.checked; });
       if (!picked.length) return null;
       if (picked.length === 1) {
         url = castUrlForHeadset(toDisplayName(picked[0].name));
-        if (overlayOff) { url += '?nooverlay=1'; }
+        if (overlayOff) { url += '?nooverlay'; }
         return url;
       }
-      url = base + '/?hidetopbar=1&filterid=' + picked.map(function(h) { return h.id; }).join(',');
-      if (overlayOff) { url += '&nooverlay=1'; }
+      url = base + '/?hidetopbar&filterid=' + picked.map(function(h) { return h.id; }).join(',');
+      if (overlayOff) { url += '&nooverlay'; }
       return url;
     }
 
