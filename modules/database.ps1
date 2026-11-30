@@ -1559,7 +1559,7 @@ function Import-LegacyDataFiles {
         $batch = @()
         foreach ($ip in @($data)) {
             if ([string]::IsNullOrWhiteSpace([string]$ip)) { continue }
-            $batch += @{ ip_address = [string]$ip }
+            $batch += @{ ip_address = [string]$ip; machine_id = '' }
         }
         if ($batch.Count -eq 0) { return 0 }
         return (Invoke-DbBatch -Name 'kiosk_ignore.insert' -Rows $batch)

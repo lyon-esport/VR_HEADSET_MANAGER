@@ -227,6 +227,7 @@ $script:SlowRoutes = @{
     '/api/kiosks/push'                   = $true   # CDP over HTTP
     '/api/kiosks/kill-browser'           = $true
     '/api/kiosks/cdp-info'               = $true
+    '/api/kiosks/screenshot'             = $true   # Chrome DevTools screenshot, up to 10 s
     '/api/kiosks/power'                  = $true
     '/api/companion-info'                = $true   # HTTP to the headset
     '/api/companion-settings'            = $true
@@ -466,6 +467,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/kiosks/push',                       'Invoke-RouteKiosksPush')
     ,@('POST',  '/api/kiosks/kill-browser',               'Invoke-RouteKiosksKillBrowser')
     ,@('GET',   '/api/kiosks/cdp-info',                   'Invoke-RouteKiosksCdpInfo')
+    ,@('POST',  '/api/kiosks/screenshot',                 'Invoke-RouteKiosksScreenshot')
     ,@('POST',  '/api/kiosks/agent-report',               'Invoke-RouteKiosksAgentReport')
     ,@('POST',  '/api/kiosks/power',                      'Invoke-RouteKiosksPower')
     ,@('GET',   '/api/headset-storage',                   'Invoke-RouteHeadsetStorage')

@@ -263,6 +263,277 @@ function Close-KioskBrowser {
 }
 
 
+# Delays (seconds after a successful push) of the two feedback screenshots: the
+# page is loading at the first, loaded at the second (operator decision).
+$script:KioskShotAfterPushSec = @(5, 10)
+
+
+function Invoke-CdpSocketCall {
+    <#
+    .SYNOPSIS
+    Internal. Sends one CDP command on an OPEN ClientWebSocket and returns the raw
+    text of the reply with the same id (events in between are skipped). The reply
+    is assembled as bytes before decoding, so a large one (a screenshot, hundreds
+    of KB over many frames) is never cut inside a multi-byte character. Throws on
+    a closed socket or a timeout (the token).
+    #>
+    param(
+        [Parameter(Mandatory)] $Socket,
+        [Parameter(Mandatory)] [int]$Id,
+        [Parameter(Mandatory)] [string]$Method,
+        $Params,
+        [Parameter(Mandatory)] $Token
+    )
+    $msg = @{ id = $Id; method = $Method }
+    if ($null -ne $Params) { $msg.params = $Params }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($msg | ConvertTo-Json -Compress -Depth 6))
+    $Socket.SendAsync([System.ArraySegment[byte]]::new($bytes), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $Token).GetAwaiter().GetResult() | Out-Null
+
+    $buffer = New-Object byte[] 65536
+    while ($true) {
+        $ms = New-Object System.IO.MemoryStream
+        try {
+            do {
+                $receive = $Socket.ReceiveAsync([System.ArraySegment[byte]]::new($buffer), $Token).GetAwaiter().GetResult()
+                if ($receive.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) { throw "Chrome closed the WebSocket" }
+                if ($receive.Count -gt 0) { $ms.Write($buffer, 0, $receive.Count) }
+            } until ($receive.EndOfMessage)
+            $text = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+        } finally { $ms.Dispose() }
+        # The id is at the start of a reply ({"id":N,...}); an event has none.
+        if ($text -match ('^\s*\{\s*"id"\s*:\s*' + $Id + '\s*[,}]')) { return $text }
+    }
+}
+
+
+function Get-KioskScreenshotPath {
+    <#
+    .SYNOPSIS
+    Path of the last screenshot of one kiosk: website\generated\kiosk_shots\kiosk_<id>.jpg,
+    served at the URL /kiosk_shots/kiosk_<id>.jpg by the generated-folder fallback.
+    -Create makes the folder.
+    .EXAMPLE
+    Get-KioskScreenshotPath -KioskId 3
+    #>
+    param(
+        [Parameter(Mandatory)][int]$KioskId,
+        [switch]$Create
+    )
+    $folder = Join-Path $global:ScriptPath 'website\generated\kiosk_shots'
+    if ($Create -and -not (Test-Path -LiteralPath $folder)) {
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    }
+    return (Join-Path $folder ("kiosk_{0}.jpg" -f $KioskId))
+}
+
+
+function Get-KioskScreenshot {
+    <#
+    .SYNOPSIS
+    Captures what a kiosk screen shows, through Chrome DevTools (Page.captureScreenshot
+    on the first page tab), as a JPEG scaled down to -MaxWidth CSS pixels. Works for a
+    basic or an advanced kiosk whenever its Chrome debug port answers from this PC.
+    Writes website\generated\kiosk_shots\kiosk_<id>.jpg (temp file then replace) and
+    the app_kv row kiosk_shot_<id> = {at,ok,error,width,height,url}. A failure keeps
+    the previous picture and only records the error.
+    Returns @{Ok;Path;At;Url;Error}. Never throws.
+    .EXAMPLE
+    Get-KioskScreenshot -Kiosk (@(Get-KnownKiosks) | Where-Object ID -eq 3)
+    #>
+    param(
+        [Parameter(Mandatory)] $Kiosk,
+        [int]$MaxWidth   = 960,
+        [int]$Quality    = 60,
+        [int]$TimeoutSec = 10
+    )
+
+    $result = @{ Ok = $false; Path = ''; At = ''; Url = ''; Error = '' }
+    $id   = 0
+    [void][int]::TryParse([string]$Kiosk.ID, [ref]$id)
+    $ip   = [string]$Kiosk.IPAddress
+    $port = 9222
+    [void][int]::TryParse([string]$Kiosk.Port, [ref]$port)
+    if ($id -le 0 -or -not $ip) { $result.Error = 'unknown kiosk'; return $result }
+
+    $ws = $null; $cts = $null; $width = 0; $height = 0
+    try {
+        $tab = @(Get-CdpTabs -IP $ip -Port $port -TimeoutSec 3) | Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+        if (-not $tab) { throw "Chrome debug not reachable at ${ip}:${port}" }
+        $result.Url = [string]$tab.url
+
+        $ws  = [System.Net.WebSockets.ClientWebSocket]::new()
+        $cts = [System.Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSec))
+        $ws.ConnectAsync([Uri]$tab.webSocketDebuggerUrl, $cts.Token).GetAwaiter().GetResult() | Out-Null
+
+        # Size of the visible page in CSS pixels, to scale a 4K screen down.
+        $cssW = 0; $cssH = 0
+        $metrics = Invoke-CdpSocketCall -Socket $ws -Id 1 -Method 'Page.getLayoutMetrics' -Token $cts.Token
+        if ($metrics -match '"cssVisualViewport"\s*:\s*\{[^}]*?"clientWidth"\s*:\s*([0-9.]+)') { $cssW = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+        if ($metrics -match '"cssVisualViewport"\s*:\s*\{[^}]*?"clientHeight"\s*:\s*([0-9.]+)') { $cssH = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+
+        $params = @{ format = 'jpeg'; quality = [Math]::Max(10, [Math]::Min(95, $Quality)) }
+        if ($cssW -gt 0 -and $cssH -gt 0) {
+            $scale = if ($cssW -gt $MaxWidth) { [double]$MaxWidth / $cssW } else { 1.0 }
+            $params.clip = @{ x = 0; y = 0; width = $cssW; height = $cssH; scale = [Math]::Round($scale, 4) }
+            $width  = [int][Math]::Round($cssW * $scale)
+            $height = [int][Math]::Round($cssH * $scale)
+        }
+        $reply = Invoke-CdpSocketCall -Socket $ws -Id 2 -Method 'Page.captureScreenshot' -Params $params -Token $cts.Token
+        # Regex, not ConvertFrom-Json: the reply is one large base64 string.
+        if ($reply -notmatch '"data"\s*:\s*"([A-Za-z0-9+/=]+)"') {
+            $err = if ($reply -match '"message"\s*:\s*"([^"]*)"') { $Matches[1] } else { 'no picture in the reply' }
+            throw "Chrome refused the screenshot: $err"
+        }
+        $jpeg = [Convert]::FromBase64String($Matches[1])
+
+        $path = Get-KioskScreenshotPath -KioskId $id -Create
+        $tmp  = $path + '.tmp'
+        [System.IO.File]::WriteAllBytes($tmp, $jpeg)
+        if (Test-Path -LiteralPath $path) {
+            [System.IO.File]::Replace($tmp, $path, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tmp, $path)
+        }
+        $result.Ok   = $true
+        $result.Path = $path
+    } catch {
+        $result.Error = $_.Exception.Message
+        Write-Log ("Get-KioskScreenshot: kiosk {0} ({1}) - {2}" -f $id, $ip, $result.Error) -Level DEBUG
+    } finally {
+        try {
+            if ($ws -and $ws.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+                $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "done", [System.Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+            }
+        } catch { }
+        if ($ws)  { try { $ws.Dispose() }  catch { } }
+        if ($cts) { try { $cts.Dispose() } catch { } }
+    }
+
+    $result.At = (Get-Date).ToUniversalTime().ToString('o')
+    try {
+        $prev = Get-DbKeyValue -Key ("kiosk_shot_{0}" -f $id)
+        $doc = @{
+            at     = $(if ($result.Ok) { $result.At } elseif ($prev -and $prev.at) { [string]$prev.at } else { '' })
+            ok     = $result.Ok
+            error  = $result.Error
+            triedAt = $result.At
+            width  = $(if ($result.Ok) { $width }  elseif ($prev) { $prev.width }  else { 0 })
+            height = $(if ($result.Ok) { $height } elseif ($prev) { $prev.height } else { 0 })
+            url    = $(if ($result.Ok) { $result.Url } elseif ($prev) { [string]$prev.url } else { '' })
+        }
+        Set-DbKeyValue -Key ("kiosk_shot_{0}" -f $id) -Value $doc | Out-Null
+    } catch { }
+    return $result
+}
+
+
+function Get-KioskScreenshotInfo {
+    <#
+    .SYNOPSIS
+    The last screenshot state of one kiosk for the web page: @{Url;At;Error;Width;Height},
+    Url = /kiosk_shots/kiosk_<id>.jpg?t=<stamp> ('' when no picture was ever taken).
+    Never throws.
+    .EXAMPLE
+    (Get-KioskScreenshotInfo -KioskId 3).Url
+    #>
+    param([Parameter(Mandatory)][int]$KioskId)
+    $info = @{ Url = ''; At = ''; Error = ''; Width = 0; Height = 0 }
+    try {
+        $doc = Get-DbKeyValue -Key ("kiosk_shot_{0}" -f $KioskId)
+        if ($doc) {
+            $info.At     = [string]$doc.at
+            $info.Width  = [int]$doc.width
+            $info.Height = [int]$doc.height
+            if (-not $doc.ok) { $info.Error = [string]$doc.error }
+        }
+        if ($info.At -and (Test-Path -LiteralPath (Get-KioskScreenshotPath -KioskId $KioskId))) {
+            $stamp = ($info.At -replace '[^0-9]', '')
+            $info.Url = "/kiosk_shots/kiosk_{0}.jpg?t={1}" -f $KioskId, $stamp
+        }
+    } catch { }
+    return $info
+}
+
+
+function Request-KioskScreenshot {
+    <#
+    .SYNOPSIS
+    Asks the kiosk's VRMonitor runspace for screenshots shortly after a push:
+    writes app_kv kiosk_shot_request_<id> = {due:[unix seconds]} with one entry per
+    -DelaySec (default 5 and 10 s, $script:KioskShotAfterPushSec). Called by the
+    push routes after a successful navigate. Never throws.
+    .EXAMPLE
+    Request-KioskScreenshot -KioskId 3
+    #>
+    param(
+        [Parameter(Mandatory)][int]$KioskId,
+        [int[]]$DelaySec = $script:KioskShotAfterPushSec
+    )
+    if ($KioskId -le 0) { return }
+    $now = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+    $due = @($DelaySec | ForEach-Object { [int64]($now + [int]$_) })
+    try { Set-DbKeyValue -Key ("kiosk_shot_request_{0}" -f $KioskId) -Value @{ due = $due } | Out-Null } catch { }
+}
+
+
+function Update-KioskScreenshotSchedule {
+    <#
+    .SYNOPSIS
+    One step of the per-kiosk VRMonitor runspace (called about once a second):
+    takes a screenshot when an after-push request is due, or when the periodic
+    interval (Kiosks.screenshot_interval_sec, 0 = off) elapsed and Chrome debug is
+    open. -State is a hashtable kept by the runspace (LastShot, Id, IdAt).
+    Returns $true when a screenshot was taken. Never throws.
+    .EXAMPLE
+    Update-KioskScreenshotSchedule -IPAddress '192.168.1.7' -CdpOpen $true -State $shotState
+    #>
+    param(
+        [Parameter(Mandatory)][string]$IPAddress,
+        [bool]$CdpOpen,
+        [Parameter(Mandatory)][hashtable]$State
+    )
+    try {
+        $now = Get-Date
+        # The kiosk id of this address, re-read every 30 s (an IP change moves rows).
+        if (-not $State.IdAt -or ($now - $State.IdAt).TotalSeconds -ge 30) {
+            $row = @(Invoke-DbQuery -Name 'kiosks.get_by_ip' -Parameters @{ ip_address = $IPAddress }) | Select-Object -First 1
+            $State.Kiosk = $row
+            $State.IdAt  = $now
+        }
+        $kiosk = $State.Kiosk
+        if (-not $kiosk) { return $false }
+        $id = [int]$kiosk.ID
+
+        $take = $false
+        $reqKey = "kiosk_shot_request_{0}" -f $id
+        $req = Get-DbKeyValue -Key $reqKey
+        if ($req -and $req.due) {
+            $nowUnix = [datetimeoffset]::UtcNow.ToUnixTimeSeconds()
+            $due  = @($req.due | ForEach-Object { [int64]$_ })
+            $left = @($due | Where-Object { $_ -gt $nowUnix })
+            if ($left.Count -lt $due.Count) {
+                $take = $true
+                if ($left.Count -gt 0) { Set-DbKeyValue -Key $reqKey -Value @{ due = $left } | Out-Null }
+                else { Remove-DbKeyValue -Key $reqKey | Out-Null }
+            }
+        }
+
+        $interval = 0
+        if ($null -ne $global:Kiosks_screenshot_interval_sec) { $interval = [int]$global:Kiosks_screenshot_interval_sec }
+        if (-not $take -and $CdpOpen -and $interval -gt 0) {
+            if (-not $State.LastShot -or ($now - $State.LastShot).TotalSeconds -ge $interval) { $take = $true }
+        }
+        if (-not $take) { return $false }
+
+        $State.LastShot = $now
+        return [bool](Get-KioskScreenshot -Kiosk $kiosk).Ok
+    } catch {
+        Write-Log ("Update-KioskScreenshotSchedule: {0} - {1}" -f $IPAddress, $_.Exception.Message) -Level DEBUG
+        return $false
+    }
+}
+
+
 function Get-KioskReachability {
     <#
     .SYNOPSIS
@@ -728,16 +999,18 @@ function Get-KioskAutoAddIgnorePath {
 function Test-KioskAutoAddIgnored {
     <#
     .SYNOPSIS
-    Returns $true if -IPAddress is on the auto-add denylist. A missing/unreadable
-    file means nothing is ignored.
+    Returns $true if -IPAddress, or -MachineId when given, is on the auto-add
+    denylist. A missing/unreadable denylist means nothing is ignored.
     #>
     param(
         [Parameter(Mandatory)]
-        [string]$IPAddress
+        [string]$IPAddress,
+        [string]$MachineId = ''
     )
 
     try {
-        return ([int](Invoke-DbScalar -Name 'kiosk_ignore.exists' -Parameters @{ ip_address = $IPAddress }) -gt 0)
+        $mid = if ($MachineId) { $MachineId.Trim() } else { '' }
+        return ([int](Invoke-DbScalar -Name 'kiosk_ignore.exists' -Parameters @{ ip_address = $IPAddress; machine_id = $mid }) -gt 0)
     } catch {
         # An unreadable denylist means nothing is ignored, same as a missing
         # file did: failing open here only risks re-adding a kiosk, while
@@ -751,18 +1024,21 @@ function Test-KioskAutoAddIgnored {
 function Add-KioskAutoAddIgnore {
     <#
     .SYNOPSIS
-    Adds -IPAddress to the auto-add denylist (dedup), so a still-running kiosk
-    agent cannot silently re-add itself after the operator removes it. Called by
-    Remove-Kiosk when the removed kiosk has agent-report history.
+    Adds -IPAddress (and -MachineId when known) to the auto-add denylist (dedup),
+    so a still-running kiosk agent cannot silently re-add itself after the
+    operator removes it, even from another address. Called by Remove-Kiosk when
+    the removed kiosk has agent-report history or a machine id.
     #>
     param(
         [Parameter(Mandatory)]
-        [string]$IPAddress
+        [string]$IPAddress,
+        [string]$MachineId = ''
     )
 
     try {
-        # INSERT OR IGNORE: the primary key does the dedup, so no read-then-write.
-        $added = [int](Invoke-DbNonQuery -Name 'kiosk_ignore.insert' -Parameters @{ ip_address = $IPAddress })
+        $mid = if ($MachineId) { $MachineId.Trim() } else { '' }
+        # Upsert on the address: the primary key does the dedup, so no read-then-write.
+        $added = [int](Invoke-DbNonQuery -Name 'kiosk_ignore.insert' -Parameters @{ ip_address = $IPAddress; machine_id = $mid })
         if ($added -gt 0) {
             Write-Log "Add-KioskAutoAddIgnore: $IPAddress will no longer be auto-registered from agent reports." -Level INFO
         }
@@ -775,21 +1051,31 @@ function Add-KioskAutoAddIgnore {
 function Register-KioskFromAgentReport {
     <#
     .SYNOPSIS
-    Auto-adds a kiosk to known_kiosks.csv from its first agent heartbeat. No-op if
-    the IP is already known, or was denylisted by Remove-Kiosk (Add-KioskAutoAddIgnore).
-    Never throws - a registration failure must not break the agent's heartbeat/
-    command-delivery response.
+    Keeps the kiosk registry in step with an agent heartbeat. With a usable
+    -MachineId (ADR-0048) it goes through Set-KioskIdentity: the row of that PC
+    follows it to a new address instead of a second row being created. Without
+    one (old agent, shared/bogus SMBIOS UUID) it keeps the IP-only behaviour:
+    auto-add once, unless the IP is already known or denylisted.
+    Returns $true only when a row was added. Never throws - a registration
+    failure must not break the agent's heartbeat/command-delivery response.
     .EXAMPLE
-    Register-KioskFromAgentReport -IPAddress "192.168.1.93" -Hostname "LOBBY-PC" -Port 9222
+    Register-KioskFromAgentReport -IPAddress "192.168.1.93" -Hostname "LOBBY-PC" -Port 9222 -MachineId '4C4C4544-...'
     #>
     param(
         [Parameter(Mandatory)]
         [string]$IPAddress,
         [string]$Hostname,
-        [int]$Port = 9222
+        [int]$Port = 9222,
+        [string]$MachineId = ''
     )
 
     try {
+        if ((Get-Command Set-KioskIdentity -ErrorAction SilentlyContinue) -and (Test-KioskMachineIdUsable -MachineId $MachineId)) {
+            $r = Set-KioskIdentity -MachineId $MachineId -IPAddress $IPAddress -Hostname $Hostname -Port $Port -AllowAdd
+            if ($r.Action -ne 'conflict' -and $r.Action -ne 'skipped') { return ($r.Action -eq 'added') }
+            # conflict / failure: fall through to the IP-only path below.
+        }
+
         # Ask the table, not a snapshot. Besides being current - the console and
         # another agent's heartbeat can both add kiosks at any moment - this
         # avoids `$known.IPAddress` on a possibly-empty array, which throws
@@ -808,7 +1094,6 @@ function Register-KioskFromAgentReport {
         return $false
     }
 }
-
 
 function Add-KioskCommand {
     <#

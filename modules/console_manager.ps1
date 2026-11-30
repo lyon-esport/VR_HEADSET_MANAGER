@@ -4812,6 +4812,7 @@ function Show-SubMenu-KioskScreens {
                     if ($navResult -and $navResult.Success) {
                         Update-KioskField -ID ([int]$target.ID) -Field 'PushedURL' -NewValue $finalUrl
                         Update-KioskField -ID ([int]$target.ID) -Field 'LastPushedAt' -NewValue (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+                        Request-KioskScreenshot -KioskId ([int]$target.ID)
                         Write-Log ($msg.Kiosk.PushSuccess -f $target.Name) -Level SUCCESS
                         Write-KioskLog "console push id=$($target.ID) name=$($target.Name) ip=$($target.IPAddress) result=success url=$finalUrl" -Level SUCCESS
                         Write-Host ($msg.Kiosk.PushSuccess -f $target.Name) -ForegroundColor Green

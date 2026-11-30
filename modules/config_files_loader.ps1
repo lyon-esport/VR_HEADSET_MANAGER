@@ -556,6 +556,15 @@ function Get-Config {
     $global:Update_health_timeout_sec = if ($updCfg -and $null -ne $updCfg.health_timeout_sec) { [Math]::Max(60, [int]$updCfg.health_timeout_sec) } else { 300 }
     $global:Update_catalog_cache_min  = if ($updCfg -and $null -ne $updCfg.catalog_cache_min)  { [Math]::Max(1, [int]$updCfg.catalog_cache_min)  } else { 10 }
 
+    # Kiosk screenshots: how often the kiosk runspace captures each screen (0 = off,
+    # otherwise floor 15 s; a capture is a Chrome DevTools round trip to the kiosk).
+    $kioskCfg = $configContent.Kiosks
+    $global:Kiosks_screenshot_interval_sec = 60
+    if ($kioskCfg -and $null -ne $kioskCfg.screenshot_interval_sec) {
+        $kv = [int]$kioskCfg.screenshot_interval_sec
+        $global:Kiosks_screenshot_interval_sec = if ($kv -le 0) { 0 } else { [Math]::Max(15, $kv) }
+    }
+
     # Recordings catalogue and playback (ADR-0029). Every value has a default so a config.json written
     # before the "Recordings" section existed still loads.
     $recCfg = $configContent.Recordings

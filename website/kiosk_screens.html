@@ -88,6 +88,34 @@
       color: #888; cursor: pointer;
     }
     .modal-close:hover { color: #eee; }
+
+    /* Kiosk screen thumbnail (Get-KioskScreenshot) */
+    .shot-cell { white-space: nowrap; }
+    .shot-wrap { display: inline-flex; align-items: center; gap: 6px; }
+    .shot-thumb {
+      width: 80px; height: 45px; object-fit: contain;
+      background: #000; border: 1px solid var(--border); border-radius: 3px;
+      cursor: zoom-in; display: block;
+    }
+    .shot-meta { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: #888; }
+    .shot-none { font-size: 10px; color: #666; font-style: italic; }
+    .shot-err  { color: #c98a2b; }
+    .shot-refresh {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; padding: 0;
+      background: transparent; border: 1px solid var(--border); border-radius: 3px;
+      color: #888; cursor: pointer;
+    }
+    .shot-refresh:hover { color: #eee; }
+    .shot-refresh.busy svg { animation: shot-spin 0.9s linear infinite; }
+    @keyframes shot-spin { to { transform: rotate(360deg); } }
+    #shot-modal .modal-box { width: 1000px; }
+    #shot-modal-img {
+      width: 100%; height: auto; max-height: calc(100vh - 220px); object-fit: contain;
+      background: #000; border-radius: 4px; display: block;
+    }
+    #shot-modal-caption { font-size: 11px; color: #888; }
+    [data-theme="light"] .shot-refresh:hover { color: #111; }
     .modal-body {
       padding: 16px;
       display: flex;
@@ -730,6 +758,27 @@
       </div>
     </div>
 
+    <div class="modal-overlay" id="shot-modal" style="display:none">
+      <div class="modal-box">
+        <div class="modal-header">
+          <span id="shot-modal-title">Kiosk screen</span>
+          <button class="modal-close" id="shot-modal-close" title="Close">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <img id="shot-modal-img" alt="Kiosk screen">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span id="shot-modal-caption"></span>
+            <button class="shot-refresh" id="shot-modal-refresh" title="Take a screenshot now" style="width:auto;padding:0 10px;height:26px;gap:6px">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span>Refresh now</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="table-wrap">
       <table id="kiosks-table">
         <colgroup>
@@ -740,6 +789,7 @@
           <col style="width:130px">
           <col style="width:72px">
           <col style="width:170px">
+          <col style="width:132px">
           <col>
           <col style="width:36px">
         </colgroup>
@@ -752,12 +802,13 @@
             <th>Port</th>
             <th>Latency</th>
             <th class="left">Device</th>
+            <th class="left" title="Last screenshot of the kiosk screen (click to enlarge)">Screen</th>
             <th class="left">Pushed URL</th>
             <th></th>
           </tr>
         </thead>
         <tbody id="table-body">
-          <tr><td colspan="9" id="empty-msg">Loading...</td></tr>
+          <tr><td colspan="10" id="empty-msg">Loading...</td></tr>
         </tbody>
       </table>
     </div>
@@ -1724,6 +1775,11 @@
       tdDevice.innerHTML = deviceCellHtml(k);
       tr.appendChild(tdDevice);
 
+      var tdShot = document.createElement('td');
+      tdShot.className = 'left shot-cell';
+      updateShotCell(tdShot, k);
+      tr.appendChild(tdShot);
+
       var tdPushed = document.createElement('td');
       tdPushed.className = 'left pushed-cell';
       var pushedWrap = document.createElement('span');
@@ -1790,7 +1846,7 @@
     function renderTable(kiosksUnsorted) {
       var body = document.getElementById('table-body');
       if (!kiosksUnsorted.length) {
-        body.innerHTML = '<tr><td colspan="9" id="empty-msg">No kiosk screens registered yet. Use "Add kiosk device" above.</td></tr>';
+        body.innerHTML = '<tr><td colspan="10" id="empty-msg">No kiosk screens registered yet. Use "Add kiosk device" above.</td></tr>';
         return;
       }
 
@@ -1861,6 +1917,9 @@
 
         var deviceCell = existingRow.querySelector('.device-cell');
         if (deviceCell) deviceCell.innerHTML = deviceCellHtml(k);
+
+        var shotCell = existingRow.querySelector('.shot-cell');
+        if (shotCell) updateShotCell(shotCell, k);
 
         var pushedCell = existingRow.querySelector('.pushed-cell .pushed-url');
         if (pushedCell) {
@@ -2221,6 +2280,102 @@
         }
       });
     }
+
+    // -- Kiosk screen screenshots (GET /api/kiosks ScreenshotUrl/At/Error,
+    //    POST /api/kiosks/screenshot). Taken by the server every
+    //    Kiosks.screenshot_interval_sec and 5 s + 10 s after a push.
+    var SHOT_REFRESH_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
+    var shotModalKioskId = null;
+
+    function shotAgeText(iso) {
+      if (!iso) return '';
+      var t = Date.parse(iso);
+      if (isNaN(t)) return '';
+      var s = Math.max(0, Math.round((Date.now() - t) / 1000));
+      if (s < 60) return s + ' s ago';
+      if (s < 3600) return Math.round(s / 60) + ' min ago';
+      if (s < 86400) return Math.round(s / 3600) + ' h ago';
+      return Math.round(s / 86400) + ' d ago';
+    }
+
+    // Rebuilds the cell only when the picture changed (no reload of the same
+    // image on every poll); the age text is refreshed every time.
+    function updateShotCell(td, k) {
+      var url = k.ScreenshotUrl || '';
+      var err = k.ScreenshotError || '';
+      if (td.dataset.url !== url || !td.firstChild) {
+        td.dataset.url = url;
+        var inner = url
+          ? '<img class="shot-thumb" data-shot-open="' + esc(k.ID) + '" src="' + esc(url) + '" alt="screen">'
+          : '<span class="shot-none">No screenshot</span>';
+        td.innerHTML =
+          '<span class="shot-wrap">' + inner +
+            '<span class="shot-meta">' +
+              '<span class="shot-age"></span>' +
+              '<button class="shot-refresh" data-shot-refresh="' + esc(k.ID) + '" title="Take a screenshot now">' + SHOT_REFRESH_SVG + '</button>' +
+            '</span>' +
+          '</span>';
+      }
+      var age = td.querySelector('.shot-age');
+      if (age) {
+        age.textContent = url ? shotAgeText(k.ScreenshotAt) : (err ? 'failed' : '');
+        age.classList.toggle('shot-err', !!err);
+        age.title = err ? ('Last attempt failed: ' + err) : '';
+      }
+      if (shotModalKioskId !== null && String(shotModalKioskId) === String(k.ID)) { fillShotModal(k); }
+    }
+
+    function fillShotModal(k) {
+      var img = document.getElementById('shot-modal-img');
+      document.getElementById('shot-modal-title').textContent = 'Screen - ' + (k.Name || k.IPAddress);
+      if (k.ScreenshotUrl && img.getAttribute('src') !== k.ScreenshotUrl) img.setAttribute('src', k.ScreenshotUrl);
+      img.style.display = k.ScreenshotUrl ? '' : 'none';
+      var cap = k.ScreenshotUrl ? ('Taken ' + shotAgeText(k.ScreenshotAt)) : 'No screenshot yet';
+      if (k.ScreenshotError) cap += ' - last attempt failed: ' + k.ScreenshotError;
+      document.getElementById('shot-modal-caption').textContent = cap;
+    }
+
+    function openShotModal(id) {
+      var k = lastKiosks.find(function(x) { return String(x.ID) === String(id); });
+      if (!k) return;
+      shotModalKioskId = id;
+      fillShotModal(k);
+      document.getElementById('shot-modal').style.display = 'flex';
+    }
+    function closeShotModal() {
+      shotModalKioskId = null;
+      document.getElementById('shot-modal').style.display = 'none';
+    }
+
+    function refreshShot(id, btn) {
+      if (btn) { btn.disabled = true; btn.classList.add('busy'); }
+      return fetch('/api/kiosks/screenshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: Number(id) })
+      }).then(function(r) { return r.json(); }).then(function() {
+        return pollKiosks();
+      }).catch(function() {}).then(function() {
+        if (btn) { btn.disabled = false; btn.classList.remove('busy'); }
+      });
+    }
+
+    document.getElementById('table-body').addEventListener('click', function(e) {
+      var open = e.target.closest('[data-shot-open]');
+      if (open) { openShotModal(open.getAttribute('data-shot-open')); return; }
+      var ref = e.target.closest('[data-shot-refresh]');
+      if (ref) { refreshShot(ref.getAttribute('data-shot-refresh'), ref); }
+    });
+    document.getElementById('shot-modal-close').addEventListener('click', closeShotModal);
+    document.getElementById('shot-modal').addEventListener('click', function(e) {
+      if (e.target === this) closeShotModal();
+    });
+    document.getElementById('shot-modal-refresh').addEventListener('click', function() {
+      if (shotModalKioskId !== null) refreshShot(shotModalKioskId, this);
+    });
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape' && shotModalKioskId !== null) closeShotModal();
+    });
 
     var kioskPoller = null;
     // Called after every operator action: refresh now (never overlaps the timed run).

@@ -490,7 +490,9 @@ function Sync-KioskRunspaces {
 
     $knownKiosks = @()
     if (Get-Command Get-KnownKiosks -ErrorAction SilentlyContinue) {
-        $knownKiosks = @(Get-KnownKiosks)
+        # A kiosk whose address was taken by another PC holds a 127.0.0.N
+        # placeholder (Set-KioskIdentity, ADR-0048): nothing to poll there.
+        $knownKiosks = @(Get-KnownKiosks | Where-Object { $_ -and -not (Test-UnknownIp $_.IPAddress) })
     }
     $currentIPs = @($knownKiosks | ForEach-Object { $_.IPAddress })
 
@@ -1272,6 +1274,10 @@ function Start-VRMonitor {
             }
 
             $stopKey = "_stop_kiosk_$ip"
+            # Kiosk screenshots (ADR-0048 follow-up): periodic + after-push, taken here so the
+            # web server never blocks on Chrome. State kept across cycles.
+            $shotState = @{}
+            $cdpOpen   = $false
 
             # try/finally: the stop flags exit via return, and this runspace's
             # database connection must be released or its handles keep the data
@@ -1281,7 +1287,11 @@ function Start-VRMonitor {
                 if ($sharedState["_stop_all"] -or $sharedState[$stopKey]) { return }
 
                 try {
+                    if ((Get-Command Test-ConfigChanged -ErrorAction SilentlyContinue) -and (Test-ConfigChanged -ConfigFilePath $configFilePath)) {
+                        Get-Config -ConfigFilePath $configFilePath | Out-Null
+                    }
                     $reach = Get-KioskReachability -IP $ip -Port $port
+                    $cdpOpen = [bool]$reach.CdpOpen
                     $sharedState["kiosk_$ip"] = @{
                         IPAddress   = $ip
                         Port        = $port
@@ -1298,6 +1308,9 @@ function Start-VRMonitor {
                 # Sleep refresh_timer seconds with per-second stop-flag checks
                 $timer = if ($sharedState["_refresh_timer"]) { [int]$sharedState["_refresh_timer"] } else { 5 }
                 for ($s = 0; $s -lt $timer; $s++) {
+                    if (Get-Command Update-KioskScreenshotSchedule -ErrorAction SilentlyContinue) {
+                        Update-KioskScreenshotSchedule -IPAddress $ip -CdpOpen $cdpOpen -State $shotState | Out-Null
+                    }
                     Start-Sleep -Seconds 1
                     if ($sharedState["_stop_all"] -or $sharedState[$stopKey]) { return }
                 }
@@ -1545,6 +1558,7 @@ function Start-VRMonitor {
         $vqrTickCounter  = 0
         $lastFingerprint = ""
         $lastKioskFingerprint = ""
+        $kioskReachPrev       = @{}
         # Headset ID -> "auto-restart on AND ADB up" as of the previous fast tick. A false->true
         # transition is what starts scrcpy at once instead of on the next slow tick.
         $scrcpyEdgeState = @{}
@@ -2104,6 +2118,25 @@ function Start-VRMonitor {
                             Invoke-DbBatch -Name 'kiosk_status.upsert' -Rows $kioskRows | Out-Null
                         } catch {
                             Write-Log ("VRMonitor: failed to store kiosk status: " + $_.Exception.Message) -Level WARNING
+                        }
+
+                        # A kiosk that went unavailable may come back on any page
+                        # (reboot, new session): forget what was pushed to it, so the
+                        # page stops claiming a URL nobody can confirm (operator decision).
+                        try {
+                            foreach ($ks in $kioskStatuses) {
+                                $kip  = [string]$ks.IPAddress
+                                $isUp = [bool]$ks.Reachable
+                                if ($kioskReachPrev.ContainsKey($kip) -and $kioskReachPrev[$kip] -and -not $isUp) {
+                                    $krow = @(Invoke-DbQuery -Name 'kiosks.get_by_ip' -Parameters @{ ip_address = $kip }) | Select-Object -First 1
+                                    if ($krow -and ([int](Invoke-DbNonQuery -Name 'kiosks.clear_pushed' -Parameters @{ id = [int]$krow.ID })) -gt 0) {
+                                        Write-Log ("VRMonitor: kiosk '" + $krow.Name + "' (" + $kip + ") unavailable, pushed URL forgotten.") -Level INFO
+                                    }
+                                }
+                                $kioskReachPrev[$kip] = $isUp
+                            }
+                        } catch {
+                            Write-Log ("VRMonitor: kiosk pushed-URL reset failed: " + $_.Exception.Message) -Level DEBUG
                         }
                     }
                 }

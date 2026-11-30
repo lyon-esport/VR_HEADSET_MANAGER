@@ -36,6 +36,7 @@ function Invoke-RouteKiosks {
             $st = $statusByIp[[string]$k.IPAddress]
             # Agent fields stay $null for basic (v1) kiosks, which never report.
             $ag = $agentByIp[[string]$k.IPAddress]
+            $shot = Get-KioskScreenshotInfo -KioskId ([int]$k.ID)
             [PSCustomObject]@{
                 ID            = $k.ID
                 Name          = $k.Name
@@ -61,6 +62,10 @@ function Invoke-RouteKiosks {
                 UptimeSec     = if ($ag) { $ag.UptimeSec }            else { $null }
                 AgentVersion  = if ($ag) { $ag.AgentVersion }         else { $null }
                 LastReportAt  = if ($ag) { $ag.LastReportAt }         else { $null }
+                # Last screenshot of the screen (Get-KioskScreenshot): '' when none yet.
+                ScreenshotUrl   = $shot.Url
+                ScreenshotAt    = $shot.At
+                ScreenshotError = $shot.Error
             }
         }
         Send-JsonResponse -Response $response -Body @{ ok = $true; kiosks = @($merged) }
@@ -224,6 +229,9 @@ function Invoke-RouteKiosksPush {
                 if ($navResult.Success) {
                     Update-KioskField -ID $kiosk.ID -Field 'PushedURL' -NewValue $finalUrl
                     Update-KioskField -ID $kiosk.ID -Field 'LastPushedAt' -NewValue (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+                    # Feedback for a screen the operator cannot see: the kiosk's
+                    # VRMonitor runspace takes a screenshot 5 s and 10 s from now.
+                    Request-KioskScreenshot -KioskId ([int]$kiosk.ID)
                     Write-KioskLog "api push id=$($kiosk.ID) name=$($kiosk.Name) ip=$($kiosk.IPAddress) result=success url=$finalUrl" -Level SUCCESS
                     Send-JsonResponse -Response $response -Body @{ ok = $true }
                 } else {
@@ -234,6 +242,39 @@ function Invoke-RouteKiosksPush {
         }
     } catch {
         Write-KioskLog "api push result=failed error=$($_.Exception.Message)" -Level ERROR
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/kiosks/screenshot  body: {id}  - captures the kiosk screen now (slow lane:
+# a Chrome DevTools round trip of up to 10 s). Web only by operator decision: the console
+# has no counterpart. Returns {ok, url, at, error}.
+function Invoke-RouteKiosksScreenshot {
+    # POST /api/kiosks/screenshot
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+
+    try {
+        $bodyRaw = Read-RequestBody -Request $request -Response $response -MaxBytes 4096
+        $json = $bodyRaw | ConvertFrom-Json
+        $id = 0
+        if ($null -eq $json -or -not [int]::TryParse([string]$json.id, [ref]$id) -or $id -le 0) {
+            Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id required' }
+            return
+        }
+        $kiosk = @(Get-KnownKiosks) | Where-Object { [int]$_.ID -eq $id } | Select-Object -First 1
+        if (-not $kiosk) {
+            Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'Kiosk not found' }
+            return
+        }
+        $shot = Get-KioskScreenshot -Kiosk $kiosk
+        $info = Get-KioskScreenshotInfo -KioskId $id
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$shot.Ok; url = $info.Url; at = $info.At; error = $shot.Error }
+    } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
     } finally {
         Close-HttpResponse -Response $response
@@ -352,7 +393,11 @@ function Invoke-RouteKiosksAgentReport {
         Save-KioskAgentReport -IPAddress $remoteIp -Report $json | Out-Null
 
         $reportedPort = if ($json.cdpPort) { [int]$json.cdpPort } else { 9222 }
-        Register-KioskFromAgentReport -IPAddress $remoteIp -Hostname (Get-TruncatedText $json.hostname 100) -Port $reportedPort | Out-Null
+        # The machine id (ADR-0048) lets the kiosk row follow the PC to a new
+        # address. Runs BEFORE the command claim: a moved kiosk's pending
+        # commands are re-keyed to this address first.
+        Register-KioskFromAgentReport -IPAddress $remoteIp -Hostname (Get-TruncatedText $json.hostname 100) `
+            -Port $reportedPort -MachineId ([string](Get-TruncatedText $json.machineId 100)) | Out-Null
 
         $pending = Get-PendingKioskCommand -IPAddress $remoteIp
         Send-JsonResponse -Response $response -Body @{ ok = $true; command = $pending }

@@ -419,6 +419,16 @@
       <div class="acc-body" id="acc-recordings-body"></div>
     </div>
 
+    <!-- Kiosks -->
+    <div class="acc" id="acc-kiosks">
+      <button class="acc-hdr" onclick="accToggle('acc-kiosks')">
+        <svg class="acc-hdr-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        Kiosks
+        <span class="acc-chevron">&#9654;</span>
+      </button>
+      <div class="acc-body" id="acc-kiosks-body"></div>
+    </div>
+
     <!-- Services & Network -->
     <div class="acc" id="acc-services">
       <button class="acc-hdr" onclick="accToggle('acc-services')">
@@ -1183,6 +1193,11 @@
           desc: 'Maximum number of previews running at the same time. Each one is a live encode on this PC.' },
         { path: 'Recordings.playback.idle_timeout_sec', label: 'Idle Timeout', type: 'number', min: 10, max: 3600, unit: 'seconds',
           desc: 'A preview whose browser tab stopped responding is stopped after this delay.' }
+      ],
+      'acc-kiosks-body': [
+        { type: 'subgroup', label: 'Screen preview' },
+        { path: 'Kiosks.screenshot_interval_sec', label: 'Screenshot Interval', type: 'number', min: 0, max: 3600, unit: 'seconds',
+          desc: 'How often each kiosk screen is captured for the thumbnail on the Kiosk Screens page (0 = off, minimum 15). Needs the kiosk Chrome debug port reachable from this PC. Pushing a URL always captures 5 s and 10 s after the push.' }
       ],
       'acc-vqa-body': [
         { path: 'VideoQualityAutomation.enabled', label: 'Enable VQA', type: 'boolean',

@@ -325,6 +325,98 @@ Invoke-RegressionTest -Name 'agent registration adds once and respects the denyl
 }
 
 # ---------------------------------------------------------------------------
+# Identity by machine id (migration 011, ADR-0048)
+# ---------------------------------------------------------------------------
+
+Invoke-RegressionTest -Name 'machine id: a kiosk that changes address keeps its row' -Test {
+    $sandbox = New-KioskSandbox -Name 'kioskmid'
+    try {
+        $mid = '4C4C4544-0042-3510-8051-B4C04F4B3633'
+        Assert-True (Register-KioskFromAgentReport -IPAddress '10.0.0.10' -Hostname 'KIOSK-01' -MachineId $mid) 'first heartbeat adds the kiosk'
+        Update-KioskField -ID 1 -Field 'Name' -NewValue 'Lobby'
+        Update-KioskField -ID 1 -Field 'PushedURL' -NewValue 'http://wall'
+        Save-KioskAgentReport -IPAddress '10.0.0.10' -Report (New-TestAgentReport) | Out-Null
+        Add-KioskCommand -IPAddress '10.0.0.10' -Cmd 'reboot' | Out-Null
+
+        # DHCP moves the PC: same machine id from a new address.
+        Assert-False (Register-KioskFromAgentReport -IPAddress '10.0.0.7' -Hostname 'KIOSK-01' -MachineId $mid) 'no new row is added'
+        $rows = @(Get-KnownKiosks)
+        Add-TestEvidence ("rows: {0}" -f (($rows | ForEach-Object { "$($_.ID)=$($_.Name)@$($_.IPAddress)" }) -join ', '))
+        Assert-Equal 1 $rows.Count 'still exactly one row'
+        Assert-Equal '1' ([string]$rows[0].ID) 'the permanent id is kept'
+        Assert-Equal 'Lobby' ([string]$rows[0].Name) 'the operator name is kept'
+        Assert-Equal '10.0.0.7' ([string]$rows[0].IPAddress) 'the row followed the PC'
+        Assert-Equal '' ([string]$rows[0].PushedURL) 'the pushed URL was forgotten (unknown after a move)'
+        Assert-True ($null -eq (Get-KioskAgentInfo -IPAddress '10.0.0.10')) 'the old address report is gone'
+        $cmd = Get-PendingKioskCommand -IPAddress '10.0.0.7'
+        Assert-NotNull $cmd 'the pending command followed the kiosk'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
+    }
+}
+
+Invoke-RegressionTest -Name 'machine id: adopt, merge and release' -Test {
+    $sandbox = New-KioskSandbox -Name 'kioskmid2'
+    try {
+        $midA = 'AAAAAAAA-1111-2222-3333-444444444444'
+        $midB = 'BBBBBBBB-1111-2222-3333-444444444444'
+        # A manual row is adopted by the first report from its address.
+        Add-Kiosk -IPAddress '10.0.0.20' -Name 'Manual'
+        $r = Set-KioskIdentity -MachineId $midA -IPAddress '10.0.0.20' -AllowAdd
+        Assert-Equal 'adopted' $r.Action 'the manual row was adopted'
+
+        # A manual (id-less) row at the address the PC moves to is merged into it.
+        Add-Kiosk -IPAddress '10.0.0.21' -Name 'Scanned'
+        $r = Set-KioskIdentity -MachineId $midA -IPAddress '10.0.0.21' -AllowAdd
+        Assert-Equal 'merged' $r.Action 'the id-less row was merged'
+        $rows = @(Get-KnownKiosks)
+        Assert-Equal 1 $rows.Count 'one row left'
+        Assert-Equal 'Manual' ([string]$rows[0].Name) 'the original row survived'
+
+        # Another PC takes that address: the first row is released to a placeholder.
+        $r = Set-KioskIdentity -MachineId $midB -IPAddress '10.0.0.21' -AllowAdd
+        Assert-Equal 'added' $r.Action 'the other PC got its own row'
+        $first = @(Get-KnownKiosks) | Where-Object { $_.Name -eq 'Manual' }
+        Add-TestEvidence ("released to {0}" -f $first.IPAddress)
+        Assert-True (Test-UnknownIp $first.IPAddress) 'the first row holds a placeholder address'
+        $r = Set-KioskIdentity -MachineId $midA -IPAddress '10.0.0.22' -AllowAdd
+        Assert-Equal 'moved' $r.Action 'and it comes back when its PC reports again'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
+    }
+}
+
+Invoke-RegressionTest -Name 'machine id: bogus ids, denylist and two PCs sharing one id' -Test {
+    $sandbox = New-KioskSandbox -Name 'kioskmid3'
+    try {
+        Assert-False (Test-KioskMachineIdUsable -MachineId 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF') 'all-F UUID refused'
+        Assert-False (Test-KioskMachineIdUsable -MachineId '00000000-0000-0000-0000-000000000000') 'all-zero UUID refused'
+        Assert-False (Test-KioskMachineIdUsable -MachineId '03000200-0400-0500-0006-000700080009') 'placeholder UUID refused'
+        Assert-True  (Test-KioskMachineIdUsable -MachineId 'b3c1e2a4d5f6478890aabbccddeeff00') 'a Linux machine-id is usable'
+
+        # A removed kiosk stays removed when it comes back at another address.
+        $mid = 'CCCCCCCC-1111-2222-3333-444444444444'
+        Register-KioskFromAgentReport -IPAddress '10.0.0.30' -Hostname 'GONE' -MachineId $mid | Out-Null
+        Save-KioskAgentReport -IPAddress '10.0.0.30' -Report (New-TestAgentReport) | Out-Null
+        Remove-Kiosk -ID 1
+        Assert-False (Register-KioskFromAgentReport -IPAddress '10.0.0.31' -Hostname 'GONE' -MachineId $mid) 'not re-added from a new address'
+        Assert-Equal 0 (@(Get-KnownKiosks)).Count 'the registry stayed empty'
+
+        # Two live PCs with one id make the row flap: frozen after 3 moves.
+        $dup = 'DDDDDDDD-1111-2222-3333-444444444444'
+        Set-KioskIdentity -MachineId $dup -IPAddress '10.0.0.40' -AllowAdd | Out-Null
+        $actions = @()
+        foreach ($ip in @('10.0.0.41', '10.0.0.40', '10.0.0.41', '10.0.0.40', '10.0.0.41')) {
+            $actions += (Set-KioskIdentity -MachineId $dup -IPAddress $ip -AllowAdd).Action
+        }
+        Add-TestEvidence ("actions: {0}" -f ($actions -join ', '))
+        Assert-True ($actions -contains 'conflict') 'the flapping id was frozen'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Command queue
 # ---------------------------------------------------------------------------
 

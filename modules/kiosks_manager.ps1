@@ -144,6 +144,13 @@ function Remove-Kiosk {
         return
     }
 
+    # The machine id is read BEFORE the delete: the denylist below needs it.
+    $machineId = ''
+    try {
+        $full = @(Invoke-DbQuery -Name 'kiosks.get_by_ip' -Parameters @{ ip_address = [string]$kioskToRemove.IPAddress }) | Select-Object -First 1
+        if ($full) { $machineId = [string]$full.MachineId }
+    } catch { }
+
     try {
         Invoke-DbNonQuery -Name 'kiosks.delete' -Parameters @{ id = $ID } | Out-Null
     } catch {
@@ -152,17 +159,180 @@ function Remove-Kiosk {
     }
     Write-Log "Remove-Kiosk: removed kiosk ID $ID ($($kioskToRemove.Name))." -Level "INFO"
 
-    # If this kiosk has ever sent an advanced-agent report, denylist its IP so a
-    # still-running agent does not silently re-add it on its next heartbeat
+    # If this kiosk has ever sent an advanced-agent report, denylist its IP AND
+    # its machine id so a still-running agent does not silently re-add it on its
+    # next heartbeat, even from another address after a DHCP change
     # (see Register-KioskFromAgentReport / Add-KioskAutoAddIgnore in kiosk_functions.ps1).
     # Kiosks that were only ever added manually have no agent history and need no entry.
     if ((Get-Command Get-KioskAgentInfo -ErrorAction SilentlyContinue) -and (Get-Command Add-KioskAutoAddIgnore -ErrorAction SilentlyContinue)) {
         $agent = Get-KioskAgentInfo -IPAddress $kioskToRemove.IPAddress
-        if ($agent) {
-            Add-KioskAutoAddIgnore -IPAddress $kioskToRemove.IPAddress
+        if ($agent -or $machineId) {
+            if (-not $machineId -and $agent -and $agent.MachineId) { $machineId = [string]$agent.MachineId }
+            Add-KioskAutoAddIgnore -IPAddress $kioskToRemove.IPAddress -MachineId $machineId
         }
     }
 } # OK
+
+
+# Test-KioskMachineIdUsable -MachineId '4C4C4544-0042-...'   -> $true
+function Test-KioskMachineIdUsable {
+    <#
+    .SYNOPSIS
+    $true when a machine id reported by a kiosk agent can identify ONE PC. Refuses
+    empty or too short values and the SMBIOS UUIDs that cheap boards and some VMs
+    share (all zeros, all F, the 03000200-0400-0500-0006-000700080009 placeholder);
+    a kiosk with such an id keeps the IP-only behaviour. Pure, never throws.
+    .EXAMPLE
+    Test-KioskMachineIdUsable -MachineId 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF'   # $false
+    #>
+    param([string]$MachineId)
+
+    if ([string]::IsNullOrWhiteSpace($MachineId)) { return $false }
+    $id = $MachineId.Trim()
+    if ($id.Length -lt 6) { return $false }
+    $hex = ($id -replace '[^0-9A-Fa-f]', '')
+    if ($hex.Length -ge 16 -and $hex -match '^(0+|[Ff]+)$') { return $false }
+    if ($id -ieq '03000200-0400-0500-0006-000700080009') { return $false }
+    return $true
+}
+
+
+# $script memo of recent moves per machine id, to detect two live PCs sharing one
+# id (cloned disk image): their reports would move the row back and forth.
+$script:KioskIdentityMoves  = @{}
+$script:KioskIdentityFrozen = @{}
+
+function Write-KioskIdentityLog {
+    # Internal: Write-Log plus the kiosk log when kiosk_functions.ps1 is loaded.
+    param([string]$Message, [string]$Level = 'INFO')
+    Write-Log $Message -Level $Level
+    if (Get-Command Write-KioskLog -ErrorAction SilentlyContinue) {
+        try { Write-KioskLog $Message -Level $Level } catch { }
+    }
+}
+
+
+# Set-KioskIdentity -MachineId '4C4C4544-...' -IPAddress '192.168.1.7' -Hostname 'VRHM-KIOSK-01' -AllowAdd
+function Set-KioskIdentity {
+    <#
+    .SYNOPSIS
+    THE writer that keeps one kiosk row per PC (ADR-0048). Called with the machine
+    id an agent reported and the address its report came from:
+      - the row of that machine id at another address is MOVED there (a squatting
+        row with no machine id is merged into it, one with another machine id is
+        released to a 127.0.0.N placeholder); a moved row forgets its pushed URL,
+        its old agent report, and its pending commands follow it;
+      - no row with that id but a row at the address with no machine id: adopted;
+      - nothing: added (only with -AllowAdd and when not denylisted).
+    One transaction. A machine id that moves 3 times in 2 minutes is frozen for
+    10 minutes (two live PCs share it) and the caller falls back to IP behaviour.
+    Returns @{Ok;Action;ID;Released;Removed;Error}; Action = added | moved | merged
+    | adopted | unchanged | skipped | ignored | conflict. Never throws.
+    .EXAMPLE
+    Set-KioskIdentity -MachineId '4C4C4544-0042-3510-8051-B4C04F4B3633' -IPAddress '192.168.1.7' -AllowAdd
+    #>
+    param(
+        [string]$MachineId,
+        [Parameter(Mandatory)][string]$IPAddress,
+        [string]$Hostname,
+        [int]$Port = 9222,
+        [switch]$AllowAdd
+    )
+
+    $result = @{ Ok = $false; Action = 'skipped'; ID = 0; Released = @(); Removed = @(); Error = '' }
+    if (-not (Test-KioskMachineIdUsable -MachineId $MachineId)) { return $result }
+    $mid = $MachineId.Trim()
+    $now = Get-Date
+
+    if ($script:KioskIdentityFrozen.ContainsKey($mid) -and $script:KioskIdentityFrozen[$mid] -gt $now) {
+        $result.Action = 'conflict'
+        return $result
+    }
+
+    try {
+        Invoke-DbTransaction -Script {
+            $own  = @(Invoke-DbQuery -Name 'kiosks.get_by_machine_id' -Parameters @{ machine_id = $mid }) | Select-Object -First 1
+            $atIp = @(Invoke-DbQuery -Name 'kiosks.get_by_ip'         -Parameters @{ ip_address = $IPAddress }) | Select-Object -First 1
+
+            if ($own) {
+                $result.ID = [int]$own.ID
+                if ([string]$own.IPAddress -eq $IPAddress) { $result.Action = 'unchanged'; return }
+
+                # Flapping guard: count the moves of this id in the last 2 minutes.
+                $recent = @(@($script:KioskIdentityMoves[$mid]) | Where-Object { $_ -and ($now - $_).TotalSeconds -lt 120 })
+                if ($recent.Count -ge 3) {
+                    $script:KioskIdentityFrozen[$mid] = $now.AddMinutes(10)
+                    $result.Action = 'conflict'
+                    Write-KioskIdentityLog ("Set-KioskIdentity: machine id $mid reports from both $($own.IPAddress) and $IPAddress - two PCs share it (cloned image?). Kiosk rows are no longer moved for this id for 10 minutes.") 'WARNING'
+                    return
+                }
+
+                if ($atIp -and [string]$atIp.ID -ne [string]$own.ID) {
+                    if ([string]::IsNullOrEmpty([string]$atIp.MachineId)) {
+                        Invoke-DbNonQuery -Name 'kiosks.delete' -Parameters @{ id = [int]$atIp.ID } | Out-Null
+                        $result.Removed += @{ ID = [int]$atIp.ID; Name = [string]$atIp.Name; IPAddress = $IPAddress }
+                        Write-KioskIdentityLog ("Set-KioskIdentity: kiosk '$($atIp.Name)' (id $($atIp.ID), $IPAddress) merged into '$($own.Name)' (id $($own.ID)): same PC.") 'INFO'
+                    } else {
+                        $placeholder = Get-NextUnknownIp -Rows @(Get-KnownKiosks)
+                        Invoke-DbNonQuery -Name 'kiosks.set_ip'       -Parameters @{ id = [int]$atIp.ID; value = $placeholder } | Out-Null
+                        Invoke-DbNonQuery -Name 'kiosks.clear_pushed' -Parameters @{ id = [int]$atIp.ID } | Out-Null
+                        $result.Released += @{ ID = [int]$atIp.ID; Name = [string]$atIp.Name; OldIP = $IPAddress; NewIP = $placeholder }
+                        Write-KioskIdentityLog ("Set-KioskIdentity: kiosk '$($atIp.Name)' (id $($atIp.ID)) released $IPAddress (now $placeholder): another PC took that address.") 'INFO'
+                    }
+                }
+
+                $oldIp = [string]$own.IPAddress
+                Invoke-DbNonQuery -Name 'kiosks.set_ip'          -Parameters @{ id = [int]$own.ID; value = $IPAddress } | Out-Null
+                Invoke-DbNonQuery -Name 'kiosks.clear_pushed'    -Parameters @{ id = [int]$own.ID } | Out-Null
+                Invoke-DbNonQuery -Name 'agent.delete'           -Parameters @{ ip_address = $oldIp } | Out-Null
+                Invoke-DbNonQuery -Name 'kiosk_commands.set_ip'  -Parameters @{ old_ip = $oldIp; new_ip = $IPAddress } | Out-Null
+                $script:KioskIdentityMoves[$mid] = @($recent + $now)
+                $result.Action = if ($result.Removed.Count -gt 0) { 'merged' } else { 'moved' }
+                Write-KioskIdentityLog ("Set-KioskIdentity: kiosk '$($own.Name)' (id $($own.ID)) moved $oldIp -> $IPAddress (machine id $mid).") 'SUCCESS'
+                return
+            }
+
+            if ($atIp -and [string]::IsNullOrEmpty([string]$atIp.MachineId)) {
+                Invoke-DbNonQuery -Name 'kiosks.set_machine_id' -Parameters @{ id = [int]$atIp.ID; value = $mid } | Out-Null
+                $result.ID     = [int]$atIp.ID
+                $result.Action = 'adopted'
+                Write-KioskIdentityLog ("Set-KioskIdentity: kiosk '$($atIp.Name)' ($IPAddress) identified by machine id $mid.") 'INFO'
+                return
+            }
+
+            if (-not $AllowAdd) { return }
+            if (Get-Command Test-KioskAutoAddIgnored -ErrorAction SilentlyContinue) {
+                if (Test-KioskAutoAddIgnored -IPAddress $IPAddress -MachineId $mid) { $result.Action = 'ignored'; return }
+            }
+
+            if ($atIp) {
+                # Another PC's row holds this address: that PC moved away and will
+                # be found again by its own machine id.
+                $placeholder = Get-NextUnknownIp -Rows @(Get-KnownKiosks)
+                Invoke-DbNonQuery -Name 'kiosks.set_ip'       -Parameters @{ id = [int]$atIp.ID; value = $placeholder } | Out-Null
+                Invoke-DbNonQuery -Name 'kiosks.clear_pushed' -Parameters @{ id = [int]$atIp.ID } | Out-Null
+                $result.Released += @{ ID = [int]$atIp.ID; Name = [string]$atIp.Name; OldIP = $IPAddress; NewIP = $placeholder }
+                Write-KioskIdentityLog ("Set-KioskIdentity: kiosk '$($atIp.Name)' (id $($atIp.ID)) released $IPAddress (now $placeholder): another PC took that address.") 'INFO'
+            }
+
+            $name = if ($Hostname) { $Hostname } else { $IPAddress }
+            Add-Kiosk -IPAddress $IPAddress -Name $name -Port $Port
+            $added = @(Invoke-DbQuery -Name 'kiosks.get_by_ip' -Parameters @{ ip_address = $IPAddress }) | Select-Object -First 1
+            if (-not $added) { throw "the kiosk row was not created" }
+            Invoke-DbNonQuery -Name 'kiosks.set_machine_id' -Parameters @{ id = [int]$added.ID; value = $mid } | Out-Null
+            $result.ID     = [int]$added.ID
+            $result.Action = 'added'
+            Write-KioskIdentityLog ("Set-KioskIdentity: auto-added kiosk '$name' ($IPAddress, machine id $mid) from its first agent report.") 'SUCCESS'
+        } | Out-Null
+        $result.Ok = ($result.Action -ne 'conflict')
+    } catch {
+        $result.Ok     = $false
+        $result.Action = 'skipped'
+        $result.Error  = $_.Exception.Message
+        Write-Log "Set-KioskIdentity: failed for $IPAddress ($mid) - $($_.Exception.Message)" -Level WARNING
+    }
+    return $result
+}
 
 
 # Persist a kiosk list in the given array order. The array order IS the display
