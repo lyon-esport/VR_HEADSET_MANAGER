@@ -102,6 +102,8 @@ $p4 = Get-AppUpdatePath -From $A -To '2026-12.RC1' -Releases @((New-TestRel '202
 Assert-Case 'path: NoRoute with Needs' (-not $p4.Ok -and $p4.Reason -eq 'NoRoute' -and $p4.Needs -eq '2026-11.RC1.1') ("$($p4.Reason) $($p4.Needs)")
 $p5 = Get-AppUpdatePath -From $A -To '2026-11.RC1.1' -Releases @((New-TestRel '2026-11.RC1.1' 'minor' '2026-10.RC9' $A))
 Assert-Case 'path: other line NoRoute' (-not $p5.Ok -and $p5.Reason -eq 'NoRoute') $p5.Reason
+$p6 = Get-AppUpdatePath -From '2026-11.RC2' -FromBase $A -To '2026-11.RC2.1' -Releases @((New-TestRel '2026-11.RC2.1' 'minor' '2026-11.RC2' '2026-11.RC2'))
+Assert-Case 'path: minor based on the installed release itself' ($p6.Ok -and (@($p6.Hops) -join ',') -eq '2026-11.RC2.1') ("$($p6.Reason) $($p6.Hops -join ',')")
 Assert-Case 'path: Same' ((Get-AppUpdatePath -From $A -To $A -Releases @()).Reason -eq 'Same')
 Assert-Case 'path: Older' ((Get-AppUpdatePath -From '2026-11.RC1.2' -To $A -Releases @()).Reason -eq 'Older')
 Assert-Case 'path: NotUpdatable (test version)' ((Get-AppUpdatePath -From '2026-10.TEST5' -To $A -Releases @()).Reason -eq 'NotUpdatable')

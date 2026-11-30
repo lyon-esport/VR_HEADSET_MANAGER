@@ -560,7 +560,9 @@ function Get-AppUpdatePath {
             $nx = $nodes[$x]; $ny = $nodes[$y]
             if ((Compare-AppVersion -A $ny.Version -B $nx.Version) -ne 1) { continue }
             if ($ny.Min -and (Compare-AppVersion -A $ny.Min -B $nx.Core) -gt 0) { continue }
-            if ($ny.Type -ne 'major' -and $ny.Base -ne $nx.Base) { continue }
+            # A minor stays on its line: same base, or a base naming the source release itself
+            # (tolerates a minor published with base = the minor it follows, e.g. RC2.1 base RC2).
+            if ($ny.Type -ne 'major' -and $ny.Base -ne $nx.Base -and $ny.Base -ne $nx.Core) { continue }
             [void]$edge[$x].Add($y)
         }
     }

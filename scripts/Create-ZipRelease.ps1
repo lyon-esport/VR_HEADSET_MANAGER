@@ -35,7 +35,8 @@
 
 .PARAMETER Base
     Major release that started this update line (release.json "base"). Default: the version itself for a
-    major, the line prefix (YYYY-MM.RCn, checked against `git tag`) for a minor.
+    major; for a minor, the base of the previous release (highest older `git tag`, manifest read from the
+    local <name>.release.json beside its zip or from the GitHub release), else the line prefix YYYY-MM.RCn.
 
 .PARAMETER MinUpgradeFrom
     Oldest installed Release this package applies on (release.json "minUpgradeFrom").
@@ -117,19 +118,50 @@ if ($UpdateType -eq 'Major') {
     # cannot read installs older than a given release.
 } else {
     if (-not $Base) {
-        # Line prefix YYYY-MM.RCn of the version; the previous release of that line is looked up with git tag.
-        if ($versionCore -match '^(\d{4}-\d{2}\.RC\d+)') {
-            $Base = $Matches[1]
-        } else {
-            Write-Host "  ERROR: cannot derive the base of a minor from '$Version'; pass -Base." -ForegroundColor Red
-            exit 1
+        # A minor continues the line of the PREVIOUS release: its base is the base of that release
+        # (or that release itself when it is a major). The version prefix alone is wrong when the
+        # prefix release was itself a minor (2026-11.RC2 is a minor on the 2026-11.RC1 line, so
+        # 2026-11.RC2.1 must carry base 2026-11.RC1, otherwise Get-AppUpdatePath finds no route).
+        $numKey = {
+            param([string]$v)
+            $n = @([regex]::Matches($v, '\d+') | ForEach-Object { [int64]$_.Value })
+            while ($n.Count -lt 6) { $n += 0 }
+            ($n[0..5] | ForEach-Object { '{0:D10}' -f $_ }) -join '.'
         }
-        $baseTagFound = $false
+        $myKey = & $numKey $versionCore
+        $prevVer = $null
         foreach ($tag in @(& git -C $projectRoot tag 2>$null)) {
-            if (([string]$tag -replace '(?i)^v', '') -ieq $Base) { $baseTagFound = $true; break }
+            $tv = ([string]$tag -replace '(?i)^v', '').Trim()
+            if ($tv -notmatch '^\d{4}-\d{2}\.RC\d+(\.\d+)*$') { continue }
+            $k = & $numKey $tv
+            if ($k -ge $myKey) { continue }
+            if ($null -eq $prevVer -or $k -gt (& $numKey $prevVer)) { $prevVer = $tv }
         }
-        if (-not $baseTagFound) {
-            Write-Host "  WARNING: no git tag found for base '$Base'; using it anyway." -ForegroundColor Yellow
+        $prevManifest = $null
+        if ($prevVer) {
+            $localManifest = Join-Path $outputDir ("{0}.v{1}.release.json" -f $folderName, $prevVer)
+            try {
+                if (Test-Path -LiteralPath $localManifest) {
+                    $prevManifest = (Get-Content -LiteralPath $localManifest -Raw -Encoding UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+                } elseif (Get-Command gh -ErrorAction SilentlyContinue) {
+                    $txt = (& gh release download ("V" + $prevVer) -p release.json -O - -R (& git -C $projectRoot remote get-url origin) 2>$null) -join "`n"
+                    if ($txt) { $prevManifest = $txt.TrimStart([char]0xFEFF) | ConvertFrom-Json }
+                }
+            } catch { $prevManifest = $null }
+        }
+        if ($prevManifest -and $prevManifest.type) {
+            if ([string]$prevManifest.type -eq 'major') { $Base = [string]$prevManifest.version }
+            else { $Base = [string]$prevManifest.base }
+            Write-Host "  Base    : $Base (from the manifest of previous release $prevVer)" -ForegroundColor DarkGray
+        }
+        if (-not $Base) {
+            if ($versionCore -match '^(\d{4}-\d{2}\.RC\d+)') {
+                $Base = $Matches[1]
+                Write-Host "  WARNING: no manifest found for the previous release ($prevVer); base '$Base' taken from the version prefix. Check it, or pass -Base." -ForegroundColor Yellow
+            } else {
+                Write-Host "  ERROR: cannot derive the base of a minor from '$Version'; pass -Base." -ForegroundColor Red
+                exit 1
+            }
         }
     }
     if (-not $MinUpgradeFrom) { $MinUpgradeFrom = $Base }
