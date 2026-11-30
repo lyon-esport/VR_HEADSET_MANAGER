@@ -139,9 +139,16 @@ function Invoke-RouteRecordings {
                 # single-threaded accept loop for the whole transfer and freeze every other
                 # page (live video wall included), so the copy runs asynchronously and the
                 # response is closed later by Complete-PendingRecordingDownloads.
-                $fs = [System.IO.FileStream]::new($recFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite, 81920, $true)
-                $task = $fs.CopyToAsync($response.OutputStream, 81920)
-                [void]$script:RecordingDownloads.Add(@{ Task = $task; Stream = $fs; Response = $response; File = $leaf })
+                # CopyToAsync alone still wrote its first blocks on this thread (it blocked the
+                # loop with a client that stopped reading): VrhmAsyncSend runs it off-thread.
+                if (Initialize-AsyncSendType) {
+                    $task = [VrhmAsyncSend]::CopyFile($recFile, $response.OutputStream)
+                    [void]$script:RecordingDownloads.Add(@{ Task = $task; Stream = $null; Response = $response; File = $leaf })
+                } else {
+                    $fs = [System.IO.FileStream]::new($recFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite, 81920, $true)
+                    $task = $fs.CopyToAsync($response.OutputStream, 81920)
+                    [void]$script:RecordingDownloads.Add(@{ Task = $task; Stream = $fs; Response = $response; File = $leaf })
+                }
                 $recDeferClose = $true
             }
 

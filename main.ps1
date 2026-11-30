@@ -320,8 +320,15 @@ if (-not (Test-Path -LiteralPath $global:configFilePath)) {
 # Import modules files (must be executed at global level, and cannot start in a function !)
 $scripts_init = Join-Path -Path $global:ScriptPath -ChildPath "\modules\scripts_init.ps1"
 if (Test-Path -LiteralPath $scripts_init) {
+    # scripts_init.ps1 records its own sub-stages, so a plain stage here would only hold the
+    # few ms after its last one (it showed 0 ms). Its total is measured from a start mark and
+    # added as an extra entry: it overlaps the sub-stages listed before it.
+    $scriptsInitStartMs = $global:StartupStopwatch.ElapsedMilliseconds
     . $scripts_init
-    Add-StartupStage -Name 'scripts_init (total)'
+    Add-StartupStage -Name 'scripts_init tail'
+    if (-not $global:StartupReported) {
+        $global:StartupStages.Add(@{ Name = 'scripts_init (total, includes the stages above)'; Ms = ($global:StartupStopwatch.ElapsedMilliseconds - $scriptsInitStartMs) })
+    }
     # Brand icon on the console window (title bar + taskbar). Best effort, never blocks startup.
     [void](Set-ConsoleWindowIcon)
 } else {

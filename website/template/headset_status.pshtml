@@ -250,6 +250,12 @@
         temp.classList.toggle('temp--hot', t > _TEMP_HIGH);
       }
 
+      function _setIcon(img, url) {
+        if (!img) return;
+        if (img.getAttribute('data-src') === url) return;
+        img.setAttribute('data-src', url);
+        img.src = url;
+      }
       function _iconColor(batt, crit, warn) {
         if (batt === null) return 'GREY';
         if (batt < crit) return 'RED';
@@ -321,9 +327,11 @@
           var iconL = document.getElementById('icon-left');
           var iconH = document.getElementById('icon-headset');
           var iconR = document.getElementById('icon-right');
-          if (iconL) iconL.src = 'assets/' + _MODEL + '/Ctrl_Left_'  + lc + '.png';
-          if (iconH) iconH.src = 'assets/' + _MODEL + '/Headset_'    + hc + '.png';
-          if (iconR) iconR.src = 'assets/' + _MODEL + '/Ctrl_Right_' + rc + '.png';
+          // Only when the colour changed: re-assigning src on every poll made the browser
+          // revalidate (or re-download) the icon each second.
+          _setIcon(iconL, 'assets/' + _MODEL + '/Ctrl_Left_'  + lc + '.png');
+          _setIcon(iconH, 'assets/' + _MODEL + '/Headset_'    + hc + '.png');
+          _setIcon(iconR, 'assets/' + _MODEL + '/Ctrl_Right_' + rc + '.png');
         }
 
         applyBatteryClass();

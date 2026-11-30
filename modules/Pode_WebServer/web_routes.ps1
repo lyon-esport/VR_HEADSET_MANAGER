@@ -379,6 +379,10 @@ function Invoke-HttpRouteGuarded {
         [string]$Lane = 'loop'
     )
     $reqWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    # The client address is read BEFORE the route: once the response is closed,
+    # RemoteEndPoint answers $null and the slow-request line showed "client ,".
+    $reqClient = '?'
+    try { $reqClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
     try {
         Invoke-HttpRoute -Context $Context
     } catch {
@@ -407,10 +411,11 @@ function Invoke-HttpRouteGuarded {
         if ($script:SlowRequestWarnMs -gt 0) { $warnMs = [int]$script:SlowRequestWarnMs }
         if ($reqMs -ge $warnMs) {
             # Every read is guarded: the response may already be closed or aborted.
-            $slowMethod = '?'; $slowPath = '?'; $slowClient = '?'; $slowStatus = '?'; $slowBytes = '?'
+            $slowMethod = '?'; $slowPath = '?'; $slowStatus = '?'; $slowBytes = '?'
+            $slowClient = $reqClient
+            if (-not $slowClient) { $slowClient = '?' }
             try { $slowMethod = $Context.Request.HttpMethod } catch { }
             try { $slowPath   = $Context.Request.Url.LocalPath } catch { }
-            try { $slowClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
             try { $slowStatus = [string]$Context.Response.StatusCode } catch { }
             try { $slowBytes  = [string]$Context.Response.ContentLength64 } catch { }
             Write-Log ("Web server: slow request $slowMethod $slowPath took $reqMs ms (lane $Lane, client $slowClient, status $slowStatus, $slowBytes bytes)") -Level WARNING

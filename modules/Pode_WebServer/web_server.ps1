@@ -800,15 +800,28 @@ if ($global:WebServer_sse_enabled) {
     Write-Log "Web server: SSE disabled by config - browsers will poll" -Level INFO
 }
 
-# Recording downloads in flight (ADR-0029): @{Task;Stream;Response;File}. The copy runs
-# asynchronously so a multi-GB file never holds the accept loop; finished entries are closed here.
-$script:RecordingDownloads = New-Object System.Collections.ArrayList
+# Response bodies in flight: recording downloads (ADR-0029) and large static files, as
+# @{Task;Stream;Response;File;Kind;Started}. The copy runs asynchronously so a slow or stalled
+# client never holds the accept loop (2026-11-29: a 290 KB overlay icon written to a client
+# that stopped reading froze every page ~20 s, until TCP gave up with error 121); finished
+# entries are closed here. A static send still running after $script:AsyncStaticTimeoutSec
+# is aborted (a download is never: it can legitimately last minutes).
+$script:RecordingDownloads    = New-Object System.Collections.ArrayList
+$script:AsyncStaticTimeoutSec = 60
+# How often the accept loop wakes while it waits for a request, to close finished async sends.
+$script:AcceptWakeMs          = 250
+$script:AcceptTask            = $null
 
 function Complete-PendingRecordingDownloads {
     param([switch]$All)
+    $nowUtc = [DateTime]::UtcNow
     for ($i = $script:RecordingDownloads.Count - 1; $i -ge 0; $i--) {
         $d = $script:RecordingDownloads[$i]
-        if (-not $All -and -not $d.Task.IsCompleted) { continue }
+        $expired = ($d.Kind -eq 'static' -and $d.Started -and ($nowUtc - $d.Started).TotalSeconds -ge $script:AsyncStaticTimeoutSec)
+        if (-not $All -and -not $d.Task.IsCompleted -and -not $expired) { continue }
+        if ($expired -and -not $d.Task.IsCompleted) {
+            Write-Log ("Web server: static send of " + $d.File + " to a stalled client aborted after " + $script:AsyncStaticTimeoutSec + " s") -Level DEBUG
+        }
         try { $d.Stream.Dispose() } catch { }
         if ($d.Task.IsCompleted -and -not $d.Task.IsFaulted) {
             try { $d.Response.Close() } catch { }
@@ -1076,15 +1089,27 @@ if ($script:SlowWorker) {
 
 try {
     while ($listener.IsListening) {
-        # GetContext() blocks until a request arrives. Guarded (S1-1): it throws when the
-        # listener is stopped (leave the loop) and, rarely, on a transient socket error
-        # (log it and keep listening).
+        # Wait for the next request. Guarded (S1-1): it throws when the listener is stopped
+        # (leave the loop) and, rarely, on a transient socket error (log it and keep listening).
+        # GetContextAsync + a short Wait instead of a blocking GetContext(): responses whose
+        # body is sent asynchronously (large static files, recording downloads) must be closed
+        # once their copy ends, even when no further request arrives to wake this loop.
+        # Only one accept task is ever outstanding; it survives the wake-ups.
         $context  = $null
         $request  = $null
         $response = $null
         try {
-            $context = $listener.GetContext()
+            if (-not $script:AcceptTask) { $script:AcceptTask = $listener.GetContextAsync() }
+            while (-not $script:AcceptTask.Wait($script:AcceptWakeMs)) {
+                if ($script:RecordingDownloads.Count -gt 0) { Complete-PendingRecordingDownloads }
+                if (-not $listener.IsListening) { break }
+            }
+            if (-not $script:AcceptTask.IsCompleted) { break }
+            $acceptDone = $script:AcceptTask
+            $script:AcceptTask = $null
+            $context = $acceptDone.GetAwaiter().GetResult()
         } catch {
+            $script:AcceptTask = $null
             if (-not $listener.IsListening) { break }
             Write-Log ("Web server: GetContext failed: " + $_.Exception.Message) -Level WARNING
             continue

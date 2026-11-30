@@ -7,6 +7,56 @@
 # The lane of a route is decided in web_routes.ps1 ($script:SlowRoutes / $script:PriorityRoutes),
 # not here: moving a handler between files never changes its lane.
 
+# Static bodies at least this large are sent asynchronously on the accept loop. Below it the
+# kernel accepts the whole write at once, so a synchronous write cannot block on a slow client.
+$script:StaticAsyncMinBytes = 32KB
+
+# Response bodies sent off the calling thread. Stream.CopyToAsync / WriteAsync are NOT enough
+# on an HttpListener response: their first writes complete synchronously on the caller, and
+# against a client that stopped reading the caller blocked until TCP gave up (measured: the
+# accept loop never returned from the route). Task.Run moves the whole write to a thread-pool
+# thread; the accept loop only polls Task.IsCompleted, and Response.Abort() ends a stalled one.
+$script:AsyncSendCsharp = @'
+using System;
+using System.IO;
+using System.Threading.Tasks;
+
+public static class VrhmAsyncSend
+{
+    public static Task CopyFile(string path, Stream destination)
+    {
+        return Task.Run(() =>
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920))
+            {
+                fs.CopyTo(destination, 81920);
+            }
+        });
+    }
+
+    public static Task WriteBytes(byte[] data, Stream destination)
+    {
+        return Task.Run(() => destination.Write(data, 0, data.Length));
+    }
+}
+'@
+
+function Initialize-AsyncSendType {
+    # Compiles VrhmAsyncSend once per process/runspace. $true when available.
+    if ('VrhmAsyncSend' -as [type]) { return $true }
+    if ($script:AsyncSendFailed) { return $false }
+    try {
+        Add-Type -TypeDefinition $script:AsyncSendCsharp -Language CSharp -ErrorAction Stop
+        return $true
+    } catch {
+        $script:AsyncSendFailed = $true
+        if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+            Write-Log ("Web server: async send helper unavailable, bodies are written synchronously: " + $_.Exception.Message) -Level WARNING
+        }
+        return $false
+    }
+}
+
 function Invoke-RouteStaticFile {
     # Fallback: every request no route claimed is a file under website\ (or a data\ CSV).
     param([Parameter(Mandatory = $true)] $Context)
@@ -15,6 +65,11 @@ function Invoke-RouteStaticFile {
 
     $staticHeadersSent = $false
     $staticAborted     = $false
+    $staticDeferClose  = $false
+    # Async sends need the accept loop's list of bodies in flight (web_server.ps1), which also
+    # closes them. Absent in the slow-lane worker, where the body is written synchronously.
+    $asyncSends = $null
+    if ($script:RecordingDownloads -is [System.Collections.ArrayList] -and (Initialize-AsyncSendType)) { $asyncSends = $script:RecordingDownloads }
     try {
         # Resolve URL path to a file.
         # /data/*.csv  -> served from <ScriptPath>\data\  (read-only CSV export)
@@ -75,6 +130,10 @@ function Invoke-RouteStaticFile {
                     $cacheControl = 'public, max-age=86400'
                 } elseif ($ext -eq '.js' -or $ext -eq '.css') {
                     $cacheControl = 'public, max-age=300'
+                } elseif ($ext -eq '.png' -or $ext -eq '.jpg' -or $ext -eq '.gif' -or $ext -eq '.svg' -or $ext -eq '.ico') {
+                    # Bundled images (headset / controller icons of the OBS overlays) change only
+                    # with an app update: an hour of reuse spares a request per icon per overlay.
+                    $cacheControl = 'public, max-age=3600'
                 }
             }
 
@@ -100,8 +159,15 @@ function Invoke-RouteStaticFile {
                 $response.Headers.Add('Last-Modified', $lastMod)
                 $response.Headers.Add('Cache-Control', $cacheControl)
                 $staticHeadersSent = $true
-                $fs = [System.IO.File]::Open($resolvedFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
-                try { $fs.CopyTo($response.OutputStream, 81920) } finally { $fs.Dispose() }
+                if ($null -ne $asyncSends) {
+                    # Off-thread: the accept loop closes the response once the copy ends.
+                    $task = [VrhmAsyncSend]::CopyFile($resolvedFile, $response.OutputStream)
+                    [void]$asyncSends.Add(@{ Task = $task; Stream = $null; Response = $response; File = $resolvedFile; Kind = 'static'; Started = [DateTime]::UtcNow })
+                    $staticDeferClose = $true
+                } else {
+                    $fs = [System.IO.File]::Open($resolvedFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+                    try { $fs.CopyTo($response.OutputStream, 81920) } finally { $fs.Dispose() }
+                }
             } else {
                 $bytes = [System.IO.File]::ReadAllBytes($resolvedFile)
                 $response.StatusCode        = 200
@@ -110,7 +176,15 @@ function Invoke-RouteStaticFile {
                 $response.Headers.Add('Last-Modified', $lastMod)
                 $response.Headers.Add('Cache-Control', $cacheControl)
                 $staticHeadersSent = $true
-                $response.OutputStream.Write($bytes, 0, $bytes.Length)
+                if ($null -ne $asyncSends -and $bytes.Length -ge $script:StaticAsyncMinBytes) {
+                    # A body larger than what the kernel buffers at once blocks the writer while
+                    # the client does not read it: sent asynchronously, closed by the accept loop.
+                    $task = [VrhmAsyncSend]::WriteBytes($bytes, $response.OutputStream)
+                    [void]$asyncSends.Add(@{ Task = $task; Stream = $null; Response = $response; File = $resolvedFile; Kind = 'static'; Started = [DateTime]::UtcNow })
+                    $staticDeferClose = $true
+                } else {
+                    $response.OutputStream.Write($bytes, 0, $bytes.Length)
+                }
             }
         } else {
             $response.StatusCode = 404
@@ -136,6 +210,6 @@ function Invoke-RouteStaticFile {
             try { $response.StatusCode = 500 } catch {}
         }
     } finally {
-        if (-not $staticAborted) { Close-HttpResponse -Response $response }
+        if (-not $staticAborted -and -not $staticDeferClose) { Close-HttpResponse -Response $response }
     }
 }
