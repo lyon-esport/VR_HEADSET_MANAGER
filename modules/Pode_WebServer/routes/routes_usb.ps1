@@ -76,7 +76,7 @@ function Invoke-RouteDetectusbheadset {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"found":false}')
@@ -84,7 +84,7 @@ function Invoke-RouteDetectusbheadset {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -108,14 +108,14 @@ function Invoke-RouteEnablewifiadb {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         # Shrink the USB claim (S9 follow-up, TEST23 section 30): it was left for its full
@@ -145,7 +145,7 @@ function Invoke-RouteInstalladbwifiapk {
             $response.ContentType = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $respBytes.Length
-            $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+            Write-HttpBody -Response $response -Bytes $respBytes
         } else {
             $ok = Install-OculusWirelessAdbApk -Device $device -adb $adbPath
             # Retrieve IP after install (tcpip was run inside Install-OculusWirelessAdbApk)
@@ -165,7 +165,7 @@ function Invoke-RouteInstalladbwifiapk {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $respBytes.Length
-            $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+            Write-HttpBody -Response $response -Bytes $respBytes
         }
     } catch {
         try {
@@ -173,7 +173,7 @@ function Invoke-RouteInstalladbwifiapk {
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         # Shrink the USB claim (S9 follow-up, TEST23 section 30): it was left for its full
@@ -657,7 +657,7 @@ function Invoke-RouteUsbdeviceinfo {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"found":false}')
@@ -665,7 +665,7 @@ function Invoke-RouteUsbdeviceinfo {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -694,8 +694,7 @@ function Invoke-RouteAdbTools {
             $response.ContentType     = 'application/zip'
             $response.AddHeader('Content-Disposition', 'attachment; filename="adb-tools.zip"')
             $response.ContentLength64 = $zipInfo.Length
-            $stream = [System.IO.File]::OpenRead($zipPath)
-            try { $stream.CopyTo($response.OutputStream) } finally { $stream.Dispose() }
+            Write-HttpBody -Response $response -Path $zipPath
         }
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = $_.Exception.Message } -StatusCode 500 } catch {}
@@ -756,8 +755,7 @@ function Invoke-RouteAdbWifiApk {
             $response.ContentType     = 'application/vnd.android.package-archive'
             $response.AddHeader('Content-Disposition', ('attachment; filename="{0}"' -f $apkInfo.Name))
             $response.ContentLength64 = $apkInfo.Length
-            $stream = [System.IO.File]::OpenRead($apkPath)
-            try { $stream.CopyTo($response.OutputStream) } finally { $stream.Dispose() }
+            Write-HttpBody -Response $response -Path $apkPath
         }
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = $_.Exception.Message } -StatusCode 500 } catch {}

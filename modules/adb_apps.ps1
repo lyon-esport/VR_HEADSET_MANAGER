@@ -527,6 +527,7 @@ function Get-AppInfo {
             if (-not (Test-Path -LiteralPath $iconFile) -or $ForceOnline) {
                 try {
                     Invoke-WebRequest -Uri $appInfos.IconUrl -OutFile $iconFile -TimeoutSec 10 -ErrorAction Stop
+                    [void](Optimize-AppIconImage -Path $iconFile)
                     Write-Log ($msg.AppDisplayNameResolved -f "Icon saved", $iconFileName) -Level DEBUG
                 } catch {
                     Write-Log ($msg.AppDisplayNameNotFound -f "Icon download failed: $PackageName") -Level DEBUG
@@ -763,6 +764,7 @@ function Update-AppCacheOnline {
             if (-not (Test-Path -LiteralPath $iconFile) -or $ForceOnline) {
                 try {
                     Invoke-WebRequest -Uri $r.IconUrl -OutFile $iconFile -TimeoutSec 10 -ErrorAction Stop
+                    [void](Optimize-AppIconImage -Path $iconFile)
                 } catch { $iconFile = '' }
             }
             if ($iconFile -and (Test-Path -LiteralPath $iconFile)) {
@@ -1625,4 +1627,136 @@ function Get-HeadsetAppStorageSizes {
         Write-Log "Get-HeadsetAppStorageSizes failed: $_" -Level WARNING
         return @{}
     }
+}
+
+# App icons (2026-11-30): icons downloaded from the store reached 2-3 MB (up to 3000 px PNG)
+# for a picture shown at 32-96 px. Every web page that lists apps sent them over the
+# single-threaded accept loop. Kept at most $script:AppIconMaxSize px; the display size is set by
+# each page's CSS, so a smaller file shows the same. WebP is left alone (System.Drawing cannot
+# read it, and store WebP icons are small). 256 px: 2.5x the largest display (~96 px); at 512 the
+# photo-like store icons still weighed 530-760 KB.
+$script:AppIconMaxSize = 256
+
+function Get-PngImageSize {
+    # Width/height of a PNG from its IHDR header (24 bytes read), or $null when not a PNG.
+    # Cheap enough to scan the whole icon cache every slow tick.
+    # Example: Get-PngImageSize -Path 'C:\x\icon.png'
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $h = New-Object byte[] 24
+            if ($fs.Read($h, 0, 24) -lt 24) { return $null }
+        } finally { $fs.Dispose() }
+        if ($h[0] -ne 0x89 -or $h[1] -ne 0x50 -or $h[2] -ne 0x4E -or $h[3] -ne 0x47) { return $null }
+        $w = ([int]$h[16] -shl 24) -bor ([int]$h[17] -shl 16) -bor ([int]$h[18] -shl 8) -bor [int]$h[19]
+        $ht = ([int]$h[20] -shl 24) -bor ([int]$h[21] -shl 16) -bor ([int]$h[22] -shl 8) -bor [int]$h[23]
+        return @{ Width = $w; Height = $ht }
+    } catch { return $null }
+}
+
+function Optimize-AppIconImage {
+    # Shrinks one PNG / JPG icon so its longest side is at most -MaxSize px (aspect ratio and
+    # transparency kept, PNG stays PNG, JPG stays JPG). Written to a temp file then swapped in.
+    # Returns $true when the file was resized; never throws.
+    # Example: Optimize-AppIconImage -Path (Join-Path $global:ScriptPath 'website\assets\app_icons\com.x.png')
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$MaxSize = $script:AppIconMaxSize
+    )
+    if ($MaxSize -lt 16) { $MaxSize = 256 }
+    $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($ext -notin @('.png', '.jpg', '.jpeg')) { return $false }
+    if (-not [System.IO.File]::Exists($Path)) { return $false }
+    if (-not $script:AppIconKeptAsIs) { $script:AppIconKeptAsIs = @{} }
+    if ($script:AppIconKeptAsIs.ContainsKey($Path)) { return $false }
+    if ($ext -eq '.png') {
+        $dim = Get-PngImageSize -Path $Path
+        if ($dim -and [Math]::Max($dim.Width, $dim.Height) -le $MaxSize) { return $false }
+    }
+    $tmp = $Path + '.resize.tmp'
+    $src = $null; $dst = $null; $g = $null; $ms = $null
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $ms  = New-Object System.IO.MemoryStream(, [System.IO.File]::ReadAllBytes($Path))
+        $src = [System.Drawing.Image]::FromStream($ms)
+        $longest = [Math]::Max($src.Width, $src.Height)
+        if ($longest -le $MaxSize) { return $false }
+        $scale = $MaxSize / [double]$longest
+        $w = [Math]::Max(1, [int][Math]::Round($src.Width * $scale))
+        $h = [Math]::Max(1, [int][Math]::Round($src.Height * $scale))
+        $dst = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($dst)
+        $g.CompositingMode   = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode   = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $attr = New-Object System.Drawing.Imaging.ImageAttributes
+        $attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+        $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $w, $h)), 0, 0, $src.Width, $src.Height, [System.Drawing.GraphicsUnit]::Pixel, $attr)
+        # Format of the CONTENT, not of the name: store icons are often JPEG saved as .png.
+        $fmt = if ($src.RawFormat.Equals([System.Drawing.Imaging.ImageFormat]::Jpeg)) { [System.Drawing.Imaging.ImageFormat]::Jpeg } else { [System.Drawing.Imaging.ImageFormat]::Png }
+        $dst.Save($tmp, $fmt)
+    } catch {
+        Write-Log ("App icon not resized ({0}): {1}" -f [System.IO.Path]::GetFileName($Path), $_.Exception.Message) -Level DEBUG
+        if ([System.IO.File]::Exists($tmp)) { try { [System.IO.File]::Delete($tmp) } catch { } }
+        return $false
+    } finally {
+        if ($g)   { $g.Dispose() }
+        if ($dst) { $dst.Dispose() }
+        if ($src) { $src.Dispose() }
+        if ($ms)  { $ms.Dispose() }
+    }
+    try {
+        $before = (New-Object System.IO.FileInfo($Path)).Length
+        # A well-compressed PNG can come out BIGGER from System.Drawing: keep the original then.
+        # Returns $false, but the icon is then counted as done by the caller (it is not retried).
+        if ((New-Object System.IO.FileInfo($tmp)).Length -ge $before) { [System.IO.File]::Delete($tmp); $script:AppIconKeptAsIs[$Path] = $true; return $false }
+        [System.IO.File]::Copy($tmp, $Path, $true)
+        [System.IO.File]::Delete($tmp)
+        Write-Log ("App icon resized to {0} px: {1} ({2} KB -> {3} KB)" -f $MaxSize, [System.IO.Path]::GetFileName($Path), [int]($before / 1KB), [int]((New-Object System.IO.FileInfo($Path)).Length / 1KB)) -Level DEBUG
+        return $true
+    } catch {
+        if ([System.IO.File]::Exists($tmp)) { try { [System.IO.File]::Delete($tmp) } catch { } }
+        Write-Log ("App icon not replaced ({0}): {1}" -f [System.IO.Path]::GetFileName($Path), $_.Exception.Message) -Level DEBUG
+        return $false
+    }
+}
+
+function Optimize-AppIconCache {
+    # One step of the background pass over website\assets\app_icons: resizes at most -MaxFiles
+    # PNG / JPG icons larger than $script:AppIconMaxSize px (Optimize-AppIconImage). PNG sizes come
+    # from their header, so a pass with nothing to do costs one directory listing. JPGs are
+    # checked once per process. Returns the number of icons resized; never throws. Called by the
+    # VRMonitor slow tick until it returns 0, so a big cache is shrunk a few icons per tick.
+    # Example: Optimize-AppIconCache -MaxFiles 50
+    param(
+        [string]$IconCacheDir = $(Join-Path $global:ScriptPath 'website\assets\app_icons'),
+        [int]$MaxFiles = 5
+    )
+    if (-not $script:AppIconJpgChecked) { $script:AppIconJpgChecked = @{} }
+    $maxSide = 256
+    if ($script:AppIconMaxSize -ge 16) { $maxSide = [int]$script:AppIconMaxSize }
+    $done = 0
+    try {
+        if (-not [System.IO.Directory]::Exists($IconCacheDir)) { return 0 }
+        foreach ($f in [System.IO.Directory]::EnumerateFiles($IconCacheDir)) {
+            if ($done -ge $MaxFiles) { break }
+            $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+            $dim = $null
+            if ($ext -eq '.png') { $dim = Get-PngImageSize -Path $f }
+            if ($dim) {
+                if ([Math]::Max($dim.Width, $dim.Height) -le $maxSide) { continue }
+            } elseif ($ext -in @('.png', '.jpg', '.jpeg')) {
+                # A JPG, or a store JPEG saved with a .png name (49 of 76 measured): no cheap
+                # header size, so it is decoded once per process.
+                if ($script:AppIconJpgChecked.ContainsKey($f)) { continue }
+                $script:AppIconJpgChecked[$f] = $true
+            } else { continue }
+            if (Optimize-AppIconImage -Path $f -MaxSize $maxSide) { $done++ }
+        }
+    } catch {
+        Write-Log ("App icon cache pass failed: " + $_.Exception.Message) -Level DEBUG
+    }
+    return $done
 }

@@ -392,7 +392,10 @@ function Get-WebServerProcess {
                         never exits, so the server is never relaunched.
       3. SERVING      - a TCP connect to 127.0.0.1:<WebServer_port> succeeds.
                         Skipped while the process is younger than $StartupGraceSec:
-                        HttpListener binds a couple of seconds after launch.
+                        the server binds only once its modules are loaded, which took about
+                        21 s on a PC running from a Google Drive volume (2026-11-30): the old
+                        20 s grace killed every new instance just before it listened, and the
+                        watchdog relaunched it in a loop. 60 s leaves a wide margin.
 
     Deliberately a TCP connect and NOT an HTTP request: the web server request loop
     is single-threaded and some endpoints are synchronous and slow (ffmpeg / scrcpy /
@@ -408,7 +411,7 @@ function Get-WebServerProcess {
     if ($ws) { "running as PID $($ws.Id)" } else { "not running" }
     #>
     param(
-        [int]$StartupGraceSec = 20
+        [int]$StartupGraceSec = 60
     )
 
     $storedPid = Get-WebServerStoredPid

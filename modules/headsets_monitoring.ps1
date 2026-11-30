@@ -2368,6 +2368,11 @@ function Start-VRMonitor {
                     # Interrupted recordings (writer killed, app crash): one background remux at a time,
                     # never blocking this loop (Update-RecordingRepair only starts or collects it).
                     if (Get-Command Update-RecordingRepair -ErrorAction SilentlyContinue) { try { [void](Update-RecordingRepair) } catch {} }
+                    # App icon cache: shrink icons over 512 px a few per tick (2-3 MB store PNGs were
+                    # sent over the web server's single loop). Stops once a pass finds nothing.
+                    if (-not $appIconPassDone -and (Get-Command Optimize-AppIconCache -ErrorAction SilentlyContinue)) {
+                        try { if ((Optimize-AppIconCache -MaxFiles 5) -eq 0) { $appIconPassDone = $true } } catch { $appIconPassDone = $true }
+                    }
 
                     # VQA neither recommends from benchmark load nor rewrites config during a run.
                     if (-not $benchRunId -and $global:VQA_Enabled -and (Get-Command Invoke-VideoQualityRecommendation -ErrorAction SilentlyContinue)) {

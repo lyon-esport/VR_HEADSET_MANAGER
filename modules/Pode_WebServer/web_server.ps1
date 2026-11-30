@@ -800,37 +800,109 @@ if ($global:WebServer_sse_enabled) {
     Write-Log "Web server: SSE disabled by config - browsers will poll" -Level INFO
 }
 
-# Response bodies in flight: recording downloads (ADR-0029) and large static files, as
-# @{Task;Stream;Response;File;Kind;Started}. The copy runs asynchronously so a slow or stalled
-# client never holds the accept loop (2026-11-29: a 290 KB overlay icon written to a client
-# that stopped reading froze every page ~20 s, until TCP gave up with error 121); finished
-# entries are closed here. A static send still running after $script:AsyncStaticTimeoutSec
-# is aborted (a download is never: it can legitimately last minutes).
-$script:RecordingDownloads    = New-Object System.Collections.ArrayList
-$script:AsyncStaticTimeoutSec = 60
-# How often the accept loop wakes while it waits for a request, to close finished async sends.
-$script:AcceptWakeMs          = 250
-$script:AcceptTask            = $null
+# Bodies off the accept loop (ADR-0049). The loop is single-threaded: a body written to a client
+# that stopped reading (2026-11-29: a 290 KB overlay icon, ~20 s until TCP gave up with Win32
+# error 121) or read from a client that stopped sending blocked every page and the Stream Deck.
+#   $script:AsyncSends        replies sent off-thread by Write-HttpBody (web_routes.ps1):
+#                             @{Task;Response;File;Deadline;Bytes}; closed here when sent,
+#                             aborted past their Deadline (recording downloads have none).
+#   $script:DeferredResponses the same responses: Close-HttpResponse leaves them alone.
+#   $script:PendingBodies     requests whose body is still arriving: @{Task;Context;File;Started};
+#                             dispatched by the loop once received, like a new request.
+#   $script:RequestBodies     received bodies by RequestTraceIdentifier, shared with the slow-lane
+#                             worker (SlowState.Bodies); read by Read-RequestBody and
+#                             Save-RequestBodyToFile, removed by Invoke-HttpRouteGuarded.
+$script:AsyncSends        = New-Object System.Collections.ArrayList
+$script:DeferredResponses = New-Object 'System.Collections.Generic.HashSet[object]'
+$script:PendingBodies     = New-Object System.Collections.ArrayList
+$script:RequestBodies     = [hashtable]::Synchronized(@{})
+# A body up to this size is received in memory; larger ones, and uploads (octet-stream / zip),
+# are streamed to data\jobs\vrm_upload_<id>.part. Routes keep their own, smaller, caps.
+$script:BodyMemoryMaxBytes = 4MB
+$script:BodyFileMaxBytes   = 4GB
+# How long the loop waits inline for a body that is already there (almost every request), before
+# parking the request and serving others.
+$script:BodyInlineWaitMs   = 20
+# Longest wait of the loop when nothing happens; any accept, body or send completion wakes it.
+$script:AcceptWakeMs       = 250
+$script:AcceptTask         = $null
 
-function Complete-PendingRecordingDownloads {
+function Complete-PendingBodySends {
+    # Closes the replies whose off-thread send ended, aborts those past their deadline (a client
+    # that stopped reading). -All: everything, at shutdown.
     param([switch]$All)
     $nowUtc = [DateTime]::UtcNow
-    for ($i = $script:RecordingDownloads.Count - 1; $i -ge 0; $i--) {
-        $d = $script:RecordingDownloads[$i]
-        $expired = ($d.Kind -eq 'static' -and $d.Started -and ($nowUtc - $d.Started).TotalSeconds -ge $script:AsyncStaticTimeoutSec)
+    for ($i = $script:AsyncSends.Count - 1; $i -ge 0; $i--) {
+        $d = $script:AsyncSends[$i]
+        $expired = ($nowUtc -ge $d.Deadline)
         if (-not $All -and -not $d.Task.IsCompleted -and -not $expired) { continue }
-        if ($expired -and -not $d.Task.IsCompleted) {
-            Write-Log ("Web server: static send of " + $d.File + " to a stalled client aborted after " + $script:AsyncStaticTimeoutSec + " s") -Level DEBUG
-        }
-        try { $d.Stream.Dispose() } catch { }
-        if ($d.Task.IsCompleted -and -not $d.Task.IsFaulted) {
-            try { $d.Response.Close() } catch { }
-        } else {
-            # client went away, or shutting down mid-transfer
+        if (-not $d.Task.IsCompleted) {
+            if ($expired) { Write-Log ("Web server: send of " + $d.File + " to a stalled client aborted (" + $d.Bytes + " bytes)") -Level DEBUG }
+            # Abort ends the write blocked on the thread-pool thread.
             try { $d.Response.Abort() } catch { }
+        } elseif ($d.Task.IsFaulted) {
+            # client went away mid-transfer
+            try { $d.Response.Abort() } catch { }
+        } else {
+            try { $d.Response.Close() } catch { }
         }
-        $script:RecordingDownloads.RemoveAt($i)
+        [void]$script:DeferredResponses.Remove($d.Response)
+        $script:AsyncSends.RemoveAt($i)
     }
+}
+
+function Complete-PendingBody {
+    # A body read finished (or failed): stores it for the route and returns the context to
+    # dispatch, or $null when the client went away (the response is aborted).
+    param([Parameter(Mandatory = $true)] $Pending)
+    $t = $Pending.Task
+    if ($t.IsFaulted -or $t.IsCanceled) {
+        $why = 'canceled'
+        try { $why = $t.Exception.GetBaseException().Message } catch { }
+        $p = '?'
+        try { $p = [string]$Pending.Context.Request.Url.LocalPath } catch { }
+        Write-Log ("Web server: request body of $p not received: $why") -Level DEBUG
+        if ($Pending.File -and [System.IO.File]::Exists($Pending.File)) { try { [System.IO.File]::Delete($Pending.File) } catch { } }
+        try { $Pending.Context.Response.Abort() } catch { }
+        return $null
+    }
+    $r = $t.Result
+    $script:RequestBodies[$Pending.Context.Request.RequestTraceIdentifier] = @{ Data = $r.Data; File = $r.File; Length = [int64]$r.Length; Overflow = [bool]$r.Overflow }
+    return $Pending.Context
+}
+
+function Start-RequestBodyRead {
+    # Starts receiving the body of a new request off-thread. Returns the context when it can be
+    # dispatched now (no body, body already there, or no helper: the route reads it itself, as
+    # before), $null when the request is parked in $script:PendingBodies until its body arrives.
+    param([Parameter(Mandatory = $true)] $Context)
+    $req = $Context.Request
+    $hasBody = $false
+    try { $hasBody = [bool]$req.HasEntityBody } catch { }
+    if (-not $hasBody) { return $Context }
+    if (-not (Initialize-AsyncSendType)) { return $Context }
+    $ct = ''
+    try { $ct = [string]$req.ContentType } catch { }
+    $toFile = ($ct -match '^\s*application/(octet-stream|zip|x-zip-compressed)') -or ($req.ContentLength64 -gt $script:BodyMemoryMaxBytes)
+    $file = $null
+    try {
+        if ($toFile) {
+            $file = Get-JobFilePath -Name ('vrm_upload_' + [guid]::NewGuid().ToString('N') + '.part')
+            $task = [VrhmAsyncSend]::ReadToFile($req.InputStream, $file, $script:BodyFileMaxBytes)
+        } else {
+            $task = [VrhmAsyncSend]::ReadToMemory($req.InputStream, $script:BodyMemoryMaxBytes)
+        }
+    } catch {
+        # Could not even start: the route reads the body itself, as before ADR-0049.
+        Write-Log ("Web server: background body read not started: " + $_.Exception.Message) -Level WARNING
+        return $Context
+    }
+    $pending = @{ Task = $task; Context = $Context; File = $file; Started = [DateTime]::UtcNow }
+    $done = $false
+    try { $done = $task.Wait($script:BodyInlineWaitMs) } catch { $done = $true }
+    if ($done) { return (Complete-PendingBody -Pending $pending) }
+    [void]$script:PendingBodies.Add($pending)
+    return $null
 }
 
 # Housekeeping (S6-5): nothing a request leaves behind may accumulate. Install jobs are
@@ -880,6 +952,12 @@ function Invoke-WebHousekeeping {
                 try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
             }
         }
+        # upload bodies left by a crash mid-upload (ADR-0049): a live one is written continuously
+        foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path -Parent (Get-JobFilePath -Name 'x')) -Filter 'vrm_upload_*.part' -File -ErrorAction SilentlyContinue)) {
+            if (($now - $f.LastWriteTime).TotalSeconds -ge $script:InstallFileMaxAgeSec) {
+                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        }
         # 2. single-slot jobs: progress is file based, so a finished job holds nothing useful
         if (Remove-FinishedWebJob -Job $script:resolveJob)        { $script:resolveJob = $null }
         if (Remove-FinishedWebJob -Job $script:updateVersionsJob) { $script:updateVersionsJob = $null }
@@ -887,7 +965,7 @@ function Invoke-WebHousekeeping {
         if (Remove-FinishedWebJob -Job $script:appUpdateJob)      { $script:appUpdateJob = $null }
         # 3. recording playback sessions and finished downloads
         try { Remove-IdleRecordingPlayback | Out-Null } catch { }
-        if ($script:RecordingDownloads.Count -gt 0) { Complete-PendingRecordingDownloads }
+        if ($script:AsyncSends.Count -gt 0) { Complete-PendingBodySends }
     } catch {
         Write-Log ("Web server: housekeeping failed: " + $_.Exception.Message) -Level DEBUG
     }
@@ -914,6 +992,9 @@ function Invoke-WebHousekeeping {
 # ---------------------------------------------------------------------------
 $script:SlowQueue        = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
 $script:SlowState        = [hashtable]::Synchronized(@{ Stop = $false; Ready = $false; Error = ''; ConfigGeneration = 0; ConfigWriter = '' })
+# Request bodies the accept loop received before queueing a slow route (ADR-0049): the worker
+# reads them from the same synchronized table.
+$script:SlowState['Bodies'] = $script:RequestBodies
 $script:SlowMaxQueue     = 64
 $script:SlowWorker       = $null
 $script:SlowRestarts     = 0
@@ -946,6 +1027,9 @@ $slowWorkerBlock = {
     try {
         . (Join-Path $sp 'modules\scripts_init.ps1')
         . (Join-Path $sp 'modules\Pode_WebServer\web_routes.ps1')
+        # Bodies received by the accept loop (ADR-0049). No $script:AsyncSends here: replies
+        # from the worker are written synchronously (a stalled client blocks only the worker).
+        $script:RequestBodies = $state['Bodies']
         $state['Ready'] = $true
     } catch {
         $state['Error'] = [string]$_.Exception.Message
@@ -1089,25 +1173,50 @@ if ($script:SlowWorker) {
 
 try {
     while ($listener.IsListening) {
-        # Wait for the next request. Guarded (S1-1): it throws when the listener is stopped
-        # (leave the loop) and, rarely, on a transient socket error (log it and keep listening).
-        # GetContextAsync + a short Wait instead of a blocking GetContext(): responses whose
-        # body is sent asynchronously (large static files, recording downloads) must be closed
-        # once their copy ends, even when no further request arrives to wake this loop.
-        # Only one accept task is ever outstanding; it survives the wake-ups.
+        # Wait for the next request to DISPATCH (ADR-0049). Guarded (S1-1): it throws when the
+        # listener is stopped (leave the loop) and, rarely, on a transient socket error (log it
+        # and keep listening). Never a blocking GetContext(): this thread waits on several
+        # .NET tasks at once - the one outstanding accept, the request bodies still arriving
+        # and the replies still being sent - and wakes as soon as any of them completes:
+        #   - a request whose body finished arriving is dispatched first;
+        #   - a new request starts receiving its body off-thread (Start-RequestBodyRead); if it
+        #     is not already there it is parked and the loop serves the others meanwhile;
+        #   - finished replies are closed, stalled ones aborted (Complete-PendingBodySends).
         $context  = $null
         $request  = $null
         $response = $null
         try {
-            if (-not $script:AcceptTask) { $script:AcceptTask = $listener.GetContextAsync() }
-            while (-not $script:AcceptTask.Wait($script:AcceptWakeMs)) {
-                if ($script:RecordingDownloads.Count -gt 0) { Complete-PendingRecordingDownloads }
+            while ($true) {
+                $ready = $null
+                for ($pbi = 0; $pbi -lt $script:PendingBodies.Count; $pbi++) {
+                    if ($script:PendingBodies[$pbi].Task.IsCompleted) {
+                        $ready = $script:PendingBodies[$pbi]
+                        $script:PendingBodies.RemoveAt($pbi)
+                        break
+                    }
+                }
+                if ($ready) {
+                    $context = Complete-PendingBody -Pending $ready
+                    if ($context) { break }
+                    continue
+                }
                 if (-not $listener.IsListening) { break }
+                if (-not $script:AcceptTask) { $script:AcceptTask = $listener.GetContextAsync() }
+                if ($script:AcceptTask.IsCompleted) {
+                    $acceptDone = $script:AcceptTask
+                    $script:AcceptTask = $null
+                    $context = Start-RequestBodyRead -Context ($acceptDone.GetAwaiter().GetResult())
+                    if ($context) { break }
+                    continue
+                }
+                if ($script:AsyncSends.Count -gt 0) { Complete-PendingBodySends }
+                $waitTasks = New-Object 'System.Collections.Generic.List[System.Threading.Tasks.Task]'
+                $waitTasks.Add($script:AcceptTask)
+                foreach ($pb in $script:PendingBodies) { $waitTasks.Add($pb.Task) }
+                foreach ($as in $script:AsyncSends) { $waitTasks.Add($as.Task) }
+                [void][System.Threading.Tasks.Task]::WaitAny($waitTasks.ToArray(), $script:AcceptWakeMs)
             }
-            if (-not $script:AcceptTask.IsCompleted) { break }
-            $acceptDone = $script:AcceptTask
-            $script:AcceptTask = $null
-            $context = $acceptDone.GetAwaiter().GetResult()
+            if (-not $context) { break }
         } catch {
             $script:AcceptTask = $null
             if (-not $listener.IsListening) { break }
@@ -1123,7 +1232,7 @@ try {
         try {
         $request  = $context.Request
         $response = $context.Response
-        if ($script:RecordingDownloads.Count -gt 0) { Complete-PendingRecordingDownloads }
+        if ($script:AsyncSends.Count -gt 0) { Complete-PendingBodySends }
         Invoke-WebHousekeeping
 
         # API: GET /api/events - Server-Sent Events (ADR-0020). The ONLY route that does
@@ -1178,6 +1287,7 @@ try {
                 # clients gave up on long ago.
                 Send-JsonResponse -Response $response -StatusCode 503 -Body @{ ok = $false; error = 'server busy' }
                 Close-HttpResponse -Response $response
+                Remove-RequestBodyEntry -Request $request
             } else {
                 $script:SlowQueue.Enqueue($context)
             }
@@ -1207,7 +1317,11 @@ try {
     Stop-SsePumpRunspace
     Stop-SlowLaneWorker
     try { Stop-RecordingPlayback -All | Out-Null } catch {}
-    try { Complete-PendingRecordingDownloads -All } catch {}
+    try { Complete-PendingBodySends -All } catch {}
+    foreach ($pb in @($script:PendingBodies)) {
+        try { $pb.Context.Response.Abort() } catch {}
+        if ($pb.File) { try { Remove-Item -LiteralPath $pb.File -Force -ErrorAction SilentlyContinue } catch {} }
+    }
     $listener.Stop()
     $listener.Close()
     # $script:usbInfoJob is retained as $null so this teardown stays harmless if

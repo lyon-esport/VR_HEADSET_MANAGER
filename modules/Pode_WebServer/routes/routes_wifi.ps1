@@ -54,7 +54,7 @@ function Invoke-RouteConnectwifi {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Internal error"}')
@@ -62,7 +62,7 @@ function Invoke-RouteConnectwifi {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         # Shrink the USB claim (S9 follow-up, TEST23 section 30): it was left for its full
@@ -116,7 +116,7 @@ function Invoke-RouteWifiNetworks {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Internal error"}')
@@ -124,7 +124,7 @@ function Invoke-RouteWifiNetworks {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -180,7 +180,7 @@ function Invoke-RouteWifiNetworksUpsert {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errMsg    = $_.Exception.Message
@@ -189,7 +189,7 @@ function Invoke-RouteWifiNetworksUpsert {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -220,7 +220,7 @@ function Invoke-RouteWifiNetworksDelete {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errMsg    = $_.Exception.Message
@@ -229,7 +229,7 @@ function Invoke-RouteWifiNetworksDelete {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -260,7 +260,7 @@ function Invoke-RouteWifiNetworksSetPreferred {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errMsg    = $_.Exception.Message
@@ -269,7 +269,7 @@ function Invoke-RouteWifiNetworksSetPreferred {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response

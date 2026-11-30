@@ -124,7 +124,7 @@ function Invoke-RouteRestartwebserver {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
         Close-HttpResponse -Response $response
 
         # The killer also releases data\webserver.pid once the process is gone:
@@ -295,8 +295,7 @@ function Invoke-RouteLogsBundle {
         $response.ContentLength64 = [long]$bundle.SizeBytes
         $response.Headers.Add('Content-Disposition', 'attachment; filename="' + $bundle.Name + '"')
         $response.Headers.Add('Cache-Control', 'no-store')
-        $fs = [System.IO.File]::Open($bundle.Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-        try { $fs.CopyTo($response.OutputStream, 81920) } finally { $fs.Dispose() }
+        Write-HttpBody -Response $response -Path $bundle.Path
     } catch {
         if (Test-HttpClientAbort -Exception $_.Exception) {
             Write-Log ("Web server: log bundle download aborted by the client") -Level DEBUG
@@ -358,14 +357,14 @@ function Invoke-RouteAppinfo {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return

@@ -39,14 +39,14 @@ function Invoke-RouteFavoriteapps {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -123,14 +123,14 @@ function Invoke-RouteInstalledapps {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('[]')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -163,7 +163,7 @@ function Invoke-RouteUninstallapp {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errJson  = '{"ok":false,"error":' + ($_.Exception.Message | ConvertTo-Json) + '}'
@@ -171,7 +171,7 @@ function Invoke-RouteUninstallapp {
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -330,7 +330,7 @@ function Invoke-RouteResolveProgress {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $bytes.Length
-            $response.OutputStream.Write($bytes, 0, $bytes.Length)
+            Write-HttpBody -Response $response -Bytes $bytes
         }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ status = 'error' }
@@ -394,7 +394,7 @@ function Invoke-RouteUpdateAppVersionsProgress {
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.Headers.Add('Access-Control-Allow-Origin', '*')
             $response.ContentLength64 = $bytes.Length
-            $response.OutputStream.Write($bytes, 0, $bytes.Length)
+            Write-HttpBody -Response $response -Bytes $bytes
         }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ status = 'error' }
@@ -525,26 +525,10 @@ function Invoke-RouteInstallapk {
                 return
             }
             $tempPath = Get-JobFilePath -Name "vrmapk_${safeName}_${safeFileName}"
-            $received = [int64]0
-            $tooBig   = $false
-            $fs = [System.IO.FileStream]::new($tempPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1048576)
-            try {
-                $buf = [byte[]]::new(1048576)
-                $in  = $request.InputStream
-                while (($read = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-                    $received += $read
-                    if ($received -gt $maxUploadBytes) { $tooBig = $true; break }
-                    $fs.Write($buf, 0, $read)
-                }
-            } catch {
-                $fs.Dispose(); $fs = $null
-                Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
-                throw
-            } finally {
-                if ($fs) { $fs.Dispose() }
-            }
-            if ($tooBig) {
-                Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+            # The accept loop already received the upload off-thread (ADR-0049): this moves
+            # it in place. An over-cap upload leaves no partial file behind.
+            $apkSave = Save-RequestBodyToFile -Request $request -Path $tempPath -MaxBytes $maxUploadBytes
+            if ($apkSave.TooBig) {
                 Send-JsonResponse -Response $response -StatusCode 413 -Body @{ ok = $false; error = 'body too large' }
                 return
             }
@@ -667,12 +651,12 @@ function Invoke-RouteForegroundapp {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{"package":"","displayName":"","localIconPath":""}')
             $response.StatusCode = 200; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -703,14 +687,14 @@ function Invoke-RouteLaunchapp {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -743,14 +727,14 @@ function Invoke-RouteStopapp {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -786,14 +770,14 @@ function Invoke-RouteTogglefavorite {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -831,12 +815,12 @@ function Invoke-RouteAppnames {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{"apps":[]}')
             $response.StatusCode = 200; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -875,12 +859,12 @@ function Invoke-RouteAppnamesSave {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -910,12 +894,12 @@ function Invoke-RouteAppnamesDelete {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -970,12 +954,12 @@ function Invoke-RouteDefaultfavorites {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('[]')
             $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return

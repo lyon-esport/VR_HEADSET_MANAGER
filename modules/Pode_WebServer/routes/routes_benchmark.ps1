@@ -303,7 +303,7 @@ function Invoke-RouteBenchmarkResultCsv {
             $response.ContentType     = 'text/csv; charset=utf-8'
             $response.AddHeader('Content-Disposition', ('attachment; filename="{0}"' -f $csvName))
             $response.ContentLength64 = $csvBytes.Length
-            $response.OutputStream.Write($csvBytes, 0, $csvBytes.Length)
+            Write-HttpBody -Response $response -Bytes $csvBytes
         }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }

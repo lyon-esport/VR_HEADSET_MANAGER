@@ -27,6 +27,251 @@
 #     that touch them are therefore FAST, whatever they cost.
 #   - $global: state is per runspace too ($global:HeadsetPipelines, $global:DirectRecordings):
 #     a route that starts or stops a capture stays on the accept loop.
+#   - Request and response bodies never block the accept loop (ADR-0049): the loop receives a
+#     request body off-thread BEFORE dispatching the route (Read-RequestBody and
+#     Save-RequestBodyToFile then read what arrived), and a large reply goes out off-thread
+#     through Write-HttpBody. Never write $response.OutputStream or read $request.InputStream
+#     directly in a route.
+
+# --- request / response bodies off the accept loop (ADR-0049) -------------------------------
+# Field freeze 2026-11-29: the accept loop is single-threaded, and a body written to (or read
+# from) a client that stopped reading (or sending) blocked it until TCP gave up (~20 s, Win32
+# error 121): every page and the Stream Deck froze. The fix moves the blocking I/O itself to a
+# .NET thread-pool thread (no new runspace, ADR-0019 unchanged):
+#   - VrhmAsyncSend.CopyFile / WriteBytes: reply bodies. Stream.CopyToAsync / WriteAsync are
+#     not enough on an HttpListener response, their first writes run on the caller's thread.
+#   - VrhmAsyncSend.ReadToMemory / ReadToFile: request bodies, read in full before the route.
+# The accept loop only polls Task.IsCompleted (web_server.ps1); the slow-lane worker has no
+# async list and keeps the synchronous behaviour (it blocks only itself).
+
+# Replies at least this large are sent off-thread on the accept loop: EVERY non-empty reply.
+# Measured on the dev PC: a 24 KB /api/config written synchronously to a client that stopped
+# reading held the loop 167 s (HTTP.sys does not buffer the body: a synchronous write waits for
+# the client's TCP window), so no size is small enough to be safe.
+$script:BodyAsyncMinBytes = 1
+
+$script:AsyncSendCsharp = @'
+using System;
+using System.IO;
+using System.Threading.Tasks;
+
+public sealed class VrhmBodyResult
+{
+    public byte[] Data;
+    public string File;
+    public long Length;
+    public bool Overflow;
+}
+
+public static class VrhmAsyncSend
+{
+    public static Task CopyFile(string path, Stream destination)
+    {
+        return Task.Run(() =>
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920))
+            {
+                fs.CopyTo(destination, 81920);
+            }
+        });
+    }
+
+    public static Task WriteBytes(byte[] data, Stream destination)
+    {
+        return Task.Run(() => destination.Write(data, 0, data.Length));
+    }
+
+    // Reads a request body into memory, at most max bytes (Overflow = more was sent; the rest
+    // is left unread and the route answers 413).
+    public static Task<VrhmBodyResult> ReadToMemory(Stream source, long max)
+    {
+        return Task.Run(() =>
+        {
+            var r = new VrhmBodyResult();
+            using (var ms = new MemoryStream())
+            {
+                var buf = new byte[65536];
+                int n;
+                while ((n = source.Read(buf, 0, buf.Length)) > 0)
+                {
+                    r.Length += n;
+                    if (r.Length > max) { r.Overflow = true; break; }
+                    ms.Write(buf, 0, n);
+                }
+                if (!r.Overflow) { r.Data = ms.ToArray(); }
+            }
+            return r;
+        });
+    }
+
+    // Streams a request body (an upload) to a file, at most max bytes. On overflow or error the
+    // partial file is removed.
+    public static Task<VrhmBodyResult> ReadToFile(Stream source, string path, long max)
+    {
+        return Task.Run(() =>
+        {
+            var r = new VrhmBodyResult();
+            r.File = path;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1048576))
+                {
+                    var buf = new byte[1048576];
+                    int n;
+                    while ((n = source.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        r.Length += n;
+                        if (r.Length > max) { r.Overflow = true; break; }
+                        fs.Write(buf, 0, n);
+                    }
+                }
+            }
+            catch
+            {
+                try { System.IO.File.Delete(path); } catch { }
+                throw;
+            }
+            if (r.Overflow)
+            {
+                try { System.IO.File.Delete(path); } catch { }
+                r.File = null;
+            }
+            return r;
+        });
+    }
+}
+'@
+
+function Initialize-AsyncSendType {
+    # Compiles VrhmAsyncSend / VrhmBodyResult once per process. $true when available; a compile
+    # failure logs one WARNING and bodies are then read and written synchronously (as before).
+    # Example: if (Initialize-AsyncSendType) { $t = [VrhmAsyncSend]::CopyFile($path, $response.OutputStream) }
+    if ('VrhmAsyncSend' -as [type]) { return $true }
+    if ($script:AsyncSendFailed) { return $false }
+    try {
+        Add-Type -TypeDefinition $script:AsyncSendCsharp -Language CSharp -ErrorAction Stop
+        return $true
+    } catch {
+        $script:AsyncSendFailed = $true
+        if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+            Write-Log ("Web server: async body helper unavailable, bodies are read and written synchronously: " + $_.Exception.Message) -Level WARNING
+        }
+        return $false
+    }
+}
+
+function Write-HttpBody {
+    # Writes a reply body (bytes, or a file with -Path). On the accept loop a body of at least
+    # $script:BodyAsyncMinBytes is sent off-thread and registered in $script:AsyncSends; the loop
+    # closes the response when the send ends (Close-HttpResponse leaves it alone until then) and
+    # aborts one still running after 60 s + 1 s per 256 KB (-NoTimeout: never, for recording
+    # downloads). Elsewhere (worker, small body, no helper) it writes synchronously, as before.
+    # The caller sets StatusCode / ContentType / ContentLength64 first.
+    # Example: Write-HttpBody -Response $response -Bytes $respBytes
+    param(
+        [Parameter(Mandatory = $true)] $Response,
+        [byte[]]$Bytes = $null,
+        [string]$Path = '',
+        [switch]$NoTimeout
+    )
+    $sends = $script:AsyncSends
+    $canAsync = ($sends -is [System.Collections.ArrayList]) -and ($script:DeferredResponses -is [System.Collections.Generic.HashSet[object]])
+    $length = 0
+    if ($Path) { $length = (New-Object System.IO.FileInfo($Path)).Length } elseif ($null -ne $Bytes) { $length = $Bytes.Length } else { return }
+    if ($canAsync -and $length -ge $script:BodyAsyncMinBytes -and (Initialize-AsyncSendType)) {
+        if ($Path) { $task = [VrhmAsyncSend]::CopyFile($Path, $Response.OutputStream) }
+        else       { $task = [VrhmAsyncSend]::WriteBytes($Bytes, $Response.OutputStream) }
+        $deadline = [DateTime]::MaxValue
+        if (-not $NoTimeout) { $deadline = [DateTime]::UtcNow.AddSeconds(60 + [Math]::Ceiling($length / 256KB)) }
+        $label = $Path
+        if (-not $label) { try { $label = [string]$Response.ContentType } catch { $label = 'body' } }
+        [void]$sends.Add(@{ Task = $task; Response = $Response; File = $label; Deadline = $deadline; Bytes = $length })
+        [void]$script:DeferredResponses.Add($Response)
+        return
+    }
+    if ($Path) {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try { $fs.CopyTo($Response.OutputStream, 81920) } finally { $fs.Dispose() }
+    } else {
+        $Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+    }
+}
+
+function Get-RequestBodyEntry {
+    # The body the accept loop received for this request before dispatching it, as
+    # @{Data;File;Length;Overflow}, or $null (no body, or read by the route itself).
+    param([Parameter(Mandatory = $true)] $Request)
+    $store = $script:RequestBodies
+    if ($null -eq $store) { return $null }
+    try { return $store[$Request.RequestTraceIdentifier] } catch { return $null }
+}
+
+function Remove-RequestBodyEntry {
+    # Forgets the received body of a finished request and deletes its upload file when the
+    # route did not take it. Called by Invoke-HttpRouteGuarded; never throws.
+    param([Parameter(Mandatory = $true)] $Request)
+    $store = $script:RequestBodies
+    if ($null -eq $store) { return }
+    try {
+        $id = $Request.RequestTraceIdentifier
+        $entry = $store[$id]
+        if ($null -eq $entry) { return }
+        $store.Remove($id)
+        if ($entry.File -and [System.IO.File]::Exists($entry.File)) {
+            try { [System.IO.File]::Delete($entry.File) } catch { }
+        }
+    } catch { }
+}
+
+function Save-RequestBodyToFile {
+    # Puts the request body (an upload) in -Path, at most -MaxBytes. Uses the body the accept
+    # loop already received (moved, not copied, when it was streamed to a file); without one
+    # (slow-lane worker before ADR-0049, helper unavailable) it streams the request itself.
+    # Returns @{Ok;TooBig;Length}; on TooBig nothing is left at -Path.
+    # Example: $r = Save-RequestBodyToFile -Request $request -Path $p -MaxBytes 2GB
+    param(
+        [Parameter(Mandatory = $true)] $Request,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][int64]$MaxBytes
+    )
+    $entry = Get-RequestBodyEntry -Request $Request
+    if ($entry) {
+        if ($entry.Overflow -or [int64]$entry.Length -gt $MaxBytes) { return @{ Ok = $false; TooBig = $true; Length = [int64]$entry.Length } }
+        if ([System.IO.File]::Exists($Path)) { [System.IO.File]::Delete($Path) }
+        if ($entry.File) {
+            [System.IO.File]::Move($entry.File, $Path)
+            $entry.File = $null
+        } else {
+            $data = $entry.Data
+            if ($null -eq $data) { $data = [byte[]]@() }
+            [System.IO.File]::WriteAllBytes($Path, $data)
+        }
+        return @{ Ok = $true; TooBig = $false; Length = [int64]$entry.Length }
+    }
+    $received = [int64]0
+    $tooBig = $false
+    $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1048576)
+    try {
+        $buf = [byte[]]::new(1048576)
+        $in  = $Request.InputStream
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $received += $n
+            if ($received -gt $MaxBytes) { $tooBig = $true; break }
+            $fs.Write($buf, 0, $n)
+        }
+    } catch {
+        $fs.Dispose(); $fs = $null
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        if ($fs) { $fs.Dispose() }
+    }
+    if ($tooBig) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        return @{ Ok = $false; TooBig = $true; Length = $received }
+    }
+    return @{ Ok = $true; TooBig = $false; Length = $received }
+}
 
 # --- helpers shared by both lanes (moved verbatim from web_server.ps1) ---------------------
 # Helper: send a JSON response with proper status code, content-type and length.
@@ -52,7 +297,7 @@ function Send-JsonResponse {
         $Response.ContentType     = 'application/json; charset=utf-8'
         $Response.Headers.Add('Access-Control-Allow-Origin', '*')
         $Response.ContentLength64 = $bytes.Length
-        $Response.OutputStream.Write($bytes, 0, $bytes.Length)
+        Write-HttpBody -Response $Response -Bytes $bytes
     } catch {
         # last-resort: try to set 500 if headers not yet sent
         try { $Response.StatusCode = 500 } catch {}
@@ -65,6 +310,9 @@ function Send-JsonResponse {
 # loop that exception used to unwind out of the while loop and stop the listener.
 function Close-HttpResponse {
     param([Parameter(Mandatory = $true)] $Response)
+    # A body still being sent off-thread (Write-HttpBody) is closed by the accept loop when the
+    # send ends: closing it here would cut the transfer.
+    if ($script:DeferredResponses -is [System.Collections.Generic.HashSet[object]] -and $script:DeferredResponses.Contains($Response)) { return }
     try { $Response.Close() } catch {}
 }
 
@@ -104,16 +352,24 @@ function Read-RequestBody {
         throw [System.IO.InvalidDataException]::new('BODY_TOO_LARGE')
     }
     if ($Request.ContentLength64 -gt $MaxBytes) { & $reject }
-    $ms = [System.IO.MemoryStream]::new()
-    try {
-        $buf = [byte[]]::new(8192)
-        $in  = $Request.InputStream
-        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            if (($ms.Length + $n) -gt $MaxBytes) { & $reject }
-            $ms.Write($buf, 0, $n)
-        }
-        $bytes = $ms.ToArray()
-    } finally { $ms.Dispose() }
+    $entry = Get-RequestBodyEntry -Request $Request
+    if ($entry) {
+        # Received off the accept loop before dispatch (ADR-0049).
+        if ($entry.Overflow -or [int64]$entry.Length -gt $MaxBytes) { & $reject }
+        if ($entry.File) { $bytes = [System.IO.File]::ReadAllBytes($entry.File) } else { $bytes = $entry.Data }
+        if ($null -eq $bytes) { $bytes = [byte[]]@() }
+    } else {
+        $ms = [System.IO.MemoryStream]::new()
+        try {
+            $buf = [byte[]]::new(8192)
+            $in  = $Request.InputStream
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                if (($ms.Length + $n) -gt $MaxBytes) { & $reject }
+                $ms.Write($buf, 0, $n)
+            }
+            $bytes = $ms.ToArray()
+        } finally { $ms.Dispose() }
+    }
     $skip = 0
     if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $skip = 3 }
     return [System.Text.Encoding]::UTF8.GetString($bytes, $skip, $bytes.Length - $skip)
@@ -404,6 +660,7 @@ function Invoke-HttpRouteGuarded {
         try { $Context.Response.Abort() } catch { }
     } finally {
         $reqWatch.Stop()
+        Remove-RequestBodyEntry -Request $Context.Request
         $reqMs = $reqWatch.ElapsedMilliseconds
         # Fallback guards a runspace where the script variable is not visible: -ge $null
         # would be true for every request and flood the log.
@@ -629,7 +886,7 @@ function Invoke-HttpRoute {
     #   $benchmarkJobBlock $benchmarkParallelJobBlock.
     # Script-scope state they own (loop-bound, hence fast routes): $script:installJobs,
     #   resolveJob/resolveProgFile, updateVersionsJob/ProgFile/HeadsetName, benchmarkJob/
-    #   benchmarkProgFile, RecordingDownloads; per-runspace caches: appInfoCache/At,
+    #   benchmarkProgFile, AsyncSends, DeferredResponses, PendingBodies; per-runspace caches: appInfoCache/At,
     #   HeadsetIpdMemo, timerStatusMemo.
     param([Parameter(Mandatory = $true)] $Context)
 

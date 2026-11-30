@@ -103,8 +103,8 @@ function Invoke-RouteRecordings {
                     $response.AddHeader('Content-Disposition', ('attachment; filename="{0}"' -f $shotInfo.Name))
                 }
                 $response.ContentLength64 = $shotInfo.Length
-                $fs = [System.IO.FileStream]::new($shotPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-                try { $fs.CopyTo($response.OutputStream) } finally { $fs.Dispose() }
+                # 1-3 MB full frames, loaded by the dozen by the screenshot grid (ADR-0049).
+                Write-HttpBody -Response $response -Path $shotPath
             }
 
         } elseif ($recPost -and $recPath -eq '/api/recordings/snapshot-delete') {
@@ -137,19 +137,10 @@ function Invoke-RouteRecordings {
                 $response.ContentLength64 = $recInfo.Length
                 # A recording is often several GB. A synchronous CopyTo would hold this
                 # single-threaded accept loop for the whole transfer and freeze every other
-                # page (live video wall included), so the copy runs asynchronously and the
-                # response is closed later by Complete-PendingRecordingDownloads.
-                # CopyToAsync alone still wrote its first blocks on this thread (it blocked the
-                # loop with a client that stopped reading): VrhmAsyncSend runs it off-thread.
-                if (Initialize-AsyncSendType) {
-                    $task = [VrhmAsyncSend]::CopyFile($recFile, $response.OutputStream)
-                    [void]$script:RecordingDownloads.Add(@{ Task = $task; Stream = $null; Response = $response; File = $leaf })
-                } else {
-                    $fs = [System.IO.FileStream]::new($recFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite, 81920, $true)
-                    $task = $fs.CopyToAsync($response.OutputStream, 81920)
-                    [void]$script:RecordingDownloads.Add(@{ Task = $task; Stream = $fs; Response = $response; File = $leaf })
-                }
-                $recDeferClose = $true
+                # page (live video wall included): Write-HttpBody sends it off-thread and the
+                # loop closes the response when it ends (ADR-0049). No timeout: a download can
+                # legitimately last minutes.
+                Write-HttpBody -Response $response -Path $recFile -NoTimeout
             }
 
         } elseif ($recPost -and $recPath -eq '/api/recordings/keep') {

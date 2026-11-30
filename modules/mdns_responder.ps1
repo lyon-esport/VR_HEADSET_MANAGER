@@ -97,15 +97,18 @@ function Start-MdnsResponder {
         # Step 2: always include the default-route interface IP first.
         # Covers Hyper-V bridge adapters (e.g. "vEthernet (Bridge_LAN)") that are
         # filtered above by description but carry real LAN traffic.
+        # Windows keeps the default route of a DISCONNECTED adapter (its only address is then
+        # 169.254.x), so the first route whose interface holds a usable IPv4 address wins.
         try {
-            $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
+            $routes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
                 Where-Object { $_.NextHop -ne '0.0.0.0' } |
-                Sort-Object RouteMetric | Select-Object -First 1
-            if ($route) {
-                $routeIP = (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex `
-                    -AddressFamily IPv4 -ErrorAction Stop | Select-Object -First 1).IPAddress
-                if ($routeIP -and -not $respondIPs.Contains($routeIP)) {
-                    $respondIPs.Insert(0, $routeIP)
+                Sort-Object RouteMetric)
+            foreach ($route in $routes) {
+                $routeIP = (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                    Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1).IPAddress
+                if ($routeIP) {
+                    if (-not $respondIPs.Contains($routeIP)) { $respondIPs.Insert(0, $routeIP) }
+                    break
                 }
             }
         } catch { }

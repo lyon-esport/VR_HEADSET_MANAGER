@@ -25,14 +25,14 @@ function Invoke-RouteOpenconfig {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -105,14 +105,14 @@ function Invoke-RouteBrowseFolder {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode      = 500
             $response.ContentType     = 'application/json; charset=utf-8'
             $response.ContentLength64 = $errBytes.Length
-            $response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+            Write-HttpBody -Response $response -Bytes $errBytes
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -145,12 +145,12 @@ function Invoke-RouteConfig {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{}')
             $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -176,12 +176,12 @@ function Invoke-RouteConfigDefaults {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{}')
             $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
@@ -346,7 +346,7 @@ function Invoke-RouteConfigSave {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         Send-JsonResponse -Response $response -Body @{ ok = $false; error = $_.Exception.Message } -StatusCode 400
     } finally { Close-HttpResponse -Response $response }
@@ -382,12 +382,12 @@ function Invoke-RouteConfigReset {
         $response.ContentType     = 'application/json; charset=utf-8'
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.ContentLength64 = $respBytes.Length
-        $response.OutputStream.Write($respBytes, 0, $respBytes.Length)
+        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
         try {
             $eb = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
             $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; $response.OutputStream.Write($eb, 0, $eb.Length)
+            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return

@@ -244,21 +244,22 @@ function Invoke-RouteAppUpdateUpload {
         $updDir = Get-AppUpdateDataPath -Create
         $updId = [guid]::NewGuid().ToString('N')
         $updPath = Join-Path $updDir ("upload_{0}.zip" -f $updId)
-        $updReceived = [int64]0
-        $updTooBig = $false
-        $updFs = [System.IO.FileStream]::new($updPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1048576)
-        try {
-            $updBuf = [byte[]]::new(1048576)
-            $updIn = $request.InputStream
-            while (($updRead = $updIn.Read($updBuf, 0, $updBuf.Length)) -gt 0) {
-                $updReceived += $updRead
-                if ($updReceived -gt $updMax) { $updTooBig = $true; break }
-                $updFs.Write($updBuf, 0, $updRead)
-            }
-        } finally { $updFs.Dispose() }
-        if ($updTooBig) {
-            Remove-Item -LiteralPath $updPath -Force -ErrorAction SilentlyContinue
+        # The accept loop already received the zip off-thread (ADR-0049): this moves it in place.
+        $updSave = Save-RequestBodyToFile -Request $request -Path $updPath -MaxBytes $updMax
+        $updReceived = [int64]$updSave.Length
+        if ($updSave.TooBig) {
             Send-JsonResponse -Response $response -StatusCode 413 -Body @{ ok = $false; error = 'body too large' }
+            return
+        }
+        # Not a zip at all: refused before .NET opens it. The zip reader searches backwards through
+        # the whole file for the end of its directory, and on a large non-zip file that ran for
+        # minutes on the accept loop (measured: 20 MB of zeros froze every page).
+        $updSig = New-Object byte[] 4
+        $updFsSig = [System.IO.File]::OpenRead($updPath)
+        try { $updSigLen = $updFsSig.Read($updSig, 0, 4) } finally { $updFsSig.Dispose() }
+        if ($updSigLen -lt 4 -or $updSig[0] -ne 0x50 -or $updSig[1] -ne 0x4B -or $updSig[2] -ne 0x03 -or $updSig[3] -ne 0x04) {
+            Remove-Item -LiteralPath $updPath -Force -ErrorAction SilentlyContinue
+            Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'This file is not a zip file.' }
             return
         }
         $updManifest = Get-AppReleaseManifest -ZipPath $updPath

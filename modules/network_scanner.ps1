@@ -553,19 +553,6 @@ function Get-PrivateNetworks {
     # RouteMetric alone (e.g. a real bridged Hyper-V adapter plus a disconnected legacy
     # NIC), and a plain "Sort-Object RouteMetric | Select -First 1" then picks whichever
     # route happened to enumerate first - not necessarily the real one.
-    $defaultRouteIfIndex = $null
-    try {
-        $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
-            Where-Object { $_.NextHop -ne '0.0.0.0' } |
-            ForEach-Object {
-                $ifMetric = (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric
-                if ($null -eq $ifMetric) { $ifMetric = 0 }
-                $_ | Add-Member -NotePropertyName EffectiveMetric -NotePropertyValue ($_.RouteMetric + $ifMetric) -PassThru
-            } |
-            Sort-Object EffectiveMetric | Select-Object -First 1
-        if ($route) { $defaultRouteIfIndex = $route.InterfaceIndex }
-    } catch { }
-
     # Map InterfaceIndex -> adapter, to identify virtual/hypervisor adapters. Get-NetAdapter
     # can fail on some systems (driver quirks, permissions); on failure, skip the exclusion
     # rather than losing every interface.
@@ -574,6 +561,35 @@ function Get-PrivateNetworks {
         Get-NetAdapter -ErrorAction Stop | ForEach-Object {
             $adapterByIndex[$_.InterfaceIndex] = $_
         }
+    } catch { }
+
+    # Interfaces able to carry the default route: link up (when known) and a usable IPv4
+    # address (not APIPA). Windows keeps the default route of a DISCONNECTED adapter in the
+    # route table (measured 2026-11-30 on a laptop: a Hyper-V bridge of the docking-station
+    # NIC and an unplugged onboard NIC both at effective metric 25); picking the unplugged one
+    # made this function return NOTHING - the bridge was then dropped as virtual and the
+    # unplugged NIC as link-down - and Wait-ForValidNetwork blocked startup.
+    $usableIfIndex = @{}
+    try {
+        Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object {
+            $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '127.*'
+        } | ForEach-Object {
+            $adapter = $adapterByIndex[$_.InterfaceIndex]
+            if (-not $adapter -or $adapter.Status -eq 'Up') { $usableIfIndex[[int]$_.InterfaceIndex] = $true }
+        }
+    } catch { }
+
+    $defaultRouteIfIndex = $null
+    try {
+        $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
+            Where-Object { $_.NextHop -ne '0.0.0.0' -and ($usableIfIndex.Count -eq 0 -or $usableIfIndex.ContainsKey([int]$_.InterfaceIndex)) } |
+            ForEach-Object {
+                $ifMetric = (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric
+                if ($null -eq $ifMetric) { $ifMetric = 0 }
+                $_ | Add-Member -NotePropertyName EffectiveMetric -NotePropertyValue ($_.RouteMetric + $ifMetric) -PassThru
+            } |
+            Sort-Object EffectiveMetric | Select-Object -First 1
+        if ($route) { $defaultRouteIfIndex = $route.InterfaceIndex }
     } catch { }
 
     $virtualPattern = 'Hyper-V|VMware|VirtualBox|WSL|vEthernet|Pseudo|TAP|WAN Miniport'
