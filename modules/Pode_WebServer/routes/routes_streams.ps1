@@ -449,7 +449,16 @@ function Invoke-RouteExternalStreams {
             if (-not $hostName) { $hostName = 'localhost' }
         }
 
-        $states = Get-MediaMtxPathStates
+        # Fast lane: the loopback mediamtx API answers in a few ms when it runs, so a short
+        # cap only costs when mediamtx is down or starting (it took 1.5 s on the accept loop
+        # at every app start). One read is shared by every poller for 2 s.
+        $nowMs = [Environment]::TickCount
+        if ($script:extStreamsMemo -and ($nowMs - $script:extStreamsMemo.At) -ge 0 -and ($nowMs - $script:extStreamsMemo.At) -lt 2000) {
+            $states = $script:extStreamsMemo.States
+        } else {
+            $states = Get-MediaMtxPathStates -TimeoutMs 400
+            $script:extStreamsMemo = @{ At = [Environment]::TickCount; States = $states }
+        }
         $avail  = Get-ExternalStreamAvailability -PathStates $states -HavePathStates
         $streams = @()
         if ($avail.Available) {
