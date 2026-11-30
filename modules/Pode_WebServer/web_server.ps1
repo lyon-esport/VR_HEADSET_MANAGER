@@ -992,6 +992,9 @@ function Invoke-WebHousekeeping {
 # ---------------------------------------------------------------------------
 $script:SlowQueue        = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
 $script:SlowState        = [hashtable]::Synchronized(@{ Stop = $false; Ready = $false; Error = ''; ConfigGeneration = 0; ConfigWriter = '' })
+# A queued slow request older than this is answered 503 by the worker instead of run: its
+# page has given up long ago (VRHM.fetchJson times out at 10 s).
+$script:SlowState['StaleMs'] = 60000
 # Request bodies the accept loop received before queueing a slow route (ADR-0049): the worker
 # reads them from the same synchronized table.
 $script:SlowState['Bodies'] = $script:RequestBodies
@@ -1045,6 +1048,22 @@ $slowWorkerBlock = {
             if ($null -eq $item) {
                 Start-Sleep -Milliseconds 20
                 continue
+            }
+            # Items are @{ Ctx; At } (At = Environment.TickCount when queued). A request that
+            # waited longer than StaleMs was given up by its page (fetch timeout 10 s): answer
+            # 503 instead of spending the worker on it (adb calls, scans).
+            if ($item -is [hashtable] -and $item.ContainsKey('Ctx')) {
+                $waitedMs = [Environment]::TickCount - [int]$item.At
+                $item = $item.Ctx
+                if ($waitedMs -gt [int]$state['StaleMs'] -or $waitedMs -lt 0) {
+                    $stalePath = ''
+                    try { $stalePath = [string]$item.Request.Url.LocalPath } catch { }
+                    Write-Log ("Web server: slow lane request {0} dropped after waiting {1} ms in the queue" -f $stalePath, $waitedMs) -Level WARNING
+                    try { Send-JsonResponse -Response $item.Response -StatusCode 503 -Body @{ ok = $false; error = 'server busy' } } catch { }
+                    try { Close-HttpResponse -Response $item.Response } catch { }
+                    try { Remove-RequestBodyEntry -Request $item.Request } catch { }
+                    continue
+                }
             }
             $itemPath = ''
             try { $itemPath = [string]$item.Request.Url.LocalPath } catch { }
@@ -1125,6 +1144,7 @@ function Stop-SlowLaneWorker {
     while ($script:SlowQueue.Count -gt 0) {
         try {
             $pending = $script:SlowQueue.Dequeue()
+            if ($pending -is [hashtable] -and $pending.ContainsKey('Ctx')) { $pending = $pending.Ctx }
             $pending.Response.StatusCode = 503
             $pending.Response.Close()
         } catch { }
@@ -1143,11 +1163,17 @@ function Test-SlowLaneUsable {
         Remove-SlowLaneWorker
         $script:SlowState['Ready'] = $false
         $script:SlowRestartAfter = (Get-Date).AddSeconds(15)
-        # Nobody is left to drain the queue: serve those requests here rather than hang them.
+        # Nobody is left to drain the queue: answer 503 (the page retries) rather than run up
+        # to SlowMaxQueue slow routes in a row on this loop, which froze every page.
         while ($script:SlowQueue.Count -gt 0) {
             $stranded = $null
             try { $stranded = $script:SlowQueue.Dequeue() } catch { }
-            if ($stranded) { Invoke-HttpRouteGuarded -Context $stranded -Lane 'inline' }
+            if ($stranded -is [hashtable] -and $stranded.ContainsKey('Ctx')) { $stranded = $stranded.Ctx }
+            if ($stranded) {
+                try { Send-JsonResponse -Response $stranded.Response -StatusCode 503 -Body @{ ok = $false; error = 'server busy' } } catch { }
+                try { Close-HttpResponse -Response $stranded.Response } catch { }
+                try { Remove-RequestBodyEntry -Request $stranded.Request } catch { }
+            }
         }
     }
     if (-not $script:SlowWorker) {
@@ -1161,7 +1187,10 @@ function Test-SlowLaneUsable {
         }
         return $false
     }
-    return [bool]$script:SlowState['Ready']
+    # A worker that is still loading (about 20 s at start) gets the request queued too: it
+    # drains the queue once ready, and the stale check answers what waited too long. Running
+    # it here instead blocked every page for the length of the slow route.
+    return $true
 }
 
 $script:SlowWorker = Start-SlowLaneWorker
@@ -1289,7 +1318,7 @@ try {
                 Close-HttpResponse -Response $response
                 Remove-RequestBodyEntry -Request $request
             } else {
-                $script:SlowQueue.Enqueue($context)
+                $script:SlowQueue.Enqueue(@{ Ctx = $context; At = [Environment]::TickCount })
             }
             continue
         }

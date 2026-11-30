@@ -317,10 +317,19 @@ function Invoke-RouteVersion {
     $response = $Context.Response
 
     try {
-        $versionFile = Join-Path $global:ScriptPath 'version.txt'
-        $versionStr  = if (Test-Path -LiteralPath $versionFile) {
-            (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
-        } else { 'unknown' }
+        # Polled by every open page every 5 s (offline_guard.js): read version.txt at most every
+        # 30 s. A disk stall (measured 10 s on a Google Drive volume while the slow-lane worker
+        # loaded its modules) then cannot hold the accept loop on this route.
+        $nowMs = [Environment]::TickCount
+        if ($script:versionMemo -and ($nowMs - $script:versionMemo.At) -ge 0 -and ($nowMs - $script:versionMemo.At) -lt 30000) {
+            $versionStr = $script:versionMemo.Text
+        } else {
+            $versionFile = Join-Path $global:ScriptPath 'version.txt'
+            $versionStr  = if (Test-Path -LiteralPath $versionFile) {
+                (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
+            } else { 'unknown' }
+            $script:versionMemo = @{ At = [Environment]::TickCount; Text = $versionStr }
+        }
         Send-JsonResponse -Response $response -Body @{ app = 'VRHM'; version = $versionStr }
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ app = 'VRHM'; version = 'unknown' } } catch {}

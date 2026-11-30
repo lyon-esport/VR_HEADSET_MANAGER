@@ -69,6 +69,9 @@ function Invoke-RouteOpenfolder {
     return
 }
 
+# How long the native folder picker may stay open on the server screen (ms).
+$script:BrowseFolderTimeoutMs = 120000
+
 # API: POST /api/browse-folder  - opens native Windows folder picker, returns selected path
 function Invoke-RouteBrowseFolder {
     # POST /api/browse-folder
@@ -92,8 +95,20 @@ function Invoke-RouteBrowseFolder {
                "`$d.ShowNewFolderButton = `$true;" +
                "if (`$d.ShowDialog() -eq 'OK') { [System.IO.File]::WriteAllText('$tmp', `$d.SelectedPath, [System.Text.Encoding]::UTF8) } " +
                "else { [System.IO.File]::WriteAllText('$tmp', '', [System.Text.Encoding]::UTF8) }"
-        Start-Process powershell.exe -ArgumentList @('-NoProfile', '-Command', $ps) -WindowStyle Hidden -Wait
-        $chosen = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8).Trim()
+        # The dialog opens on the SERVER screen: an operator on another PC never sees it. Bounded
+        # so an unanswered dialog does not hold the slow-lane worker (every slow route) forever.
+        $dlg = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-Command', $ps) -WindowStyle Hidden -PassThru
+        $dlgWaitMs = [int]$script:BrowseFolderTimeoutMs
+        if ($dlgWaitMs -le 0) { $dlgWaitMs = 120000 }
+        if (-not $dlg.WaitForExit($dlgWaitMs)) {
+            try { $dlg.Kill() } catch { }
+            Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+            Write-Log 'Web: folder picker not answered within 2 min (it opens on the server screen) - closed' -Level WARNING
+            Send-JsonResponse -Response $response -Body @{ ok = $false; timeout = $true; error = 'No folder chosen within 2 minutes. The folder picker opens on the server screen.' }
+            return
+        }
+        $chosen = ''
+        try { $chosen = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8).Trim() } catch { }
         Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
         if ($chosen) {
             $escaped = $chosen.Replace('\','\\').Replace('"','\"')
