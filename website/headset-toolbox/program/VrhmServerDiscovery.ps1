@@ -204,27 +204,37 @@ function Get-PrivateNetworksLocal {
     are dropped, except the one holding the default route (a real bridged
     setup), mirroring Get-PrivateNetworks in the server's network_scanner.ps1.
     #>
-    $defaultRouteIfIndex = $null
-    try {
-        $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
-            Where-Object { $_.NextHop -ne '0.0.0.0' } |
-            Sort-Object RouteMetric | Select-Object -First 1
-        if ($route) { $defaultRouteIfIndex = $route.InterfaceIndex }
-    } catch { }
-
     $adapterByIndex = @{}
     try {
         Get-NetAdapter -ErrorAction Stop | ForEach-Object {
-            $adapterByIndex[$_.InterfaceIndex] = $_
+            $adapterByIndex[[int]$_.InterfaceIndex] = $_
         }
     } catch { }
 
     $virtualPattern = 'Hyper-V|VMware|VirtualBox|WSL|vEthernet|Pseudo|TAP|WAN Miniport'
 
+    # Link-down adapters keep their IP (and their default route) in Windows: drop them.
+    # An adapter Get-NetAdapter does not list is kept (unknown state).
     $networkInterfaces = Get-NetIPAddress | Where-Object {
         $_.AddressFamily -eq 'IPv4' -and $_.IPAddress -match '\d+\.\d+\.\d+\.\d+' -and
-        $_.IPAddress -notlike '169.254.*'
+        $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '127.*'
+    } | Where-Object {
+        $a = $adapterByIndex[[int]$_.InterfaceIndex]
+        (-not $a) -or ($a.Status -eq 'Up')
     }
+
+    # Default route: only among interfaces that are up with a usable IPv4. Windows keeps the
+    # default route of an unplugged adapter, and with equal metrics it could win over the
+    # real one (seen with a Hyper-V bridge next to an unplugged LAN port).
+    $usableIfIndex = @{}
+    foreach ($ni in @($networkInterfaces)) { $usableIfIndex[[int]$ni.InterfaceIndex] = $true }
+    $defaultRouteIfIndex = $null
+    try {
+        $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
+            Where-Object { $_.NextHop -ne '0.0.0.0' -and ($usableIfIndex.Count -eq 0 -or $usableIfIndex.ContainsKey([int]$_.InterfaceIndex)) } |
+            Sort-Object RouteMetric | Select-Object -First 1
+        if ($route) { $defaultRouteIfIndex = $route.InterfaceIndex }
+    } catch { }
 
     $privateIPs = $networkInterfaces | Where-Object {
         ($_).IPAddress -match '^10\.' -or
