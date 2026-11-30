@@ -982,11 +982,12 @@ function Invoke-WebHousekeeping {
 # database connection (ADR-0017) because it dot-sources scripts_init.ps1 itself.
 #
 # What makes it safe to rely on (the reverted version had none of this):
-#   - $state.Ready is set only after the modules and web_routes.ps1 loaded. Until then, and
-#     whenever the worker is dead, slow routes run INLINE on the accept loop - exactly the
-#     behaviour before lanes - instead of piling up in a queue nobody drains.
-#   - A worker that died is noticed through its Handle, its queue is run inline, and it is
-#     restarted (bounded: see Restore-SlowLaneWorker).
+#   - $state.Ready is set only after the modules and web_routes.ps1 loaded. While the worker
+#     loads, slow routes are queued (it drains them once ready); a request that waited more
+#     than StaleMs gets 503 instead of being run (ADR-0050). Only when no worker exists at all
+#     (restarts exhausted) do slow routes run INLINE on the accept loop.
+#   - A worker that died is noticed through its Handle, its queue is answered 503, and it is
+#     restarted (bounded: see Test-SlowLaneUsable).
 #   - Config changes made by either lane are picked up by the other (Sync-WebRouteConfig).
 #   - 'priority' routes (shutdown, kill, app stop) never enter this queue.
 # ---------------------------------------------------------------------------
@@ -1154,7 +1155,7 @@ function Stop-SlowLaneWorker {
 
 function Test-SlowLaneUsable {
     # $true when a slow route may be queued. Cheap (a few property reads): called per slow
-    # request on the accept loop. Notices a dead worker, runs what it left queued inline and
+    # request on the accept loop. Notices a dead worker, answers what it left queued with 503 and
     # restarts it with a cooldown (3 restarts, 15 s apart) - after that the lane stays inline.
     if ($script:SlowWorker -and $script:SlowWorker.Handle.IsCompleted) {
         $why = [string]$script:SlowState['Error']
@@ -1302,8 +1303,8 @@ try {
         # fast / priority : run here, inline. A priority route (shutdown, kill, app stop) is
         #                   never queued, so it cannot wait behind a download or a scan.
         # slow            : queued for the worker runspace; this loop is back in GetContext()
-        #                   within microseconds. While no worker is usable (starting, dead)
-        #                   it runs here too - the behaviour before lanes, not a hang.
+        #                   within microseconds. Queued while the worker is starting too;
+        #                   only when no worker exists at all does it run here (ADR-0050).
         $reqPath = [string]$request.Url.LocalPath
         Sync-WebRouteConfig -State $script:SlowState -Lane 'loop'
 
