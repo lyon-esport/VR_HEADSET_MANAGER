@@ -1,5 +1,5 @@
 // Row 1 of the main page: one headset per column. Colour = state (offline / no ADB / ready /
-// live / starting), red frame + dot = recording, bottom line = battery. Press = select this
+// live / starting), bottom line = battery (recording is shown by the record key only). Press = select this
 // headset and open its config page.
 
 import { action } from "@elgato/streamdeck";
@@ -90,13 +90,12 @@ export class HeadsetStatusAction extends VrhmAction<Settings> {
 		if (!h) return this.paint(k, face({ bg: C.server, main: "-", mainColor: C.dim }));
 		const st = store.status.get(h.ID);
 		const look = headsetLook(st);
-		const rec = !!st?.record;
 		refreshLowLevel();
 		const unplugged = onBattery(st);
 		// On battery: border AND battery level blink together; border red under the low level.
 		const pct = batteryPct(st);
 		const low = pct !== undefined && pct < lowLevel;
-		const border = unplugged && this.blinkOn ? (low ? C.rec : C.unplugged) : rec ? C.rec : undefined;
+		const border = unplugged && this.blinkOn ? (low ? C.rec : C.unplugged) : undefined;
 		const battery = unplugged && !this.blinkOn ? "" : batteryText(st);
 		// Live: show the running game's icon instead of "LIVE" when the server has one.
 		const icon = st?.scrcpy && !st.scrcpy_starting ? appIcon(st.running_app_icon) : undefined;
@@ -112,7 +111,6 @@ export class HeadsetStatusAction extends VrhmAction<Settings> {
 				border,
 				bottomColor: unplugged ? C.lowText : undefined,
 				bottomBold: unplugged,
-				dot: rec ? C.rec : undefined,
 			}),
 		);
 	}
