@@ -369,6 +369,69 @@ function Invoke-RouteHeadsetcompanionreattach {
     return
 }
 
+# API: GET /api/headset-companion-approve?id=<n>  and  POST /api/headset-companion-approve
+# body: {"id":<n>[,"enabled":bool][,"addThisPc":true][,"add":"<fp>"][,"remove":"<fp>"][,"clear":true]}
+# T4.2. The companion's auto-approve of the "allow debugging" popup: its on/off switch and its list
+# of trusted computer keys (Get-CompanionApproveState / Set-CompanionApproveState, companion HTTP,
+# no ADB). Answers {ok,autoApprove,trusted,thisPc,thisPcTrusted,error}. Slow lane (headset HTTP).
+function Invoke-RouteHeadsetcompanionapprove {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $hsId = 0
+        $json = $null
+        if ($request.HttpMethod -eq 'POST') {
+            try {
+                $body = Read-RequestBody -Request $request -Response $response -MaxBytes 4096
+                if ($body) { $json = $body | ConvertFrom-Json }
+            } catch [System.IO.InvalidDataException] { throw } catch { $json = $null }
+            if ($json) { [void][int]::TryParse([string]$json.id, [ref]$hsId) }
+        } else {
+            [void][int]::TryParse([string]$request.QueryString['id'], [ref]$hsId)
+        }
+        if ($hsId -le 0) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'id required' } -StatusCode 400
+            return
+        }
+        $row = Get-HeadsetDiagTarget -Id $hsId
+        if (-not $row) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'unknown headset' } -StatusCode 404
+            return
+        }
+        $ip = [string]$row.IPAddress
+        if (-not $ip -or (Test-UnknownIp -IPAddress $ip)) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headset address unknown' }
+            return
+        }
+        if ($request.HttpMethod -eq 'POST') {
+            $p = @{ IP = $ip }
+            $props = $json.PSObject.Properties
+            if ($props['enabled'] -and $null -ne $json.enabled) { $p.Enabled = [bool]$json.enabled }
+            if ($props['addThisPc'] -and [bool]$json.addThisPc) { $p.AddThisPc = $true }
+            if ($props['add'] -and $json.add) { $p.Add = ([string]$json.add).Substring(0, [Math]::Min(80, ([string]$json.add).Length)) }
+            if ($props['remove'] -and $json.remove) { $p.Remove = ([string]$json.remove).Substring(0, [Math]::Min(80, ([string]$json.remove).Length)) }
+            if ($props['clear'] -and [bool]$json.clear) { $p.Clear = $true }
+            $st = Set-CompanionApproveState @p
+            Write-Log ("Companion auto-approve change on {0}: {1}" -f $row.Name, $(if ($st.Ok) { 'ok' } else { $st.Error })) -Level INFO
+        } else {
+            $st = Get-CompanionApproveState -IP $ip
+        }
+        Send-JsonResponse -Response $response -Body @{
+            ok = [bool]$st.Ok; error = [string]$st.Error
+            autoApprove = $st.AutoApprove; trusted = @($st.Trusted)
+            thisPc = [string]$st.ThisPc; thisPcTrusted = [bool]$st.ThisPcTrusted
+        }
+    } catch [System.IO.InvalidDataException] {
+        # Read-RequestBody already answered (413).
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: POST /api/uninstall-headset-app  body: {"pkg":"com.vrheadsetmanager.companion"[,"id":<headsetId>]}
 # Uninstalls one of the two managed ADB-enabler apps. With an id, from THAT headset over its ADB link;
 # without one, from the USB-cabled headset (ADR-0042).

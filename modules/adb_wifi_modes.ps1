@@ -492,7 +492,7 @@ function Test-AdbWifiModeConfig {
     .DESCRIPTION
     Used by /api/config/save before it writes config.json (ADR-0037). wifi_preferred_mode must be
     classic or tls (case-insensitive); wifi_classic_enabled / wifi_tls_enabled must be
-    booleans; adbPort_default 1..65535. Missing keys are valid (the loader defaults them).
+    booleans; info_source companion or adb; adbPort_default 1..65535. Missing keys are valid (the loader defaults them).
 
     .EXAMPLE
     Test-AdbWifiModeConfig -Adb $newCfg.ADB
@@ -504,6 +504,11 @@ function Test-AdbWifiModeConfig {
         if ($p['wifi_preferred_mode'] -and $null -ne $Adb.wifi_preferred_mode -and
             ([string]$Adb.wifi_preferred_mode).Trim().ToLowerInvariant() -notin @('classic', 'tls')) {
             return 'ADB.wifi_preferred_mode must be classic or tls.'
+        }
+        # ADR-0043: the fleet default information source (the loader reads an unknown value as companion).
+        if ($p['info_source'] -and $null -ne $Adb.info_source -and
+            ([string]$Adb.info_source).Trim().ToLowerInvariant() -notin @('companion', 'adb')) {
+            return 'ADB.info_source must be companion or adb.'
         }
         foreach ($b in 'wifi_classic_enabled', 'wifi_tls_enabled') {
             if ($p[$b] -and $null -ne $Adb.$b -and -not ($Adb.$b -is [bool])) { return ('ADB.{0} must be true or false.' -f $b) }

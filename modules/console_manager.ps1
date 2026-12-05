@@ -873,6 +873,7 @@ function Get-HeadsetPanelKeymap {
         @{ Key = 'E'; Group = 'Device';  Label = $c.PanelEdit },
         @{ Key = 'B'; Group = 'Device';  Label = $c.PanelDiag },
         @{ Key = 'C'; Group = 'Setup';   Label = $c.PanelCompanion },
+        @{ Key = 'A'; Group = 'Setup';   Label = $c.PanelApprove },
         @{ Key = 'U'; Group = 'Device';  Label = $c.PanelUiReset },
         @{ Key = 'R'; Group = 'Device';  Label = $c.PanelReboot },
         @{ Key = 'X'; Group = 'Device';  Label = $c.PanelRemove }
@@ -1046,6 +1047,7 @@ function Show-HeadsetPanel {
             '8' { Show-SubMenu-HeadsetRefreshRate -Headset $row }
             '9' { Show-SubMenu-PushHeadsetWifi -Headset $row }
             'S' { Show-SubMenu-HeadsetSessionSettings -Headset $row }
+            'A' { Show-SubMenu-CompanionApprove -Headset $row }
             'G' { Show-SubMenu-CaptureHeadsetFrame -Headset $row }
             'P' {
                 # Same action as the Stream Deck snapshot key (POST /api/headset-snapshot).
@@ -1120,6 +1122,93 @@ function Show-HeadsetPanel {
             '0'   { return }
             'ESC' { return }
             default { }
+        }
+    }
+}
+
+function Show-SubMenu-CompanionApprove {
+    <#
+    .SYNOPSIS
+    T4.2. Console counterpart of the "Debugging auto-approve" block of the web Connectivity tab
+    (GET/POST /api/headset-companion-approve): the companion's auto-approve switch and its list of
+    trusted computer keys. Companion HTTP only, no ADB. Opened by the headset panel key A.
+    .EXAMPLE
+    Show-SubMenu-CompanionApprove -Headset (Get-HeadsetDiagTarget -Id 3)
+    #>
+    param([Parameter(Mandatory = $true)] $Headset)
+    $m = $msg.Companion
+    $ip = [string]$Headset.IPAddress
+    $notice = ''; $noticeKind = 'info'
+    $reload = $true
+    $st = $null
+    while ($true) {
+        if ($reload) {
+            Clear-Host
+            Write-UiMessage -Text ($m.ApproveReading -f $Headset.Name) -Kind info
+            $st = if ($ip -and -not (Test-UnknownIp -IPAddress $ip)) { Get-CompanionApproveState -IP $ip } else { @{ Ok = $false; Error = $m.ApproveUnreachable; Trusted = @(); ThisPc = ''; AutoApprove = $null } }
+            $reload = $false
+        }
+        $items = New-Object System.Collections.ArrayList
+        if ($st.Ok) {
+            $onTxt = if ($st.AutoApprove) { $m.ApproveOn } else { $m.ApproveOff }
+            $onCol = if ($st.AutoApprove) { 'Green' } else { 'DarkGray' }
+            [void]$items.Add(@{ Key = '1'; Label = $m.ApproveMenuToggle; Value = ('{0}: {1}' -f $m.ApproveSwitch, $onTxt); ValueColor = $onCol })
+            [void]$items.Add(@{ Key = '2'; Label = $m.ApproveMenuAddPc })
+            [void]$items.Add(@{ Key = '3'; Label = $m.ApproveMenuAdd })
+            [void]$items.Add(@{ Key = '4'; Label = $m.ApproveMenuRemove })
+            [void]$items.Add(@{ Key = '5'; Label = $m.ApproveMenuClear })
+        }
+        [void]$items.Add(@{ Key = 'R'; Label = $m.ApproveMenuReload })
+        Write-UiMenu -Title $m.ApproveTitle -Subtitle ($m.ApproveSubtitle -f $Headset.Name) -Items @($items) -Footer $msg.Console.Back -Bg 'DarkBlue'
+        if ($st.Ok) {
+            Write-Host ('  ' + $m.ApproveHint) -ForegroundColor DarkGray
+            Write-Host ('  {0}: {1}' -f $m.ApproveThisPc, $(if ($st.ThisPc) { $st.ThisPc } else { '-' })) -ForegroundColor Gray
+            Write-Host ('  ' + ($m.ApproveTrustedHeader -f @($st.Trusted).Count)) -ForegroundColor Cyan
+            if (@($st.Trusted).Count -eq 0) { Write-Host ('    ' + $m.ApproveNone) -ForegroundColor DarkGray }
+            $n = 0
+            foreach ($fp in @($st.Trusted)) {
+                $n++
+                $tag = if ($st.ThisPc -and $fp -eq $st.ThisPc) { ' ' + $m.ApproveThisPcTag } else { '' }
+                Write-Host ('    [{0}] {1}{2}' -f $n, $fp, $tag)
+            }
+        } else {
+            Write-UiMessage -Text ([string]$st.Error) -Kind err
+        }
+        if ($notice) { Write-UiMessage -Text $notice -Kind $noticeKind; $notice = '' }
+        $key = Read-UiKey
+        $p = $null
+        switch ($key) {
+            '1' { if ($st.Ok) { $p = @{ Enabled = (-not [bool]$st.AutoApprove) } } }
+            '2' { if ($st.Ok) { $p = @{ AddThisPc = $true } } }
+            '3' {
+                if ($st.Ok) {
+                    $fp = (Read-Host ('  ' + $m.ApprovePromptFp)).Trim()
+                    if ($fp) { $p = @{ Add = $fp } }
+                }
+            }
+            '4' {
+                if ($st.Ok -and @($st.Trusted).Count -gt 0) {
+                    $ans = (Read-Host ('  ' + $m.ApprovePromptRemove)).Trim()
+                    $i = 0
+                    if ([int]::TryParse($ans, [ref]$i) -and $i -ge 1 -and $i -le @($st.Trusted).Count) { $p = @{ Remove = @($st.Trusted)[$i - 1] } }
+                }
+            }
+            '5' {
+                if ($st.Ok) {
+                    $ans = (Read-Host ('  ' + ($m.ApproveClearConfirm -f $Headset.Name))).Trim().ToUpper()
+                    if ($ans -in @('Y', 'O')) { $p = @{ Clear = $true } }
+                }
+            }
+            'R'   { $reload = $true }
+            '0'   { return }
+            'ESC' { return }
+            default { }
+        }
+        if ($p) {
+            $p.IP = $ip
+            $st = Set-CompanionApproveState @p
+            if ($st.Ok) { $notice = $m.ApproveSaved; $noticeKind = 'ok' } else { $notice = [string]$st.Error; $noticeKind = 'err' }
+            Write-Log ("Companion auto-approve change on {0} (console): {1}" -f $Headset.Name, $(if ($st.Ok) { 'ok' } else { $st.Error })) -Level INFO
         }
     }
 }
@@ -4492,7 +4581,16 @@ function Invoke-FilesMenuChoice {
         '7' {
             # Support zip of the recent logs (New-LogBundle), then show it in Explorer.
             Write-Host (Get-MessageString -Key 'Logs.BundleBuilding') -ForegroundColor Cyan
-            $bundle = New-LogBundle -Days 2
+            # Progress on one line, redrawn in place (about twice a second).
+            $fmt = Get-MessageString -Key 'Logs.BundleProgress'
+            $bundle = New-LogBundle -Days 2 -OnProgress {
+                param($p)
+                if ($p.status -ne 'building') { return }
+                $line = $fmt -f $p.percent, [Math]::Round($p.bytesDone / 1MB, 1), [Math]::Round($p.bytesTotal / 1MB, 1),
+                    $p.filesDone, $p.filesTotal, [Math]::Round($p.zipBytes / 1MB, 1)
+                Write-Host ("`r" + $line.PadRight(78)) -NoNewline
+            }
+            Write-Host ''
             if ($bundle.Ok) {
                 Write-Host ((Get-MessageString -Key 'Logs.BundleDone') -f $bundle.Path, $bundle.Files, [Math]::Round($bundle.SizeBytes / 1MB, 1)) -ForegroundColor Green
                 try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $bundle.Path + '"') } catch {}

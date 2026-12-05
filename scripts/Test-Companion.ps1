@@ -1,0 +1,380 @@
+<#
+.SYNOPSIS
+    Headset-free tests of the VRHM Companion server side (companion-hardening T5.1).
+
+.DESCRIPTION
+    Every database and network call is replaced by an in-memory fake, so nothing here needs a
+    headset, a database or a running app:
+    - token: created once, race-safe (another runspace inserting first wins), constant-time compare.
+    - POST /api/companion/telemetry handler (Invoke-RouteCompaniontelemetry) driven with a fake
+      request: 401 without / with a wrong token (tokenEpoch returned, failure recorded), 400 with no
+      serial, 404 for an unknown serial, the address fallback for an "aid-" serial, per-field merge,
+      explicit null = known absent, requestFull on a new run / seq gap, the 200 ms rate guard.
+    - telemetry row and freshness: merge, withdraw ('unknown'), stale window, keepalive-only document.
+    - 401 records (count window, foreign epoch), push counters and token drift, server config.
+    - Set-HeadsetInfoFromCompanion string formats, version compare, ownership mapping.
+    - Install-VrhmCompanion step list with a fake device (Meta TLS, Pico forced CLASSIC, WiFi target,
+      failed install, failed grant, auto-approve, allowlist reset).
+    - Auto-approve backend (T4.2): fingerprint parsing, read and change of the allowlist against a
+      fake companion, and the default token of Invoke-CompanionPost.
+    - Config: Test-AdbWifiModeConfig info_source, and the telemetry_stale_sec floor of Get-Config.
+    Prints PASS/FAIL per case; exit 1 when any case fails.
+
+.EXAMPLE
+    .\scripts\Test-Companion.ps1
+#>
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $root 'modules\utils.ps1')
+. (Join-Path $root 'modules\adb_wifi_modes.ps1')
+. (Join-Path $root 'modules\adb_transport.ps1')
+. (Join-Path $root 'modules\companion_api.ps1')
+. (Join-Path $root 'modules\Pode_WebServer\routes\routes_usb.ps1')
+
+$script:fails = 0
+$script:count = 0
+function Assert-Case([string]$Name, [bool]$Condition, [string]$Detail = '') {
+    $script:count++
+    if ($Condition) { Write-Host ("[PASS] {0}" -f $Name) -ForegroundColor Green }
+    else { $script:fails++; Write-Host ("[FAIL] {0} {1}" -f $Name, $Detail) -ForegroundColor Red }
+}
+
+# ------------------------------------------------------------------ fakes
+function Write-Log { param($Message, $Level) }
+function Get-MessageString { param([string]$Key, [string]$Fallback = '') return $Fallback }
+
+$script:kv = @{}
+function Set-DbKeyValue { param([string]$Key, $Value) $script:kv[$Key] = (ConvertTo-Json -InputObject $Value -Depth 12 -Compress) }
+function Get-DbKeyValue { param([string]$Key, $Default = $null) if ($script:kv.ContainsKey($Key)) { return ($script:kv[$Key] | ConvertFrom-Json) } else { return $Default } }
+function Remove-DbKeyValue { param([string]$Key) [void]$script:kv.Remove($Key) }
+$script:raceToken = ''
+function Invoke-DbNonQuery {
+    param([string]$Name, [hashtable]$Parameters)
+    if ($Name -ne 'kv.insert_if_absent') { throw "unexpected query $Name" }
+    # Simulates another runspace inserting the row between our read and our insert.
+    if ($script:raceToken -and $Parameters.key -eq 'companion_token') {
+        $script:kv['companion_token'] = (ConvertTo-Json -Compress -InputObject ([PSCustomObject]@{ token = $script:raceToken; at = 'x' }))
+        $script:raceToken = ''
+    }
+    if (-not $script:kv.ContainsKey($Parameters.key)) { $script:kv[$Parameters.key] = [string]$Parameters.value_json; return 1 }
+    return 0
+}
+function Invoke-DbTransaction { param([scriptblock]$Script) return (& $Script) }
+function Reset-CompanionMemo {
+    $script:CompanionTokenCache = $null; $script:CompanionEpochMemo = $null
+    $script:CompanionTelemetryMemo = $null; $script:CompanionPushStats = $null; $script:CompanionBootUrl = $null
+}
+
+# ------------------------------------------------------------------ token
+$script:kv = @{}; Reset-CompanionMemo
+$t1 = Get-CompanionToken
+Assert-Case 'token: created as 32 hex chars' ($t1 -match '^[0-9a-f]{32}$') ("got '{0}'" -f $t1)
+$script:CompanionTokenCache = $null
+Assert-Case 'token: re-read from the store, not re-created' ((Get-CompanionToken) -eq $t1)
+$script:kv = @{}; Reset-CompanionMemo
+$script:raceToken = 'ffffffffffffffffffffffffffffffff'
+Assert-Case 'token: another runspace inserting first wins (race-safe)' ((Get-CompanionToken) -eq 'ffffffffffffffffffffffffffffffff')
+Assert-Case 'token compare: equal' (Test-CompanionTokenMatch -Expected 'abc' -Sent 'abc')
+Assert-Case 'token compare: different' (-not (Test-CompanionTokenMatch -Expected 'abc' -Sent 'abd'))
+Assert-Case 'token compare: case-sensitive' (-not (Test-CompanionTokenMatch -Expected 'abc' -Sent 'ABC'))
+Assert-Case 'token compare: other length' (-not (Test-CompanionTokenMatch -Expected 'abc' -Sent 'abcd'))
+Assert-Case 'token compare: empty expected never matches' (-not (Test-CompanionTokenMatch -Expected '' -Sent ''))
+Assert-Case 'token compare: no token sent' (-not (Test-CompanionTokenMatch -Expected 'abc' -Sent $null))
+
+# ------------------------------------------------------------------ telemetry route (fake request)
+$script:known = @(
+    [PSCustomObject]@{ ID = 3; Name = 'Q3 RED'; SerialNumber = '2G0YC5ZG1W00ZJ'; IPAddress = '192.168.1.244'; Brand = 'Oculus' },
+    [PSCustomObject]@{ ID = 4; Name = 'P4U'; SerialNumber = 'PA9410MGG2190063W'; IPAddress = '192.168.1.239'; Brand = 'Pico' }
+)
+function Get-KnownHeadsetsCached { return $script:known }
+function Test-CompanionHeadsetHot { param([int]$HeadsetId) return $false }
+function Close-HttpResponse { param($Response) }
+$script:sent = $null
+function Send-JsonResponse { param($Response, $Body, [int]$StatusCode = 200) $script:sent = @{ Code = $StatusCode; Body = $Body } }
+$script:body = ''
+function Read-RequestBody { param($Request, $Response, [int]$MaxBytes = 65536) return $script:body }
+$script:appsIngest = 0
+function Update-InstalledAppsCacheFromList { param([int]$HeadsetId, $Apps) $script:appsIngest++; return @($Apps).Count }
+function Update-InstalledAppsCacheDelta { param([int]$HeadsetId, $Add, $Remove) return 1 }
+
+function Invoke-FakeTelemetryPush {
+    param([hashtable]$Body, [string]$Token, [string]$From = '192.168.1.244', [string]$Epoch = '')
+    $h = @{}
+    if ($Token) { $h['X-VRHM-Token'] = $Token }
+    if ($Epoch) { $h['X-VRHM-Token-Epoch'] = $Epoch }
+    $script:body = (ConvertTo-Json -InputObject $Body -Depth 8 -Compress)
+    $req = [PSCustomObject]@{
+        Headers = $h; ContentLength64 = $script:body.Length
+        RemoteEndPoint = [PSCustomObject]@{ Address = [System.Net.IPAddress]::Parse($From) }
+    }
+    $script:sent = $null
+    Invoke-RouteCompaniontelemetry -Context ([PSCustomObject]@{ Request = $req; Response = [PSCustomObject]@{} })
+    return $script:sent
+}
+
+$script:kv = @{}; Reset-CompanionMemo
+$tok = Get-CompanionToken
+$global:Companion_report_interval_sec = 1
+$global:Companion_telemetry_stale_sec = 10
+
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; battery = 80 } -Token ''
+Assert-Case 'route: no token -> 401' ($r -and $r.Code -eq 401) ("got {0}" -f $(if ($r) { $r.Code } else { 'nothing' }))
+Assert-Case 'route: 401 carries tokenEpoch, no secret' ($r.Body.tokenEpoch -eq 1 -and -not $r.Body.ContainsKey('token'))
+Assert-Case 'route: 401 recorded for the headset' ((Get-DbKeyValue -Key 'companion_auth_fail_3').count -eq 1)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; battery = 80 } -Token 'wrongwrongwrongwrongwrongwrong12'
+Assert-Case 'route: wrong token -> 401' ($r.Code -eq 401)
+Assert-Case 'route: second 401 counted in the window' ((Get-DbKeyValue -Key 'companion_auth_fail_3').count -eq 2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ' } -Token 'x' -Epoch '7'
+Assert-Case 'route: newer sent epoch -> marked foreign' ([bool](Get-DbKeyValue -Key 'companion_auth_fail_3').foreign)
+$r = Invoke-FakeTelemetryPush -Body @{ battery = 80 } -Token $tok
+Assert-Case 'route: no serial -> 400' ($r.Code -eq 400)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'UNKNOWN123'; battery = 80 } -Token $tok -From '10.9.9.9'
+Assert-Case 'route: unknown serial -> 404' ($r.Code -eq 404 -and $r.Body.error -eq 'unknown serial')
+
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; proto = 2; run = 'r1'; seq = 1; full = $true; battery = 81; charging = $true; temp = 31.5; cap = @{ brand = 'Oculus'; family = 'meta'; hasTls = $true; keepaliveSec = 5 } } -Token $tok
+Assert-Case 'route: valid full push -> 200 with server config' ($r.Code -eq 200 -and $r.Body.ok -and $r.Body.proto -eq 2 -and $r.Body.id -eq 3)
+Assert-Case 'route: full push does not ask for a full' (-not $r.Body.requestFull)
+$doc = Get-DbKeyValue -Key 'companion_telemetry_3'
+Assert-Case 'route: row stored with fields and cap' ($doc.battery -eq 81 -and $doc.temp -eq 31.5 -and $doc.cap.family -eq 'meta' -and $doc.idMatch -eq 'serial')
+
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; proto = 2; run = 'r1'; seq = 2; battery = 79 } -Token $tok
+Assert-Case 'route: push within 200 ms is rate-guarded (not stored)' ($r.Code -eq 200 -and (Get-DbKeyValue -Key 'companion_telemetry_3').battery -eq 81 -and $r.Body.intervalSec -ge 2)
+$script:CompanionPushStats[3].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; proto = 2; run = 'r1'; seq = 2; battery = 79; temp = $null } -Token $tok
+$doc = Get-DbKeyValue -Key 'companion_telemetry_3'
+Assert-Case 'route: partial push merges (charging kept)' ($doc.battery -eq 79 -and $doc.charging -eq $true)
+Assert-Case 'route: explicit null = known absent' (@($doc.absent) -contains 'temp' -and $null -eq $doc.temp)
+$script:CompanionPushStats[3].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; proto = 2; run = 'r1'; seq = 9; battery = 78 } -Token $tok
+Assert-Case 'route: seq gap -> requestFull' ([bool]$r.Body.requestFull)
+$script:CompanionPushStats[3].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = '2G0YC5ZG1W00ZJ'; proto = 2; run = 'r2'; seq = 1; battery = 77 } -Token $tok
+Assert-Case 'route: new run, partial push -> requestFull' ([bool]$r.Body.requestFull)
+Assert-Case 'route: new run replaces the field set' ($null -eq (Get-DbKeyValue -Key 'companion_telemetry_3').charging)
+
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'aid-1234abcd'; proto = 2; run = 'p1'; seq = 1; full = $true; battery = 55 } -Token $tok -From '192.168.1.239'
+Assert-Case 'route: aid- serial matched by sender address' ($r.Code -eq 200 -and $r.Body.id -eq 4 -and (Get-DbKeyValue -Key 'companion_telemetry_4').idMatch -eq 'address')
+$script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$before = $script:appsIngest
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 2; appsSig = 'sig1'; apps = @(@{ pkg = 'com.x'; version = '1' }) } -Token $tok -From '192.168.1.239'
+Assert-Case 'route: apps list ingested once, signature returned' ($script:appsIngest -eq $before + 1 -and $r.Body.appsSig -eq 'sig1' -and $r.Body.apps -eq 1)
+$script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 3; appsSig = 'sig1'; apps = @(@{ pkg = 'com.x'; version = '1' }) } -Token $tok -From '192.168.1.239'
+Assert-Case 'route: same apps signature -> no second ingest' ($script:appsIngest -eq $before + 1)
+$st = Get-CompanionPushStats -HeadsetId 3
+Assert-Case 'route: push counters (ok + dropped + 401)' ($st.Count -ge 4 -and $st.Dropped -eq 1 -and $st.N401 -eq 3) ("count={0} dropped={1} 401={2}" -f $st.Count, $st.Dropped, $st.N401)
+
+# ------------------------------------------------------------------ freshness
+$script:kv = @{}; Reset-CompanionMemo
+[void](Update-CompanionTelemetryRow -HeadsetId 5 -Push @{ Proto = 2; Run = 'a'; Seq = 1; Full = $true; Fields = @{ battery = 50; cpuTemp = 40.2; ctrlLeft = $null } })
+$t = Get-CompanionTelemetry -HeadsetId 5
+Assert-Case 'fresh: values and _fresh list' ($t -and $t.battery -eq 50 -and @($t._fresh) -contains 'cpuTemp' -and @($t._fresh) -contains 'ctrlLeft')
+Assert-Case 'fresh: known-absent listed in _absent' (@($t._absent) -contains 'ctrlLeft')
+[void](Update-CompanionTelemetryRow -HeadsetId 5 -Push @{ Proto = 2; Run = 'a'; Seq = 2; Full = $false; Fields = @{}; Unknown = @('cpuTemp') })
+$script:CompanionTelemetryMemo = $null
+$t = Get-CompanionTelemetry -HeadsetId 5
+Assert-Case 'fresh: withdrawn field no longer fresh' (@($t._fresh) -notcontains 'cpuTemp' -and $t.battery -eq 50)
+$d = Get-DbKeyValue -Key 'companion_telemetry_5'; $d.at = [datetime]::UtcNow.AddSeconds(-30).ToString('o'); Set-DbKeyValue -Key 'companion_telemetry_5' -Value $d
+$script:CompanionTelemetryMemo = $null
+Assert-Case 'fresh: push older than stale window -> $null' ($null -eq (Get-CompanionTelemetry -HeadsetId 5))
+Assert-Case 'fresh: -MaxAgeSec widens the window' ($null -ne (Get-CompanionTelemetry -HeadsetId 5 -MaxAgeSec 60))
+$script:kv['companion_telemetry_6'] = (ConvertTo-Json -Compress -InputObject ([PSCustomObject]@{ proto = 2; run = 'k'; seq = 1; absent = @(); at = [datetime]::UtcNow.ToString('o') }))
+$script:CompanionTelemetryMemo = $null
+Assert-Case 'fresh: keepalive-only document is not fresh' ($null -eq (Get-CompanionTelemetry -HeadsetId 6))
+$d = Get-DbKeyValue -Key 'companion_telemetry_5'; $d.at = [datetime]::UtcNow.AddSeconds(-15).ToString('o'); $d | Add-Member -NotePropertyName cap -NotePropertyValue ([PSCustomObject]@{ keepaliveSec = 8 }) -Force; Set-DbKeyValue -Key 'companion_telemetry_5' -Value $d
+$script:CompanionTelemetryMemo = $null
+Assert-Case 'fresh: window stretched to 2.5 x keepaliveSec' ($null -ne (Get-CompanionTelemetry -HeadsetId 5))
+
+# ------------------------------------------------------------------ auth failures / drift / config
+$script:kv = @{}; Reset-CompanionMemo
+$a = Register-CompanionAuthFailure -HeadsetId 7 -SentEpoch '1'
+Assert-Case 'auth: first failure counted, not foreign' ($a.Count -eq 1 -and -not $a.Foreign)
+$row = Get-DbKeyValue -Key 'companion_auth_fail_7'; $row.firstAt = [datetime]::UtcNow.AddMinutes(-3).ToString('o'); Set-DbKeyValue -Key 'companion_auth_fail_7' -Value $row
+Assert-Case 'auth: count restarts after 2 min' ((Register-CompanionAuthFailure -HeadsetId 7).Count -eq 1)
+1..3 | ForEach-Object { Add-CompanionPushStat -HeadsetId 8 -Kind '401' }
+Assert-Case 'drift: 3 rejected pushes in 2 min -> TokenDrift' ((Get-CompanionPushStats -HeadsetId 8).TokenDrift)
+Add-CompanionPushStat -HeadsetId 8 -Kind ok -HandlerMs 3
+Assert-Case 'drift: an accepted push clears it' (-not (Get-CompanionPushStats -HeadsetId 8).TokenDrift)
+Assert-Case 'rate guard: right after a push' (Test-CompanionPushTooSoon -HeadsetId 8)
+Assert-Case 'rate guard: unknown headset never too soon' (-not (Test-CompanionPushTooSoon -HeadsetId 99))
+$global:Companion_report_interval_sec = 3; $global:Companion_full_resend_min = 500
+$c = Get-CompanionServerConfig -HeadsetId 8 -Slow
+Assert-Case 'server config: -Slow doubles the interval' ($c.intervalSec -eq 6)
+Assert-Case 'server config: full resend clamped to 60 min' ($c.fullResendMin -eq 60)
+$global:Companion_full_resend_min = 0
+Assert-Case 'server config: full resend floor 1 min' ((Get-CompanionServerConfig -HeadsetId 8).fullResendMin -eq 1)
+Remove-Variable -Name Companion_full_resend_min -Scope Global
+$global:Companion_report_interval_sec = 1
+
+$script:kv = @{}; Reset-CompanionMemo
+Assert-Case 'bootstrap: never pushed -> needed' (Test-CompanionBootstrapNeeded -HeadsetId 9 -IP '10.0.0.9' -ReportUrl 'http://a/x')
+Set-DbKeyValue -Key 'companion_telemetry_9' -Value ([PSCustomObject]@{ proto = 2; at = [datetime]::UtcNow.ToString('o') })
+$script:CompanionTelemetryMemo = $null
+Assert-Case 'bootstrap: proto 2 recent push -> not needed' (-not (Test-CompanionBootstrapNeeded -HeadsetId 9 -IP '10.0.0.9' -ReportUrl 'http://a/x'))
+Assert-Case 'bootstrap: server URL changed -> needed' (Test-CompanionBootstrapNeeded -HeadsetId 9 -IP '10.0.0.9' -ReportUrl 'http://b/x')
+
+# ------------------------------------------------------------------ record formats, versions, ownership
+$info = [PSCustomObject]@{ Battery = '-'; Charging = $false; ChargingWattage = '-'; BatteryPower = '-'; Temp = '-'; CpuTemp = '-'; GpuTemp = '-'; SkinTemp = '-'; BatteryControllerLeft = '-'; BatteryControllerRight = '-' }
+Set-HeadsetInfoFromCompanion -Info $info -Telemetry ([PSCustomObject]@{ battery = 87; charging = $true; sourceW = 15.04; battW = 250; temp = 36.42; ctrlLeft = 90; ctrlRight = $null; _absent = @('ctrlRight') })
+Assert-Case 'record: battery "87 %"' ($info.Battery -eq '87 %')
+Assert-Case 'record: temperature invariant "36.4"' ($info.Temp -eq '36.4')
+Assert-Case 'record: power source "15"' ($info.ChargingWattage -eq '15') ("got '{0}'" -f $info.ChargingWattage)
+Assert-Case 'record: battery power clamped to 100.0' ($info.BatteryPower -eq '100.0')
+Assert-Case 'record: controller "90 %", absent one "-"' ($info.BatteryControllerLeft -eq '90 %' -and $info.BatteryControllerRight -eq '-')
+Set-HeadsetInfoFromCompanion -Info $info -Telemetry ([PSCustomObject]@{ charging = $false; wattage = 4.5 })
+Assert-Case 'record: unplugged -> source 0, legacy wattage signed negative' ($info.ChargingWattage -eq '0' -and $info.BatteryPower -eq '-4.5')
+Assert-Case 'version: older' ((Get-CompanionVersionState -Installed '1.4.2' -Available '1.4.10') -eq 'older')
+Assert-Case 'version: newer' ((Get-CompanionVersionState -Installed 'v1.5' -Available '1.4.9') -eq 'newer')
+Assert-Case 'version: unknown side -> ok' ((Get-CompanionVersionState -Installed '' -Available '1.4.9') -eq 'ok')
+$h = [PSCustomObject]@{ ok = $true; version = '1.4.5'; versionCode = 17; reportHost = '10.0.0.1:8080' }
+Assert-Case 'owner: no /health -> unreachable' ((ConvertTo-CompanionOwnership -HealthCode 0).State -eq 'unreachable')
+Assert-Case 'owner: 401 with our token -> foreign' ((ConvertTo-CompanionOwnership -HealthCode 200 -StatusCode 401 -Health $h).State -eq 'foreign')
+$o = ConvertTo-CompanionOwnership -HealthCode 200 -StatusCode 200 -Health $h -Status ([PSCustomObject]@{ reportUrl = 'http://10.0.0.2:8080/api/companion/telemetry' }) -OurUrl 'http://10.0.0.1:8080/api/companion/telemetry'
+Assert-Case 'owner: 200 -> ours (stale address noted)' ($o.State -eq 'ours' -and $o.Reason -match 'stale' -and $o.VersionCode -eq 17)
+
+# ------------------------------------------------------------------ Install-VrhmCompanion (fake device)
+$tmpApk = Join-Path $env:TEMP ('vrhm_test_companion_{0}.apk' -f $PID)
+[IO.File]::WriteAllText($tmpApk, 'x')
+$global:adbPath = $PSCommandPath
+$global:CompanionAPK = $tmpApk
+$global:CompanionPackageName = 'com.vrheadsetmanager.companion'
+$global:CompanionApproveService = 'com.vrheadsetmanager.companion/com.vrheadsetmanager.companion.ApproveService'
+$global:ADB_wifi_classic_enabled = $true; $global:ADB_wifi_tls_enabled = $true; $global:ADB_wifi_preferred_mode = 'tls'
+$script:adbCalls = New-Object System.Collections.ArrayList
+$script:cmdCalls = New-Object System.Collections.ArrayList
+$script:failAdb = ''
+$script:fakeBrand = 'Oculus'
+function Invoke-AdbCmd {
+    param($Device, [string]$Command, [switch]$ShellScript, [string]$adb, [int]$TimeoutSeconds = 0, [switch]$SilentOnFail)
+    [void]$script:adbCalls.Add($Command)
+    if ($script:failAdb -and $Command -match $script:failAdb) { return $false }
+    if ($Command -like 'install *') { return @('Performing Streamed Install', 'Success') }
+    if ($Command -like 'settings get secure enabled_accessibility_services') { return @('null') }
+    return @('ok')
+}
+function Invoke-CompanionCmd { param($Device, [string]$Cmd, [string[]]$Extra = @(), [string]$adb) [void]$script:cmdCalls.Add(($Cmd + ' ' + ($Extra -join ' ')).Trim()); return $true }
+function Get-HeadsetBrandModel { param($Device, [string]$adb, [switch]$IncludeSerial) return @{ Brand = $script:fakeBrand; Model = 'Quest 3'; Serial = '2G0YC5ZG1W00ZJ' } }
+function Get-VrhmAdbKeyFingerprint { return '4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB' }
+function ConvertTo-DiagShellQuoted { param([string]$Text) return "'" + $Text + "'" }
+function Reset-InstallFakes { $script:adbCalls.Clear(); $script:cmdCalls.Clear(); $script:failAdb = '' }
+$usbDev  = [PSCustomObject]@{ DeviceId = '2G0YC5ZG1W00ZJ'; ConnectionType = 'USB' }
+$wifiDev = [PSCustomObject]@{ DeviceId = '192.168.1.244:5555'; ConnectionType = 'WiFi' }
+$script:kv = @{}; Reset-CompanionMemo
+
+Reset-InstallFakes
+$i = Install-VrhmCompanion -Device $usbDev -Mode TLS
+$names = @($i.Steps | ForEach-Object { $_.Name })
+Assert-Case 'install Meta TLS: all steps ok' ($i.Ok) ("error: {0}" -f $i.Error)
+Assert-Case 'install Meta TLS: step list' (($names -join ',') -eq 'install,grant WRITE_SECURE_SETTINGS,grant POST_NOTIFICATIONS,grant GET_USAGE_STATS,battery allowlist,accessibility,token,serial,allowlist,mode,a11y bind,start,verify') ($names -join ',')
+Assert-Case 'install Meta TLS: fleet token provisioned' (@($script:cmdCalls) -contains ('settoken --es token ' + (Get-CompanionToken)))
+Assert-Case 'install Meta TLS: adb serial provisioned' (@($script:cmdCalls) -contains 'setserial --es serial 2G0YC5ZG1W00ZJ')
+Assert-Case 'install Meta TLS: this PC key trusted' (@($script:cmdCalls) -contains 'trust_add --es fp 4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
+Assert-Case 'install Meta TLS: mode TLS, no tcpip' (@($script:cmdCalls) -contains 'setmode --es mode TLS' -and @($script:cmdCalls) -notcontains 'forceclassic')
+Assert-Case 'install Meta TLS: accessibility appended' (@($script:adbCalls | Where-Object { $_ -like 'settings put secure enabled_accessibility_services*ApproveService*' }).Count -eq 1)
+
+Reset-InstallFakes; $script:fakeBrand = 'Pico'
+$i = Install-VrhmCompanion -Device $usbDev
+Assert-Case 'install Pico: TLS refused, CLASSIC forced' ($i.Mode -eq 'CLASSIC' -and @($i.Steps | Where-Object { $_.Name -eq 'mode forced' }).Count -eq 1)
+Assert-Case 'install Pico USB: tcpip opened (forceclassic)' (@($script:cmdCalls) -contains 'forceclassic')
+Reset-InstallFakes
+$i = Install-VrhmCompanion -Device $wifiDev -Mode CLASSIC
+$tcp = @($i.Steps | Where-Object { $_.Name -eq 'classic tcpip' })[0]
+Assert-Case 'install over WiFi: tcpip skipped (step ok)' ($tcp -and $tcp.Ok -and @($script:cmdCalls) -notcontains 'forceclassic')
+$script:fakeBrand = 'Oculus'
+
+Reset-InstallFakes; $script:failAdb = '^install '
+$i = Install-VrhmCompanion -Device $usbDev -Mode TLS
+Assert-Case 'install fails: stops after the install step' (-not $i.Ok -and @($i.Steps).Count -eq 1 -and @($script:cmdCalls).Count -eq 0)
+Reset-InstallFakes; $script:failAdb = 'POST_NOTIFICATIONS'
+$i = Install-VrhmCompanion -Device $usbDev -Mode TLS
+Assert-Case 'grant fails: other steps still run, error names it' (-not $i.Ok -and @($i.Steps).Count -ge 12 -and $i.Error -match 'grant POST_NOTIFICATIONS')
+Reset-InstallFakes
+$i = Install-VrhmCompanion -Device $usbDev -Mode TLS -AutoApprove -ResetAllowlist
+$clearAt = [array]::IndexOf(@($script:cmdCalls), 'trust_clear')
+$addAt = [array]::IndexOf(@($script:cmdCalls), 'trust_add --es fp 4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
+Assert-Case 'install -ResetAllowlist: clear before add' ($clearAt -ge 0 -and $addAt -gt $clearAt)
+Assert-Case 'install -AutoApprove: approve_on sent' (@($script:cmdCalls) -contains 'approve_on')
+Remove-Item -LiteralPath $tmpApk -Force -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------------ auto-approve (T4.2)
+Assert-Case 'fingerprint: colon form normalised upper-case' ((ConvertTo-CompanionFingerprint -Text '4b:b2:bb:f0:00:11:22:33:44:55:66:77:88:99:aa:bb') -eq '4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
+Assert-Case 'fingerprint: bare 32 hex accepted' ((ConvertTo-CompanionFingerprint -Text '4BB2BBF000112233445566778899AABB') -eq '4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
+Assert-Case 'fingerprint: dash separators accepted' ((ConvertTo-CompanionFingerprint -Text '4B-B2-BB-F0-00-11-22-33-44-55-66-77-88-99-AA-BB') -eq '4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
+Assert-Case 'fingerprint: too short refused' ((ConvertTo-CompanionFingerprint -Text '4B:B2') -eq '')
+Assert-Case 'fingerprint: not hex refused' ((ConvertTo-CompanionFingerprint -Text 'ZZ:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB') -eq '')
+
+# Default token of the real Invoke-CompanionPost (before it is replaced by the fake companion).
+$script:kv = @{}; Reset-CompanionMemo
+$fleet = Get-CompanionToken
+$script:restHeaders = $null
+function Invoke-RestMethod { param($Uri, $Method, $Body, $ContentType, $Headers, $TimeoutSec, $ErrorAction) $script:restHeaders = $Headers; return [PSCustomObject]@{ ok = $true } }
+[void](Invoke-CompanionPost -IP '10.0.0.1' -Path '/approve' -Body @{ enabled = $true })
+Assert-Case 'companion POST: fleet token sent when none given' ($script:restHeaders -and $script:restHeaders['X-VRHM-Token'] -eq $fleet)
+[void](Invoke-CompanionPost -IP '10.0.0.1' -Path '/approve' -Body @{ enabled = $true } -Token 'given')
+Assert-Case 'companion POST: explicit token kept' ($script:restHeaders['X-VRHM-Token'] -eq 'given')
+
+# Fake companion with the /approve and /approve/trust semantics of HttpApiServer.kt.
+$script:comp = @{ Up = $true; Auto = $false; Trusted = New-Object System.Collections.ArrayList; FailAdd = $false }
+function Get-CompanionStatus { param($IP, $CompanionPort, $TimeoutSec, $Token) if (-not $script:comp.Up) { return $null }; return [PSCustomObject]@{ autoApprove = $script:comp.Auto; trustedCount = $script:comp.Trusted.Count } }
+function Invoke-CompanionPost {
+    param($IP, $Path, [hashtable]$Body = @{}, $Token, $CompanionPort, $TimeoutSec)
+    if (-not $script:comp.Up) { return $null }
+    # Through JSON, as the real call does: on a hashtable, $Body.add / $Body.clear would return the
+    # Add / Clear METHODS when the key is absent.
+    $j = ConvertTo-Json -InputObject $Body -Compress | ConvertFrom-Json
+    $has = { param($n) [bool]$j.PSObject.Properties[$n] }
+    if ($Path -eq '/approve') { $script:comp.Auto = [bool]$j.enabled; return [PSCustomObject]@{ ok = $true; autoApprove = $script:comp.Auto } }
+    if ($Path -eq '/approve/trust') {
+        if ((& $has 'clear') -and $j.clear) { $script:comp.Trusted.Clear() }
+        if (& $has 'set') { $script:comp.Trusted.Clear(); foreach ($f in @($j.set)) { if ($f) { [void]$script:comp.Trusted.Add([string]$f) } } }
+        if (& $has 'add') { if ($script:comp.FailAdd) { return $null }; if (-not $script:comp.Trusted.Contains([string]$j.add)) { [void]$script:comp.Trusted.Add([string]$j.add) } }
+        return [PSCustomObject]@{ ok = $true; trusted = @($script:comp.Trusted) }
+    }
+    return $null
+}
+$s = Get-CompanionApproveState -IP '10.0.0.1'
+Assert-Case 'approve read: empty list, switch off, this PC known' ($s.Ok -and $s.AutoApprove -eq $false -and @($s.Trusted).Count -eq 0 -and $s.ThisPc -and -not $s.ThisPcTrusted)
+$s = Set-CompanionApproveState -IP '10.0.0.1' -Enabled $true -AddThisPc
+Assert-Case 'approve: switch on + this PC trusted' ($s.Ok -and $s.AutoApprove -and $s.ThisPcTrusted -and @($s.Trusted).Count -eq 1)
+$s = Set-CompanionApproveState -IP '10.0.0.1' -Add 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99'
+Assert-Case 'approve: another computer added (normalised)' ($s.Ok -and @($s.Trusted) -contains 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' -and @($s.Trusted).Count -eq 2)
+$s = Set-CompanionApproveState -IP '10.0.0.1' -Add 'not-a-key'
+Assert-Case 'approve: bad fingerprint refused, nothing sent' (-not $s.Ok -and $s.Error -match 'fingerprint' -and $script:comp.Trusted.Count -eq 2)
+$s = Set-CompanionApproveState -IP '10.0.0.1' -Remove 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'
+Assert-Case 'approve: one computer removed, the other kept' ($s.Ok -and @($s.Trusted).Count -eq 1 -and $s.ThisPcTrusted)
+$s = Set-CompanionApproveState -IP '10.0.0.1' -Enabled $false
+Assert-Case 'approve: switch off, list untouched' ($s.Ok -and $s.AutoApprove -eq $false -and @($s.Trusted).Count -eq 1)
+$s = Set-CompanionApproveState -IP '10.0.0.1' -Clear
+Assert-Case 'approve: clear empties the list' ($s.Ok -and @($s.Trusted).Count -eq 0 -and -not $s.ThisPcTrusted)
+$script:comp.FailAdd = $true
+$s = Set-CompanionApproveState -IP '10.0.0.1' -AddThisPc
+Assert-Case 'approve: companion refusing a change -> Ok false with error' (-not $s.Ok -and $s.Error -match 'add failed')
+$script:comp.FailAdd = $false; $script:comp.Up = $false
+$s = Get-CompanionApproveState -IP '10.0.0.1'
+Assert-Case 'approve: companion down -> Ok false, readable error' (-not $s.Ok -and $s.Error -match 'does not answer')
+
+# ------------------------------------------------------------------ config
+Assert-Case 'config: info_source companion valid' ((Test-AdbWifiModeConfig -Adb ([PSCustomObject]@{ info_source = 'companion' })) -eq '')
+Assert-Case 'config: info_source ADB (any case) valid' ((Test-AdbWifiModeConfig -Adb ([PSCustomObject]@{ info_source = 'ADB' })) -eq '')
+Assert-Case 'config: info_source tls refused' ((Test-AdbWifiModeConfig -Adb ([PSCustomObject]@{ info_source = 'tls' })) -match 'info_source')
+Assert-Case 'config: no info_source key valid' ((Test-AdbWifiModeConfig -Adb ([PSCustomObject]@{ wifi_preferred_mode = 'tls' })) -eq '')
+
+# Stale floor of the loader: max(6, 2 x report_interval_sec), on a temp copy of the shipped template.
+. (Join-Path $root 'modules\config_files_loader.ps1')
+function Write-Log { param($Message, $Level) }
+$tmpCfg = Join-Path $env:TEMP ('vrhm_test_companion_cfg_{0}.json' -f $PID)
+$tpl = Get-Content -LiteralPath (Join-Path $root 'templates\config\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$global:ScriptPath = $root
+foreach ($case in @(@{ Stale = 2; Interval = 1; Want = 6 }, @{ Stale = 4; Interval = 5; Want = 10 }, @{ Stale = 30; Interval = 1; Want = 30 })) {
+    $tpl.companion.telemetry_stale_sec = $case.Stale
+    $tpl.companion.report_interval_sec = $case.Interval
+    [IO.File]::WriteAllText($tmpCfg, ($tpl | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding $false))
+    $global:Companion_telemetry_stale_sec = $null
+    try { [void](Get-Config -ConfigFilePath $tmpCfg) } catch { }
+    Assert-Case ("config: stale {0} s with interval {1} s -> {2} s" -f $case.Stale, $case.Interval, $case.Want) ($global:Companion_telemetry_stale_sec -eq $case.Want) ("got {0}" -f $global:Companion_telemetry_stale_sec)
+}
+Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue
+
+Write-Host ''
+Write-Host ("{0} case(s), {1} failed" -f $script:count, $script:fails)
+if ($script:fails -gt 0) { exit 1 } else { exit 0 }

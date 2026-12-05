@@ -562,6 +562,43 @@ $appUpdateJobBlock = {
 $script:appUpdateJob = $null
 $script:appUpdateRestarting = $false
 $script:appUpdateProgFile = Get-JobFilePath -Name 'vrm_app_update.json'
+
+# Background job for the support log bundle (New-LogBundle, log_bundle.ps1): ONE job per
+# request, so reading and compressing gigabytes of logs never holds the slow-lane worker.
+# A light process: only the modules the bundle and its summary need, below-normal priority so
+# the recordings and the database keep the CPU. Progress and cancel are files
+# (Get-LogBundleJobPath); the handles are loop-bound, so the job routes are fast lane.
+$logBundleJobBlock = {
+    param([string]$ScriptPath, [string]$ConfigFilePath, [int]$Days, [string]$ProgressFile, [string]$CancelFile)
+    # A failing console write must not end the job (no usable console in a job host).
+    function global:Write-Host { try { Microsoft.PowerShell.Utility\Write-Host @args } catch { } }
+    try {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+        $global:ScriptPath         = $ScriptPath
+        $global:ConfigFilePath     = $ConfigFilePath
+        $global:IsWebServerProcess = $true
+        $modPath = Join-Path $ScriptPath 'modules'
+        foreach ($mod in @('logging.ps1', 'config_files_loader.ps1', 'utils.ps1', 'database.ps1', 'headsets_manager.ps1', 'log_bundle.ps1')) {
+            . (Join-Path $modPath $mod)
+        }
+        Get-Config -ConfigFilePath $ConfigFilePath | Out-Null
+        # The summary reads the headset registry and live status: a connection of its own.
+        try { Initialize-Database -Role Worker | Out-Null } catch { }
+        New-LogBundle -Days $Days -ProgressFile $ProgressFile -CancelFile $CancelFile | Out-Null
+    } catch {
+        $err = [string]$_
+        try { [System.IO.File]::WriteAllText($ProgressFile, (ConvertTo-Json -InputObject ([ordered]@{ status = 'error'; step = 'error'; percent = 0; error = $err }) -Compress)) } catch {}
+    } finally {
+        try { if (Test-Path -LiteralPath $CancelFile) { Remove-Item -LiteralPath $CancelFile -Force -ErrorAction SilentlyContinue } } catch { }
+        try { if (Get-Command Close-DbConnection -ErrorAction SilentlyContinue) { Close-DbConnection } } catch { }
+    }
+}
+$script:logBundleJobs        = @{}   # jobId -> Job (released by Invoke-WebHousekeeping when finished)
+$script:logBundleJobFinished = @{}   # jobId -> DateTime the finished job was released
+# Bundle jobs running at once (each reads the whole log folder).
+$script:LogBundleMaxJobs     = 2
+# How long the progress file of a finished bundle is kept (the download link reads it).
+$script:LogBundleFileKeepSec = 3600
 # A progress file left "running" by a previous web server session is reported idle by the progress route.
 
 # A progress file left "running" by a previous web server session is stale unless a
@@ -954,6 +991,27 @@ function Invoke-WebHousekeeping {
         }
         # upload bodies left by a crash mid-upload (ADR-0049): a live one is written continuously
         foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path -Parent (Get-JobFilePath -Name 'x')) -Filter 'vrm_upload_*.part' -File -ErrorAction SilentlyContinue)) {
+            if (($now - $f.LastWriteTime).TotalSeconds -ge $script:InstallFileMaxAgeSec) {
+                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        }
+        # support log bundle jobs: release finished ones, drop their files after the keep window
+        foreach ($id in @($script:logBundleJobs.Keys)) {
+            if (Remove-FinishedWebJob -Job $script:logBundleJobs[$id]) {
+                $script:logBundleJobs.Remove($id)
+                $script:logBundleJobFinished[$id] = $now
+            }
+        }
+        foreach ($id in @($script:logBundleJobFinished.Keys)) {
+            if (($now - $script:logBundleJobFinished[$id]).TotalSeconds -ge $script:LogBundleFileKeepSec) {
+                foreach ($k in @('progress', 'cancel')) {
+                    $f = Get-LogBundleJobPath -JobId $id -Kind $k
+                    try { if ($f -and (Test-Path -LiteralPath $f)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } } catch { }
+                }
+                $script:logBundleJobFinished.Remove($id)
+            }
+        }
+        foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path -Parent (Get-JobFilePath -Name 'x')) -Filter 'vrm_logbundle_*' -File -ErrorAction SilentlyContinue)) {
             if (($now - $f.LastWriteTime).TotalSeconds -ge $script:InstallFileMaxAgeSec) {
                 try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
             }

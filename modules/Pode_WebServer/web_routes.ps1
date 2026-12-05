@@ -515,6 +515,7 @@ $script:SlowRoutes = @{
     '/api/installvrhmcompanion'          = $true   # adb install + grants + provision + tcpip, ~20 s
     '/api/headset-adb-tools-status'      = $true   # 2x dumpsys package over adb
     '/api/headset-companion-reattach'    = $true   # adb settoken + companion /settings
+    '/api/headset-companion-approve'     = $true   # companion HTTP /status + /approve/trust (T4.2)
     '/api/uninstall-headset-app'         = $true   # adb uninstall
     '/api/headsets/push-wifi'            = $true
     '/api/app-update/check'              = $true   # GitHub API
@@ -793,6 +794,8 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/installvrhmcompanion',              'Invoke-RouteInstallvrhmcompanion')
     ,@('GET',   '/api/headset-adb-tools-status',          'Invoke-RouteHeadsetadbtoolsstatus')
     ,@('POST',  '/api/headset-companion-reattach',        'Invoke-RouteHeadsetcompanionreattach')
+    ,@('GET',   '/api/headset-companion-approve',         'Invoke-RouteHeadsetcompanionapprove')   # auto-approve state (T4.2)
+    ,@('POST',  '/api/headset-companion-approve',         'Invoke-RouteHeadsetcompanionapprove')
     ,@('POST',  '/api/uninstall-headset-app',             'Invoke-RouteUninstallheadsetapp')
     ,@('POST',  '/api/companion/telemetry',               'Invoke-RouteCompaniontelemetry')   # inbound push, fast lane (ADR-0043)
     ,@('POST',  '/api/connectwifi',                       'Invoke-RouteConnectwifi')
@@ -829,6 +832,10 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/browse-folder',                     'Invoke-RouteBrowseFolder')
     ,@('GET',   '/api/logs/sources',                      'Invoke-RouteLogsSources')
     ,@('GET',   '/api/logs/bundle',                       'Invoke-RouteLogsBundle')
+    ,@('POST',  '/api/logs/bundle/start',                 'Invoke-RouteLogsBundleStart')
+    ,@('GET',   '/api/logs/bundle/progress',              'Invoke-RouteLogsBundleProgress')
+    ,@('POST',  '/api/logs/bundle/cancel',                'Invoke-RouteLogsBundleCancel')
+    ,@('GET',   '/api/logs/bundle/file',                  'Invoke-RouteLogsBundleFile')
     ,@('GET',   '/api/logs/search',                       'Invoke-RouteLogsSearch')
     ,@('GET',   '/api/logs',                              'Invoke-RouteLogs')
     ,@('GET',   '/api/version',                           'Invoke-RouteVersion')
@@ -883,10 +890,10 @@ function Invoke-HttpRoute {
     #   $adbPath $adbPort $apkPath $apkPackage $websitePath $mimeTypes $lanNetworks $PidFile
     #   $ScriptPath $ConfigFilePath $port (web server port, /api/appinfo only), and - for the
     #   fast-only job routes - $installJobBlock $resolveJobBlock $updateVersionsJobBlock
-    #   $benchmarkJobBlock $benchmarkParallelJobBlock.
+    #   $benchmarkJobBlock $benchmarkParallelJobBlock $logBundleJobBlock.
     # Script-scope state they own (loop-bound, hence fast routes): $script:installJobs,
     #   resolveJob/resolveProgFile, updateVersionsJob/ProgFile/HeadsetName, benchmarkJob/
-    #   benchmarkProgFile, AsyncSends, DeferredResponses, PendingBodies; per-runspace caches: appInfoCache/At,
+    #   benchmarkProgFile, logBundleJobs, AsyncSends, DeferredResponses, PendingBodies; per-runspace caches: appInfoCache/At,
     #   HeadsetIpdMemo, timerStatusMemo.
     param([Parameter(Mandatory = $true)] $Context)
 

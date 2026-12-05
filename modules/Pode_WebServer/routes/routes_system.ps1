@@ -268,7 +268,9 @@ function Invoke-RouteLogsSearch {
 
 # API: GET /api/logs/bundle?days=2  (1..30 days, or days=all = every file, full content)
 # Builds a support zip of the recent logs (New-LogBundle, log_bundle.ps1) and sends it as a
-# download. Slow lane: reading and compressing tens of MB takes seconds.
+# download. Slow lane: reading and compressing tens of MB takes seconds. LEGACY: it holds the
+# slow-lane worker for the whole build and send; help.html uses the background job routes
+# below (/api/logs/bundle/start, /progress, /cancel, /file). Kept for scripts that call it.
 function Invoke-RouteLogsBundle {
     # GET /api/logs/bundle
     param([Parameter(Mandatory = $true)] $Context)
@@ -301,6 +303,178 @@ function Invoke-RouteLogsBundle {
             Write-Log ("Web server: log bundle download aborted by the client") -Level DEBUG
         } else {
             Write-Log ("Web server: log bundle failed: " + $_.Exception.Message) -Level WARNING
+        }
+        $aborted = $true
+        try { $response.Abort() } catch {}
+    } finally {
+        if (-not $aborted) { Close-HttpResponse -Response $response }
+    }
+    return
+}
+
+# Support bundle as a background job (help.html "Download logs for support"). One Start-Job
+# per request ($logBundleJobBlock, web_server.ps1), at most $script:LogBundleMaxJobs at once.
+# FAST lane on purpose: the job handles are loop-bound ($script:logBundleJobs, reaped by
+# Invoke-WebHousekeeping), each route only reads or writes a small file, and the download is
+# sent off-thread by Write-HttpBody, so neither the accept loop nor the slow-lane worker waits.
+function Get-LogBundleJobIdParam {
+    # Internal. The jobId of a request (query string, else a JSON body), validated, or ''.
+    param($Request, [switch]$FromBody)
+    $id = ''
+    try {
+        if ($FromBody) {
+            $raw = Read-RequestBody -Request $Request -MaxBytes 1024
+            if ($raw) { $id = [string](($raw | ConvertFrom-Json).jobId) }
+        } else {
+            $q  = [System.Web.HttpUtility]::ParseQueryString($Request.Url.Query)
+            $id = [string]$q['jobId']
+        }
+    } catch { $id = '' }
+    if ($id -notmatch '^[a-f0-9]{12}$') { return '' }
+    return $id
+}
+
+# API: POST /api/logs/bundle/start  body {days: 1..30 | "all"}  -> {ok, jobId, days}
+function Invoke-RouteLogsBundleStart {
+    # POST /api/logs/bundle/start
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $days = 2
+        $raw  = Read-RequestBody -Request $request -Response $response -MaxBytes 1024
+        if ($raw) {
+            $b = $raw | ConvertFrom-Json
+            if ([string]$b.days -eq 'all') { $days = 0 }
+            elseif ([string]$b.days -match '^\d{1,2}$') { $days = [int]$b.days }
+        }
+        if ($days -lt 0) { $days = 0 }
+        if ($days -gt 30) { $days = 30 }
+
+        $running = @($script:logBundleJobs.Values | Where-Object { $_.State -in @('Running', 'NotStarted') }).Count
+        if ($running -ge $script:LogBundleMaxJobs) {
+            Send-JsonResponse -Response $response -StatusCode 409 -Body @{ ok = $false; error = 'busy'; running = $running }
+            return
+        }
+        $jobId = ([guid]::NewGuid().ToString('N')).Substring(0, 12)
+        $pf    = Get-LogBundleJobPath -JobId $jobId -Kind progress
+        $cf    = Get-LogBundleJobPath -JobId $jobId -Kind cancel
+        Write-LogBundleProgress -Path $pf -State ([ordered]@{
+            status = 'queued'; step = 'start'; percent = 0; filesDone = 0; filesTotal = 0
+            bytesDone = 0; bytesTotal = 0; zipBytes = 0; days = $days; name = ''; sizeBytes = 0; error = ''
+            startedAt = [DateTime]::UtcNow.ToString('o'); updatedAt = [DateTime]::UtcNow.ToString('o')
+        })
+        $job = Start-Job -ScriptBlock $logBundleJobBlock -ArgumentList $global:ScriptPath, $global:ConfigFilePath, $days, $pf, $cf
+        $script:logBundleJobs[$jobId] = $job
+        Write-Log ("Web server: support log bundle job {0} started (days {1})" -f $jobId, $(if ($days -eq 0) { 'all' } else { $days })) -Level INFO
+        Send-JsonResponse -Response $response -Body @{ ok = $true; jobId = $jobId; days = $days }
+    } catch {
+        if ($_.Exception.Message -eq 'BODY_TOO_LARGE') { return }
+        Write-Log ("Web server: log bundle start failed: " + $_.Exception.Message) -Level WARNING
+        Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: GET /api/logs/bundle/progress?jobId=<id>
+#   -> {ok, jobId, status (queued|building|done|error|cancelled), step, percent, filesDone,
+#       filesTotal, bytesDone, bytesTotal, zipBytes, days, name, sizeBytes, error, startedAt}
+function Invoke-RouteLogsBundleProgress {
+    # GET /api/logs/bundle/progress
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $jobId = Get-LogBundleJobIdParam -Request $Context.Request
+        $p = $null
+        if ($jobId) { $p = Read-LogBundleProgress -JobId $jobId }
+        if (-not $p) {
+            Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'unknown job' }
+            return
+        }
+        $status = [string]$p.status
+        $err    = [string]$p.error
+        if ($status -in @('queued', 'building')) {
+            # A job that ended without writing its last state (killed, crashed, web server restarted).
+            $j = $script:logBundleJobs[$jobId]
+            if (-not ($j -and $j.State -in @('Running', 'NotStarted'))) {
+                $p2 = Read-LogBundleProgress -JobId $jobId
+                if ($p2) { $p = $p2; $status = [string]$p.status; $err = [string]$p.error }
+                if ($status -in @('queued', 'building')) { $status = 'error'; $err = 'the bundle job ended unexpectedly' }
+            }
+        }
+        Send-JsonResponse -Response $response -Body ([ordered]@{
+            ok = $true; jobId = $jobId; status = $status; step = [string]$p.step; percent = [int]$p.percent
+            filesDone = [int]$p.filesDone; filesTotal = [int]$p.filesTotal
+            bytesDone = [long]$p.bytesDone; bytesTotal = [long]$p.bytesTotal; zipBytes = [long]$p.zipBytes
+            days = [int]$p.days; name = [string]$p.name; sizeBytes = [long]$p.sizeBytes; error = $err
+            startedAt = [string]$p.startedAt
+        })
+    } catch {
+        Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/logs/bundle/cancel  body {jobId}  -> {ok}
+function Invoke-RouteLogsBundleCancel {
+    # POST /api/logs/bundle/cancel
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $jobId = Get-LogBundleJobIdParam -Request $Context.Request -FromBody
+        $cf = $null
+        if ($jobId) { $cf = Get-LogBundleJobPath -JobId $jobId -Kind cancel }
+        if (-not $cf -or -not (Read-LogBundleProgress -JobId $jobId)) {
+            Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'unknown job' }
+            return
+        }
+        # The job checks this file about twice a second and stops (status cancelled).
+        [System.IO.File]::WriteAllText($cf, 'cancel')
+        Send-JsonResponse -Response $response -Body @{ ok = $true }
+    } catch {
+        Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: GET /api/logs/bundle/file?jobId=<id>  - the finished zip as an attachment, with its
+# Content-Length (the page shows the download percentage). Sent off-thread, no deadline.
+function Invoke-RouteLogsBundleFile {
+    # GET /api/logs/bundle/file
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    $aborted  = $false
+    try {
+        $jobId = Get-LogBundleJobIdParam -Request $Context.Request
+        $p = $null
+        if ($jobId) { $p = Read-LogBundleProgress -JobId $jobId }
+        $path = ''
+        $name = ''
+        if ($p -and [string]$p.status -eq 'done') {
+            $path = [string]$p.path
+            $name = [string]$p.name
+        }
+        # Only a bundle of data\support, named as New-LogBundle names it.
+        $ok = $false
+        if ($path -and $name -match '^VRHM-logs_[A-Za-z0-9_.-]+\.zip$' -and
+            ([System.IO.Path]::GetFileName($path) -eq $name) -and
+            ([System.IO.Path]::GetDirectoryName($path) -eq (Get-LogBundleFolder)) -and
+            [System.IO.File]::Exists($path)) { $ok = $true }
+        if (-not $ok) {
+            Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'bundle not available' }
+            return
+        }
+        $response.StatusCode      = 200
+        $response.ContentType     = 'application/zip'
+        $response.ContentLength64 = [long](New-Object System.IO.FileInfo($path)).Length
+        $response.Headers.Add('Content-Disposition', 'attachment; filename="' + $name + '"')
+        $response.Headers.Add('Cache-Control', 'no-store')
+        Write-HttpBody -Response $response -Path $path -NoTimeout
+    } catch {
+        if (Test-HttpClientAbort -Exception $_.Exception) {
+            Write-Log ("Web server: log bundle download aborted by the client") -Level DEBUG
+        } else {
+            Write-Log ("Web server: log bundle download failed: " + $_.Exception.Message) -Level WARNING
         }
         $aborted = $true
         try { $response.Abort() } catch {}

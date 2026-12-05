@@ -5,18 +5,87 @@
 # field problem can be handed over for analysis in one file. Functions only; auto-loaded
 # by scripts_init.ps1's module glob.
 #
-# Zip layout: logs/<COMPUTERNAME>/Bundle_<yyyy-MM-dd_HH.mm>/<files>, so extracting the zip
+# Zip layout: logs/<COMPUTERNAME>/Bundle_<yyyy-MM-dd_HH.mm.ss>/<files>, so extracting the zip
 # at the root of a VRHM folder puts it under logs\<COMPUTERNAME>\ next to the local logs
 # without overwriting anything.
 #
-# Backs GET /api/logs/bundle (help.html "Download logs for support") and option 7 of the
-# console Files & logs menu.
+# Backs the background bundle job of the web server (POST /api/logs/bundle/start, then
+# /progress, /cancel and /file; help.html "Download logs for support"), the legacy
+# GET /api/logs/bundle and option 7 of the console Files & logs menu.
 
 # Bundles kept in data\support (the oldest are removed after each new one).
 $script:LogBundleKeep = 3
 # Upper bound of the log bytes read into one bundle, all files together (oldest files
 # are left out first when the selection is larger).
 $script:LogBundleMaxTotalMB = 400
+# Minimum time between two progress reports of New-LogBundle.
+$script:LogBundleProgressMs = 500
+
+function Get-LogBundleJobPath {
+    <#
+    .SYNOPSIS
+    Progress or cancel file of one background bundle job: data\jobs\vrm_logbundle_<id>.json
+    or .cancel (Get-JobFilePath). $null for an invalid job id.
+
+    .EXAMPLE
+    Get-LogBundleJobPath -JobId 'a1b2c3d4e5f6' -Kind progress
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [ValidateSet('progress', 'cancel')][string]$Kind = 'progress'
+    )
+    if ($JobId -notmatch '^[a-f0-9]{12}$') { return $null }
+    $ext = if ($Kind -eq 'cancel') { 'cancel' } else { 'json' }
+    return (Get-JobFilePath -Name ("vrm_logbundle_{0}.{1}" -f $JobId, $ext))
+}
+
+function Write-LogBundleProgress {
+    # Internal. Writes the progress JSON atomically (temp file then replace), UTF-8 no BOM,
+    # so a reader never sees half a file. Never throws.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)]$State)
+    try {
+        $json = ConvertTo-Json -InputObject $State -Compress -Depth 4
+        $tmp  = $Path + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if ([System.IO.File]::Exists($Path)) {
+            # [NullString]::Value: PowerShell would pass $null as '' and Replace rejects it.
+            [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tmp, $Path)
+        }
+    } catch {}
+}
+
+function Read-LogBundleProgress {
+    <#
+    .SYNOPSIS
+    The progress state of one background bundle job (parsed JSON), or $null when the job id
+    is invalid or no progress was written. Retries a read that met the atomic replace.
+
+    .EXAMPLE
+    (Read-LogBundleProgress -JobId 'a1b2c3d4e5f6').percent
+    #>
+    param([Parameter(Mandatory = $true)][string]$JobId)
+    $path = Get-LogBundleJobPath -JobId $JobId
+    if (-not $path) { return $null }
+    # The writer swaps the file in with File.Replace: for an instant the file may be missing,
+    # so a missing file is retried too. Shared access, so this read never blocks that swap.
+    for ($i = 0; $i -lt 4; $i++) {
+        try {
+            if ([System.IO.File]::Exists($path)) {
+                $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                      ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+                try {
+                    $sr  = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                    $raw = $sr.ReadToEnd()
+                } finally { $fs.Dispose() }
+                if ($raw) { return ($raw | ConvertFrom-Json) }
+            }
+        } catch {}
+        Start-Sleep -Milliseconds 25
+    }
+    return $null
+}
 
 function Get-LogBundleFolder {
     <#
@@ -80,7 +149,10 @@ function Add-LogBundleFile {
         [Parameter(Mandatory = $true)][System.IO.FileInfo]$File,
         [long]$MaxBytes,
         # Fastest for the "all logs" bundle: about 1 GB of text, Optimal took over 10 minutes.
-        [System.IO.Compression.CompressionLevel]$Level = [System.IO.Compression.CompressionLevel]::Optimal
+        [System.IO.Compression.CompressionLevel]$Level = [System.IO.Compression.CompressionLevel]::Optimal,
+        # Called with the number of bytes read since the previous call, about every 4 MB and
+        # once at the end of the file (progress and cancel check of New-LogBundle).
+        [scriptblock]$OnBytes
     )
     $truncated = $false
     $fs = [System.IO.File]::Open($File.FullName, [System.IO.FileMode]::Open,
@@ -101,7 +173,14 @@ function Add-LogBundleFile {
                 $mb = [System.Text.Encoding]::ASCII.GetBytes($marker)
                 $out.Write($mb, 0, $mb.Length)
             }
-            $fs.CopyTo($out, 81920)
+            $buf     = New-Object byte[] 81920
+            $pending = [long]0
+            while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                $out.Write($buf, 0, $n)
+                $pending += $n
+                if ($OnBytes -and $pending -ge 4MB) { & $OnBytes $pending; $pending = 0 }
+            }
+            if ($OnBytes -and $pending -gt 0) { & $OnBytes $pending }
         } finally { $out.Dispose() }
     } finally { $fs.Dispose() }
     return $truncated
@@ -194,25 +273,67 @@ function New-LogBundle {
     summary.txt (version, OS, headsets, live status, processes, computer load, log index)
     and config_redacted.json (any password / token / secret value replaced by ***).
     Entries live under logs/<COMPUTERNAME>/Bundle_<stamp>/. Keeps the 3 newest bundles.
-    Returns @{Ok;Path;Name;SizeBytes;Files;Truncated;Skipped;Error}; never throws.
+    Progress (about twice a second): -ProgressFile receives the JSON state
+    {status,step,percent,filesDone,filesTotal,bytesDone,bytesTotal,zipBytes,days,name,path,
+    sizeBytes,error,startedAt,updatedAt} (status building / done / error / cancelled) and
+    -OnProgress is called with the same hashtable. An existing -CancelFile stops the build
+    (status cancelled, nothing kept).
+    Returns @{Ok;Path;Name;SizeBytes;Files;Truncated;Skipped;Cancelled;Error}; never throws.
 
     .EXAMPLE
     $b = New-LogBundle -Days 2; if ($b.Ok) { $b.Path }
+
+    .EXAMPLE
+    New-LogBundle -Days 0 -OnProgress { param($p) Write-Host ("{0} %" -f $p.percent) }
     #>
     param(
         [ValidateRange(0, 30)][int]$Days = 2,
-        [ValidateRange(1, 500)][int]$MaxFileMB = 25
+        [ValidateRange(1, 500)][int]$MaxFileMB = 25,
+        [string]$ProgressFile,
+        [string]$CancelFile,
+        [scriptblock]$OnProgress
     )
 
-    $result = @{ Ok = $false; Path = ''; Name = ''; SizeBytes = 0; Files = 0; Truncated = 0; Skipped = 0; Error = '' }
+    $result = @{ Ok = $false; Path = ''; Name = ''; SizeBytes = 0; Files = 0; Truncated = 0; Skipped = 0; Cancelled = $false; Error = '' }
     $tmpPath = $null
+    # Progress state, shared by reference with the reporter below.
+    $prog = [ordered]@{
+        status = 'building'; step = 'scan'; percent = 0; filesDone = 0; filesTotal = 0
+        bytesDone = [long]0; bytesTotal = [long]0; zipBytes = [long]0; days = $Days
+        name = ''; path = ''; sizeBytes = [long]0; error = ''
+        startedAt = [DateTime]::UtcNow.ToString('o'); updatedAt = ''
+    }
+    $st = @{ Watch = [System.Diagnostics.Stopwatch]::StartNew(); Zfs = $null; Cancel = $false }
+    # Reports the state (throttled to $script:LogBundleProgressMs unless -Force) and stops the
+    # build when the cancel file exists.
+    $report = {
+        param([switch]$Force)
+        if (-not $Force -and $st.Watch.ElapsedMilliseconds -lt $script:LogBundleProgressMs) { return }
+        $st.Watch.Restart()
+        if ($prog.status -eq 'building') {
+            if ($prog.bytesTotal -gt 0) {
+                $prog.percent = [int][Math]::Min(95, [Math]::Floor(95.0 * $prog.bytesDone / $prog.bytesTotal))
+            }
+            try { if ($st.Zfs) { $prog.zipBytes = [long]$st.Zfs.Length } } catch {}
+        }
+        $prog.updatedAt = [DateTime]::UtcNow.ToString('o')
+        if ($ProgressFile) { Write-LogBundleProgress -Path $ProgressFile -State $prog }
+        if ($OnProgress) { try { & $OnProgress $prog } catch {} }
+        if ($prog.status -eq 'building' -and $CancelFile -and (Test-Path -LiteralPath $CancelFile)) {
+            $st.Cancel = $true
+            throw (New-Object System.OperationCanceledException 'cancelled')
+        }
+    }
     try {
+        & $report -Force
         Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
         Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
 
         $logFolder = $global:logFolder
         if (-not $logFolder -or -not (Test-Path -LiteralPath $logFolder)) {
             $result.Error = 'log folder not found'
+            $prog.status = 'error'; $prog.error = $result.Error
+            try { & $report -Force } catch {}
             return $result
         }
 
@@ -233,30 +354,53 @@ function New-LogBundle {
             $used += $cost
             $toAdd.Add($f)
         }
+        # Bytes each file will put through the compressor (the end only for a cut file).
+        $costOf = @{}
+        foreach ($f in $toAdd) {
+            $c = if ($all -or $maxFile -le 0) { [long]$f.Length } else { [Math]::Min([long]$f.Length, $maxFile) }
+            $costOf[$f.FullName] = $c
+            $prog.bytesTotal += $c
+        }
+        $prog.filesTotal = $toAdd.Count
+        $prog.step = 'logs'
 
-        $stamp   = Get-Date -Format 'yyyy-MM-dd_HH.mm'
+        # Seconds in the stamp: two bundles started in the same minute get two names.
+        $stamp   = Get-Date -Format 'yyyy-MM-dd_HH.mm.ss'
         $host_   = ($env:COMPUTERNAME -replace '[^A-Za-z0-9_.-]', '_')
         $name    = "VRHM-logs_{0}_{1}.zip" -f $host_, $stamp
         $outDir  = Get-LogBundleFolder
         $outPath = Join-Path $outDir $name
         $tmpPath = $outPath + '.tmp'
         $prefix  = "logs/$host_/Bundle_$stamp/"
+        $prog.name = $name
+        & $report -Force
 
         $included = New-Object System.Collections.Generic.List[object]
         $zfs = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $st.Zfs = $zfs
+        $level = if ($all) { [System.IO.Compression.CompressionLevel]::Fastest } else { [System.IO.Compression.CompressionLevel]::Optimal }
+        $onBytes = { param([long]$n) $prog.bytesDone += $n; & $report }
         try {
             $zip = New-Object System.IO.Compression.ZipArchive($zfs, [System.IO.Compression.ZipArchiveMode]::Create, $true)
             try {
                 foreach ($f in $toAdd) {
+                    $doneBefore = [long]$prog.bytesDone
                     try {
-                        $cut = Add-LogBundleFile -Zip $zip -EntryName ($prefix + $f.Name) -File $f -MaxBytes $maxFile -Level $(if ($all) { [System.IO.Compression.CompressionLevel]::Fastest } else { [System.IO.Compression.CompressionLevel]::Optimal })
+                        $cut = Add-LogBundleFile -Zip $zip -EntryName ($prefix + $f.Name) -File $f -MaxBytes $maxFile -Level $level -OnBytes $onBytes
                         if ($cut) { $result.Truncated++ }
                         $included.Add([PSCustomObject]@{ Name = $f.Name; Truncated = [bool]$cut })
                         $result.Files++
                     } catch {
+                        if ($st.Cancel) { throw }
                         $result.Skipped++
                     }
+                    # A file that changed size while read: count exactly its planned share.
+                    $prog.bytesDone = $doneBefore + [long]$costOf[$f.FullName]
+                    $prog.filesDone++
+                    & $report
                 }
+                $prog.step = 'summary'
+                & $report -Force
 
                 $cfgText = ''
                 try {
@@ -291,15 +435,31 @@ function New-LogBundle {
         $result.Name      = $name
         $result.SizeBytes = (Get-Item -LiteralPath $outPath).Length
         Write-Log ("Support log bundle created: {0} ({1} files, {2} MB)" -f $outPath, $result.Files, [Math]::Round($result.SizeBytes / 1MB, 1)) -Level INFO
+        $prog.status    = 'done'
+        $prog.step      = 'done'
+        $prog.percent   = 100
+        $prog.path      = $outPath
+        $prog.sizeBytes = [long]$result.SizeBytes
+        $prog.zipBytes  = [long]$result.SizeBytes
     } catch {
-        $result.Error = $_.Exception.Message
-        $where = ''
-        try { $where = ' (' + (($_.ScriptStackTrace -split "`n")[0]).Trim() + ')' } catch {}
-        Write-Log ("Support log bundle failed: " + $_.Exception.Message + $where) -Level WARNING
+        if ($st.Cancel) {
+            $result.Cancelled = $true
+            $result.Error     = 'cancelled'
+            $prog.status      = 'cancelled'
+            Write-Log "Support log bundle cancelled by the operator" -Level INFO
+        } else {
+            $result.Error = $_.Exception.Message
+            $where = ''
+            try { $where = ' (' + (($_.ScriptStackTrace -split "`n")[0]).Trim() + ')' } catch {}
+            Write-Log ("Support log bundle failed: " + $_.Exception.Message + $where) -Level WARNING
+            $prog.status = 'error'
+        }
+        $prog.error = $result.Error
     } finally {
         if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
         }
     }
+    try { & $report -Force } catch {}
     return $result
 }

@@ -1204,6 +1204,10 @@
             </div>
             <div class="adv-field adv-field-col" id="adv-companion-notice" style="width:100%;display:none;font-size:.8rem;"></div>
             <div class="adv-field adv-field-col" style="width:100%">
+              <label title="The VRHM Companion can click 'Allow' on the headset's 'Allow debugging?' popup by itself, but only for the computers whose adb key is listed here. Needs the companion app on the headset.">Debugging auto-approve</label>
+              <div id="adv-approve-body" style="width:100%;font-size:.8rem;"></div>
+            </div>
+            <div class="adv-field adv-field-col" style="width:100%">
               <label title="Headset-side helper apps that re-enable ADB after a reboot. Acts on THIS headset over its own ADB link (USB or WiFi).">ADB helper apps</label>
               <div id="adv-adbtools-body" style="width:100%;font-size:.8rem;"></div>
             </div>
@@ -3159,6 +3163,7 @@
       // ADB helper apps panel talks to the headset: reset it; it loads when the Connectivity
       // tab is first shown (not on every open - most opens land on the Headset settings tab).
       advResetAdbTools();
+      advResetApprove();
       advShowTab('headset');   // every open starts on the first tab
       refreshAdvSettings();
     }
@@ -3175,6 +3180,7 @@
       });
       // The ADB helper apps read is done lazily, the first time the Connectivity tab is viewed.
       if (name === 'connectivity' && typeof advLoadAdbTools === 'function') advLoadAdbTools();
+      if (name === 'connectivity' && typeof advLoadApprove === 'function') advLoadApprove();
     }
     (function() {
       var modal = document.getElementById('advsettings-modal');
@@ -3236,6 +3242,83 @@
     // every modal open (most opens land on the Headset settings tab), so it stays off the hot path.
     var advLoadAdbTools = function() {};
     var advResetAdbTools = function() {};
+
+    // T4.2: companion auto-approve of the "Allow debugging?" popup (GET/POST
+    // /api/headset-companion-approve): on/off switch + list of trusted computer keys. Companion HTTP
+    // only (no ADB), read lazily when the Connectivity tab is shown, like the helper apps panel.
+    var advLoadApprove = function() {};
+    var advResetApprove = function() {};
+    (function() {
+      var body = document.getElementById('adv-approve-body');
+      if (!body) return;
+      var loaded = false, busy = false;
+      function muted(t) { return '<span style="color:var(--muted,#888)">' + esc(t) + '</span>'; }
+      function render(j) {
+        if (!j.ok) {
+          body.innerHTML = '<span style="color:#c66">' + esc(j.error || 'Could not read the companion.') + '</span>' +
+            ' <button class="hs-adv-btn" data-ap-reload="1" style="font-size:.78rem">Retry</button>';
+          return;
+        }
+        var on = !!j.autoApprove;
+        var list = j.trusted || [];
+        var html = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+          '<button class="toggle-btn' + (on ? ' on' : '') + '" data-ap-toggle="1" style="font-size:.8rem">' + (on ? 'On' : 'Off') + '</button>' +
+          muted(on ? 'The companion approves the computers listed below.' : 'The popup must be accepted by hand on the headset.') + '</div>';
+        html += '<div style="margin-bottom:4px">This PC key: <code>' + esc(j.thisPc || '-') + '</code>';
+        if (j.thisPc && !j.thisPcTrusted) html += ' <button class="hs-adv-btn" data-ap-addpc="1" style="font-size:.78rem">Trust this PC</button>';
+        html += '</div>';
+        html += '<div style="margin:6px 0 2px">Trusted computers (' + list.length + ')</div>';
+        if (!list.length) html += '<div>' + muted('No computer trusted.') + '</div>';
+        list.forEach(function(fp) {
+          var me = (j.thisPc && fp === j.thisPc) ? ' ' + muted('(this PC)') : '';
+          html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;border-top:1px solid var(--card-border)">' +
+            '<span><code>' + esc(fp) + '</code>' + me + '</span>' +
+            '<button class="hs-adv-btn" data-ap-remove="' + esc(fp) + '" style="font-size:.78rem">Remove</button></div>';
+        });
+        html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+          '<input type="text" id="adv-approve-fp" placeholder="Key fingerprint, e.g. 4B:B2:..." style="font-size:.78rem;min-width:230px;flex:1">' +
+          '<button class="hs-adv-btn" data-ap-add="1" style="font-size:.78rem">Trust</button>' +
+          (list.length ? '<button class="hs-adv-btn" data-ap-clear="1" style="font-size:.78rem">Remove all</button>' : '') + '</div>';
+        body.innerHTML = html;
+      }
+      function call(method, payload) {
+        if (busy || !_advId) return;
+        busy = true;
+        Array.prototype.forEach.call(body.querySelectorAll('button,input'), function(b) { b.disabled = true; });
+        var opts = { method: method, headers: { 'Content-Type': 'application/json' } };
+        var url = '/api/headset-companion-approve';
+        if (method === 'GET') { url += '?id=' + encodeURIComponent(_advId); }
+        else { payload.id = parseInt(_advId, 10); opts.body = JSON.stringify(payload); }
+        fetch(url, opts)
+          .then(function(r) { return r.json().catch(function() { return {}; }); })
+          .then(function(j) { busy = false; render(j); })
+          .catch(function(err) { busy = false; render({ ok: false, error: String(err) }); });
+      }
+      advResetApprove = function() { loaded = false; busy = false; body.innerHTML = ''; };
+      advLoadApprove = function() {
+        if (!_advId || loaded) return;
+        loaded = true;
+        body.innerHTML = muted('Reading from the companion...');
+        call('GET');
+      };
+      body.addEventListener('click', function(e) {
+        var t = e.target.closest ? e.target.closest('button') : null;
+        if (!t || t.disabled) return;
+        if (t.dataset.apReload) { call('GET'); return; }
+        if (t.dataset.apToggle) { call('POST', { enabled: !t.classList.contains('on') }); return; }
+        if (t.dataset.apAddpc) { call('POST', { addThisPc: true }); return; }
+        if (t.dataset.apRemove) { call('POST', { remove: t.dataset.apRemove }); return; }
+        if (t.dataset.apAdd) {
+          var inp = document.getElementById('adv-approve-fp');
+          var v = inp ? inp.value.trim() : '';
+          if (v) call('POST', { add: v });
+          return;
+        }
+        if (t.dataset.apClear) {
+          if (confirm('Remove every trusted computer from this headset? Auto-approve then approves no computer.')) call('POST', { clear: true });
+        }
+      });
+    })();
     (function() {
       var body = document.getElementById('adv-adbtools-body');
       if (!body) return;

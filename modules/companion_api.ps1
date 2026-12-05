@@ -171,6 +171,9 @@ function Invoke-CompanionPost {
         [int]$TimeoutSec = 4
     )
     try {
+        # Every POST of the companion API is token-gated (only GET /health is open): default to the
+        # fleet token, as the GET helpers do, so a caller that omits -Token is not refused with 401.
+        if (-not $Token) { $Token = Get-CompanionToken }
         $url  = "http://${IP}:${CompanionPort}$Path"
         $json = ConvertTo-Json -Compress $Body
         $resp = Invoke-RestMethod -Uri $url -Method POST -Body $json -ContentType 'application/json' `
@@ -441,6 +444,114 @@ function Set-CompanionTrustedKeys {
     $r = Invoke-CompanionPost -IP $IP -Path '/approve/trust' -Body $body -Token $Token -CompanionPort $CompanionPort
     if ($r -and $r.ok) { return @($r.trusted) }
     return $null
+}
+
+
+# T4.2. Normalises an RSA key fingerprint as Horizon shows it (16 hex bytes, colon-separated):
+# upper-case, '-' or spaces accepted as separators. Returns '' when the text is not one.
+# Example: ConvertTo-CompanionFingerprint -Text '4b:b2:bb:f0:...' -> '4B:B2:BB:F0:...'
+function ConvertTo-CompanionFingerprint {
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    $t = ($Text.Trim().ToUpperInvariant() -replace '[\s-]', ':')
+    if ($t -match '^[0-9A-F]{32}$') { $t = (($t -split '(..)' | Where-Object { $_ }) -join ':') }
+    if ($t -notmatch '^([0-9A-F]{2}:){15}[0-9A-F]{2}$') { return '' }
+    return $t
+}
+
+
+# T4.2. The auto-approve state of one companion: its on/off switch (GET /status autoApprove), its
+# allowlist of computer key fingerprints (POST /approve/trust with an empty body reads it without a
+# change), and this PC's own fingerprint (Get-VrhmAdbKeyFingerprint) with whether it is on the list.
+# Returns @{Ok;AutoApprove;Trusted;ThisPc;ThisPcTrusted;Error}. Never throws.
+# Example: $s = Get-CompanionApproveState -IP '192.168.1.243'; $s.Trusted
+function Get-CompanionApproveState {
+    param(
+        [Parameter(Mandatory)][string]$IP,
+        [string]$Token = '',
+        [int]$CompanionPort = 8765
+    )
+    $r = @{ Ok = $false; AutoApprove = $null; Trusted = @(); ThisPc = ''; ThisPcTrusted = $false; Error = '' }
+    try {
+        if (-not $Token) { $Token = Get-CompanionToken }
+        $fp = Get-VrhmAdbKeyFingerprint
+        if ($fp) { $r.ThisPc = [string]$fp }
+        $st = Get-CompanionStatus -IP $IP -CompanionPort $CompanionPort -Token $Token
+        if (-not $st) { $r.Error = Get-CompanionText -Key 'ApproveUnreachable' -Fallback 'The companion app does not answer on this headset.'; return $r }
+        if ($st.PSObject.Properties['autoApprove']) { $r.AutoApprove = [bool]$st.autoApprove }
+        $t = Invoke-CompanionPost -IP $IP -Path '/approve/trust' -Body @{} -Token $Token -CompanionPort $CompanionPort
+        if (-not ($t -and $t.ok)) { $r.Error = Get-CompanionText -Key 'ApproveReadFailed' -Fallback 'The companion did not return its list of trusted computers.'; return $r }
+        $r.Trusted = @(@($t.trusted) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        if ($r.ThisPc) { $r.ThisPcTrusted = (@($r.Trusted) -contains $r.ThisPc) }
+        $r.Ok = $true
+    } catch {
+        $r.Error = $_.Exception.Message
+    }
+    return $r
+}
+
+
+# T4.2. Changes the auto-approve settings of one companion, then reads them back. -Enabled ($true /
+# $false, $null = leave the switch alone) turns auto-approve on or off; -AddThisPc trusts this PC's
+# key; -Add trusts one fingerprint; -Remove takes one off the list; -Clear empties the list (applied
+# first). An invalid fingerprint is refused before anything is sent. Returns the
+# Get-CompanionApproveState record; Ok is $false (Error set) when a change failed. Never throws.
+# Example: Set-CompanionApproveState -IP '192.168.1.243' -Enabled $true -AddThisPc
+function Set-CompanionApproveState {
+    param(
+        [Parameter(Mandatory)][string]$IP,
+        [object]$Enabled = $null,
+        [switch]$AddThisPc,
+        [string]$Add = '',
+        [string]$Remove = '',
+        [switch]$Clear,
+        [string]$Token = '',
+        [int]$CompanionPort = 8765
+    )
+    $err = ''
+    try {
+        if (-not $Token) { $Token = Get-CompanionToken }
+        $addFp = ''; $remFp = ''
+        if ($Add) {
+            $addFp = ConvertTo-CompanionFingerprint -Text $Add
+            if (-not $addFp) { return @{ Ok = $false; AutoApprove = $null; Trusted = @(); ThisPc = ''; ThisPcTrusted = $false; Error = (Get-CompanionText -Key 'ApproveBadFingerprint' -Fallback 'Not a key fingerprint (16 hex bytes, e.g. 4B:B2:...).') } }
+        }
+        if ($Remove) {
+            $remFp = ConvertTo-CompanionFingerprint -Text $Remove
+            if (-not $remFp) { return @{ Ok = $false; AutoApprove = $null; Trusted = @(); ThisPc = ''; ThisPcTrusted = $false; Error = (Get-CompanionText -Key 'ApproveBadFingerprint' -Fallback 'Not a key fingerprint (16 hex bytes, e.g. 4B:B2:...).') } }
+        }
+        if ($AddThisPc) {
+            $me = Get-VrhmAdbKeyFingerprint
+            if (-not $me) { $err = Get-CompanionText -Key 'ApproveNoPcKey' -Fallback 'This PC has no adb key yet (start the adb server once).' }
+        }
+        if ($Clear -and -not $err) {
+            $c = Invoke-CompanionPost -IP $IP -Path '/approve/trust' -Body @{ clear = $true } -Token $Token -CompanionPort $CompanionPort
+            if (-not ($c -and $c.ok)) { $err = 'clear failed' }
+        }
+        if ($remFp -and -not $err) {
+            $cur = Invoke-CompanionPost -IP $IP -Path '/approve/trust' -Body @{} -Token $Token -CompanionPort $CompanionPort
+            if (-not ($cur -and $cur.ok)) { $err = 'read failed' }
+            else {
+                $keep = @(@($cur.trusted) | Where-Object { $_ -and ([string]$_).ToUpperInvariant() -ne $remFp } | ForEach-Object { [string]$_ })
+                $s = Invoke-CompanionPost -IP $IP -Path '/approve/trust' -Body @{ set = $keep } -Token $Token -CompanionPort $CompanionPort
+                if (-not ($s -and $s.ok)) { $err = 'remove failed' }
+            }
+        }
+        foreach ($fp in @($(if ($AddThisPc -and -not $err) { $me }), $addFp)) {
+            if (-not $fp -or $err) { continue }
+            $a = Invoke-CompanionPost -IP $IP -Path '/approve/trust' -Body @{ add = $fp } -Token $Token -CompanionPort $CompanionPort
+            if (-not ($a -and $a.ok)) { $err = 'add failed' }
+        }
+        if ($null -ne $Enabled -and -not $err) {
+            if (-not (Set-CompanionApprove -IP $IP -Enabled ([bool]$Enabled) -Token $Token -CompanionPort $CompanionPort)) { $err = 'switch failed' }
+        }
+    } catch { $err = $_.Exception.Message }
+    $state = Get-CompanionApproveState -IP $IP -Token $Token -CompanionPort $CompanionPort
+    if ($err) {
+        $state.Ok = $false
+        $state.Error = (Get-CompanionText -Key 'ApproveChangeFailed' -Fallback 'The change was not accepted by the companion ({0}).') -f $err
+    }
+    return $state
 }
 
 

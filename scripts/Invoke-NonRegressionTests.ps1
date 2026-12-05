@@ -203,6 +203,7 @@ $sectionRegistry = @(
     [PSCustomObject]@{ Id = 60; Title = 'Streaming matrix';      File = '60_streaming.ps1';        Light = 1; Standard = 10; Full = 35; Operator = $true  }
     [PSCustomObject]@{ Id = 70; Title = 'Monitoring';            File = '70_monitoring.ps1';       Light = 1; Standard = 3;  Full = 5;  Operator = $false }
     [PSCustomObject]@{ Id = 80; Title = 'Apps manager';          File = '80_apps.ps1';             Light = 0; Standard = 4;  Full = 8;  Operator = $true  }
+    [PSCustomObject]@{ Id = 84; Title = 'Companion';             File = '84_companion.ps1';        Light = 1; Standard = 2;  Full = 2;  Operator = $false }
     [PSCustomObject]@{ Id = 85; Title = 'DIAG and USB transport'; File = '85_diag_transport.ps1';   Light = 0; Standard = 6;  Full = 12; Operator = $true  }
     [PSCustomObject]@{ Id = 86; Title = 'ADB WiFi modes';        File = '86_wifi_modes.ps1';       Light = 1; Standard = 3;  Full = 5;  Operator = $false }
     [PSCustomObject]@{ Id = 87; Title = 'Session settings';      File = '87_session_settings.ps1'; Light = 0; Standard = 3;  Full = 9;  Operator = $false }

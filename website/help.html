@@ -519,6 +519,15 @@
         <option value="all">All logs (full files, can be large)</option>
       </select>
       </div>
+      <div id="log-bundle-progress" hidden style="margin-bottom:8px;padding:8px 10px;border:1px solid rgba(148,163,184,.35);border-radius:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="log-bundle-progress-text" style="font-size:13px">Starting...</span>
+          <button class="logs-ctrl-btn" id="log-bundle-cancel" type="button">Cancel</button>
+        </div>
+        <div style="margin-top:6px;height:8px;border-radius:4px;background:rgba(148,163,184,.25);overflow:hidden">
+          <div id="log-bundle-progress-bar" style="height:100%;width:0%;background:#3b82f6;transition:width .4s"></div>
+        </div>
+      </div>
       <div class="logs-card">
         <div class="logs-header">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -891,15 +900,134 @@
         .catch(function() { showToast('Server unreachable'); });
     });
 
-    // Support bundle: the server builds the zip (a few seconds), then the browser
-    // downloads it. A plain navigation keeps the page: the answer is an attachment.
+    // Support bundle: the server builds the zip in a background job (one per click), the
+    // page follows its progress, then downloads the finished zip with its own progress.
+    // Nothing on the server waits for it, so the other pages and actions stay responsive.
+    var _bundle = null;   // { jobId, timer, abort, phase: 'build'|'download' }
+    function bundleMB(b) { return (Number(b || 0) / 1048576).toFixed(1) + ' MB'; }
+    function bundleShow(text, pct) {
+      document.getElementById('log-bundle-progress').hidden = false;
+      document.getElementById('log-bundle-progress-text').textContent = text;
+      if (pct !== null && pct !== undefined) {
+        document.getElementById('log-bundle-progress-bar').style.width = Math.max(0, Math.min(100, pct)) + '%';
+      }
+    }
+    function bundleEnd(text) {
+      if (_bundle && _bundle.timer) clearTimeout(_bundle.timer);
+      _bundle = null;
+      document.getElementById('btn-log-bundle').disabled = false;
+      document.getElementById('log-bundle-cancel').hidden = true;
+      if (text) { bundleShow(text, null); showToast(text); }
+      else { document.getElementById('log-bundle-progress').hidden = true; }
+    }
+    function bundlePoll() {
+      if (!_bundle) return;
+      fetch('/api/logs/bundle/progress?jobId=' + encodeURIComponent(_bundle.jobId), { cache: 'no-store' })
+        .then(function(r) { return r.json(); })
+        .then(function(p) {
+          if (!_bundle) return;
+          if (!p.ok) { bundleEnd('Log bundle: ' + (p.error || 'unknown job')); return; }
+          if (p.status === 'done') { bundleDownload(p); return; }
+          if (p.status === 'cancelled') { bundleEnd('Log bundle cancelled.'); return; }
+          if (p.status === 'error') { bundleEnd('Log bundle failed: ' + (p.error || 'error')); return; }
+          var text;
+          if (p.status === 'queued' || p.step === 'scan' || p.step === 'start') {
+            text = 'Preparing the log bundle...';
+          } else if (p.step === 'summary') {
+            text = 'Writing the summary...';
+          } else {
+            text = 'Building the zip: ' + p.percent + '% - ' + bundleMB(p.bytesDone) + ' / ' + bundleMB(p.bytesTotal) +
+                   ' read, ' + p.filesDone + ' / ' + p.filesTotal + ' files, zip ' + bundleMB(p.zipBytes);
+          }
+          bundleShow(text, p.percent);
+          _bundle.timer = setTimeout(bundlePoll, 1000);
+        })
+        .catch(function() {
+          if (!_bundle) return;
+          bundleShow('Server unreachable, retrying...', null);
+          _bundle.timer = setTimeout(bundlePoll, 3000);
+        });
+    }
+    function bundleDownload(p) {
+      var url  = '/api/logs/bundle/file?jobId=' + encodeURIComponent(_bundle.jobId);
+      var name = p.name || 'VRHM-logs.zip';
+      _bundle.phase = 'download';
+      bundleShow('Downloading ' + name + ': 0% (0.0 MB / ' + bundleMB(p.sizeBytes) + ')', 0);
+      if (!window.fetch || !window.ReadableStream || !window.AbortController) {
+        window.location.href = url;   // old browser: its own download bar shows the progress
+        bundleEnd('Log bundle ready (' + bundleMB(p.sizeBytes) + '), download started.');
+        return;
+      }
+      var ctrl = new AbortController();
+      _bundle.abort = ctrl;
+      fetch(url, { signal: ctrl.signal, cache: 'no-store' }).then(function(r) {
+        if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+        var total = Number(r.headers.get('Content-Length')) || Number(p.sizeBytes) || 0;
+        var reader = r.body.getReader();
+        var chunks = [], got = 0, lastShow = 0;
+        function pump() {
+          return reader.read().then(function(res) {
+            if (res.done) return;
+            chunks.push(res.value);
+            got += res.value.length;
+            var now = Date.now();
+            if (now - lastShow > 250) {
+              lastShow = now;
+              var pct = total ? Math.floor(100 * got / total) : 0;
+              bundleShow('Downloading ' + name + ': ' + pct + '% (' + bundleMB(got) + ' / ' + bundleMB(total) + ')', pct);
+            }
+            return pump();
+          });
+        }
+        return pump().then(function() {
+          var blob = new Blob(chunks, { type: 'application/zip' });
+          chunks = null;
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+          bundleShow('Downloaded ' + name + ' (' + bundleMB(got) + ').', 100);
+          bundleEnd('Log bundle downloaded: ' + name + ' (' + bundleMB(got) + ').');
+        });
+      }).catch(function(e) {
+        if (e && e.name === 'AbortError') bundleEnd('Download cancelled. The zip stays on the server (data\\support).');
+        else bundleEnd('Download failed: ' + (e && e.message ? e.message : 'error'));
+      });
+    }
     document.getElementById('btn-log-bundle').addEventListener('click', function() {
+      if (_bundle) return;
       var btn  = this;
       var days = document.getElementById('log-bundle-days').value || '2';
       btn.disabled = true;
-      showToast(days === 'all' ? 'Building the zip of ALL logs, this can take a few minutes...' : 'Building the log bundle, the download starts in a few seconds...');
-      window.location.href = '/api/logs/bundle?days=' + encodeURIComponent(days);
-      setTimeout(function() { btn.disabled = false; }, 8000);
+      document.getElementById('log-bundle-cancel').hidden = false;
+      document.getElementById('log-bundle-progress-bar').style.width = '0%';
+      bundleShow('Starting the log bundle...', 0);
+      fetch('/api/logs/bundle/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days: days === 'all' ? 'all' : Number(days) })
+      })
+        .then(function(r) { return r.json(); })
+        .then(function(j) {
+          if (!j.ok) {
+            btn.disabled = false;
+            bundleEnd(j.error === 'busy' ? 'Other log bundles are being built, try again in a moment.' : ('Log bundle failed: ' + (j.error || 'error')));
+            return;
+          }
+          _bundle = { jobId: j.jobId, timer: null, abort: null, phase: 'build' };
+          bundlePoll();
+        })
+        .catch(function() { bundleEnd('Server unreachable'); });
+    });
+    document.getElementById('log-bundle-cancel').addEventListener('click', function() {
+      if (!_bundle) return;
+      if (_bundle.phase === 'download' && _bundle.abort) { _bundle.abort.abort(); return; }
+      fetch('/api/logs/bundle/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: _bundle.jobId })
+      }).catch(function() {});
+      bundleShow('Cancelling...', null);
     });
 
     // Live logs
