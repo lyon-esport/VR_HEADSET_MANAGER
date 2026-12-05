@@ -56,7 +56,8 @@ desktop.ini
 .vscode
 OBS/timer/
 .gdoc
-/.github/
+/.github/*
+!/.github/workflows/
 /.claude/
 *_test.ps1
 /version.txt
@@ -80,10 +81,12 @@ auto.key
 START_VR_HEADSET_MANAGER AutoApprove.lnk
 
 # Claude / dev material stays on the operator PC only - never pushed (operator rule 2026-11-03).
-# Already covered by /.claude/, /.dev/, /.github/, /docs/adr/ and *.md above; explicit so a change of those rules cannot leak them.
+# Already covered by /.claude/, /.dev/, /.github/*, /docs/adr/ and *.md above; explicit so a change of those rules cannot leak them.
+# Exception: /.github/workflows/ (CI definitions only, no dev material) is versioned so GitHub can run them.
 /CLAUDE.md
 /AGENT.md
 /.claude/
 /.dev/
-/.github/
+/.github/*
+!/.github/workflows/
 /docs/adr/

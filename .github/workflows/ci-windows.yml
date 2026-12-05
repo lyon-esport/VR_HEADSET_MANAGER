@@ -1,0 +1,79 @@
+# Headset-free checks of the Windows app, on Windows PowerShell 5.1 (the app's runtime).
+# Nothing here needs a headset, ADB, a running app or a secret. Local equivalent: run
+# the same scripts from the repo root (see each step).
+name: CI - Windows checks
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', 'android_adb_wifi/**', 'android_companion/**']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'android_adb_wifi/**', 'android_companion/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: PowerShell syntax
+        run: |
+          & .\scripts\Test-PowerShellSyntax.ps1
+          exit $LASTEXITCODE
+
+      # Every later step runs even if an earlier one failed, so one run shows all failures.
+      - name: Translation parity
+        if: ${{ !cancelled() }}
+        run: |
+          & .\scripts\Test-TranslationParity.ps1
+          exit $LASTEXITCODE
+
+      - name: Config template
+        if: ${{ !cancelled() }}
+        run: |
+          # Every JSON template must parse.
+          $bad = 0
+          Get-ChildItem -LiteralPath templates -Recurse -File -Filter *.json | ForEach-Object {
+            try { Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null }
+            catch { $bad++; Write-Host ("FAIL  {0}: {1}" -f $_.FullName, $_.Exception.Message) }
+          }
+          if ($bad -gt 0) { exit 1 }
+          # No runtime config on a fresh clone (config\ is gitignored): seed it from the
+          # template the way a first start does, then run the schema check end to end.
+          New-Item -ItemType Directory -Force -Path config | Out-Null
+          Copy-Item -LiteralPath templates\config\config.json -Destination config\config.json
+          & .\scripts\Test-ConfigSchema.ps1
+          exit $LASTEXITCODE
+
+      - name: Companion probe parsers
+        if: ${{ !cancelled() }}
+        run: |
+          & .\scripts\Test-CompanionProbes.ps1
+          exit $LASTEXITCODE
+
+      - name: Database tests (default layers, no stress/perf)
+        if: ${{ !cancelled() }}
+        run: |
+          & .\scripts\dbTests\Invoke-DbTests.ps1
+          exit $LASTEXITCODE
+
+      - name: Upload database test report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-test-report
+          path: scripts/dbTests/reports/
+          retention-days: 7
+          if-no-files-found: ignore
