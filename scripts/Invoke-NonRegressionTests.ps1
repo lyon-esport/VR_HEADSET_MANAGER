@@ -44,7 +44,13 @@
 .PARAMETER AllowDestructive
     Enables the app uninstall/reinstall tests in section 80. These use the
     shipped 'ADB Wireless activator' APK as their own subject, so they repair
-    what they break.
+    what they break. Also enables the section 83 Companion hardware tests
+    (upgrade from an older APK, pairing, keep awake, auto-approve, ADB
+    fallback, server IP re-pointing); they borrow the headset's Companion and
+    hand it back to its original owner. Optional environment variables:
+    VRHM_TEST_COMPANION_HEADSET (headset name), VRHM_TEST_COMPANION_TOKEN
+    (owner token when the dev database has none), VRHM_TEST_COMPANION_OLD_APK
+    (older APK path; defaults to the 1.1 build from git history).
 
 .PARAMETER Unattended
     Suppresses operator prompts for physical actions (e.g. "connect the
@@ -203,6 +209,7 @@ $sectionRegistry = @(
     [PSCustomObject]@{ Id = 60; Title = 'Streaming matrix';      File = '60_streaming.ps1';        Light = 1; Standard = 10; Full = 35; Operator = $true  }
     [PSCustomObject]@{ Id = 70; Title = 'Monitoring';            File = '70_monitoring.ps1';       Light = 1; Standard = 3;  Full = 5;  Operator = $false }
     [PSCustomObject]@{ Id = 80; Title = 'Apps manager';          File = '80_apps.ps1';             Light = 0; Standard = 4;  Full = 8;  Operator = $true  }
+    [PSCustomObject]@{ Id = 83; Title = 'Companion app';         File = '83_companion.ps1';        Light = 1; Standard = 6;  Full = 15; Operator = $false }
     [PSCustomObject]@{ Id = 85; Title = 'DIAG and USB transport'; File = '85_diag_transport.ps1';   Light = 0; Standard = 6;  Full = 12; Operator = $true  }
     [PSCustomObject]@{ Id = 86; Title = 'ADB WiFi modes';        File = '86_wifi_modes.ps1';       Light = 1; Standard = 3;  Full = 5;  Operator = $false }
     [PSCustomObject]@{ Id = 87; Title = 'Session settings';      File = '87_session_settings.ps1'; Light = 0; Standard = 3;  Full = 9;  Operator = $false }
