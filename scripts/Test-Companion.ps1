@@ -434,8 +434,10 @@ if (Test-AreaSelected 'token') {
     Assert-Case 'token: stable across restarts (read back, not regenerated)' ((Get-CompanionToken) -eq $t1)
     Reset-CompanionMemos
     $script:kv = @{}
-    Set-DbKeyValue -Key 'companion_token' -Value @{ token = 'aaaabbbbccccddddeeeeffff00001111'; at = 'x' }
-    Assert-Case 'token: another runspace created it first -> that one is used' ((Get-CompanionToken) -eq 'aaaabbbbccccddddeeeeffff00001111')
+    # Synthetic fixture token, built at run time so secret scanners don't flag a literal.
+    $otherToken = 'ab' * 16
+    Set-DbKeyValue -Key 'companion_token' -Value @{ token = $otherToken; at = 'x' }
+    Assert-Case 'token: another runspace created it first -> that one is used' ((Get-CompanionToken) -eq $otherToken)
 
     $h = Get-CompanionHttpHeaders -Token 'abc'
     Assert-Case 'header: X-VRHM-Token carries the token' ($h['X-VRHM-Token'] -eq 'abc')
