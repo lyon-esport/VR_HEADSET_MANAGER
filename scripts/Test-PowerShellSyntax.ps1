@@ -16,15 +16,21 @@
 # ASCII only.
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-    # Repo-relative folders (backslash-separated) whose files are not checked.
-    [string[]]$Exclude = @('modules\Pode_WebServer', 'modules\EPS', 'sources', '.git')
+    # Repo-relative folders or files (backslash-separated) that are not checked.
+    # 'TESTS - Create new release.ps1' is an operator command notebook (blocks split
+    # by '--------' lines, run by selection), not a script meant to parse as a whole.
+    [string[]]$Exclude = @('modules\Pode_WebServer', 'modules\EPS', 'sources', '.git',
+                           'scripts\TESTS - Create new release.ps1')
 )
 
 $ErrorActionPreference = 'Stop'
 
 $rootFull = (Resolve-Path -LiteralPath $RepoRoot).Path.TrimEnd('\')
-$files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -Include '*.ps1', '*.psm1', '*.psd1' -ErrorAction SilentlyContinue |
+# Extension filter in Where-Object: -Include is silently ignored with -LiteralPath on PS 5.1.
+$extensions = @('.ps1', '.psm1', '.psd1')
+$files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object {
+        if ($extensions -notcontains $_.Extension.ToLowerInvariant()) { return $false }
         $rel = $_.FullName.Substring($rootFull.Length + 1)
         -not ($Exclude | Where-Object { $rel -eq $_ -or $rel.StartsWith($_ + '\') })
     })

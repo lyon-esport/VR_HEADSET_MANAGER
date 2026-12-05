@@ -26,6 +26,11 @@ jobs:
       run:
         shell: powershell
     steps:
+      # Keep files byte-identical to the repo (LF): the runner's default autocrlf=true
+      # would turn them into CRLF and fail the catalogue "LF endings" check.
+      - name: Disable CRLF conversion
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
 
       - name: PowerShell syntax
