@@ -21,6 +21,6 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
-    "@elgato/streamdeck": "3.0.4"
+    "@elgato/streamdeck": "3.0.7"
   }
 }
