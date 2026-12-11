@@ -4,7 +4,7 @@
 **ADB over Wi-Fi** (classic `adb tcpip` mode) from inside the headset — no computer needed after a
 one-time setup. It is the on-device equivalent of running `adb tcpip 5555`.
 
-Source: [`android_adb_wifi/`](../android_adb_wifi)
+Source: [`android_adb_wifi/`](https://github.com/lyon-esport/VR_HEADSET_MANAGER/tree/main/android_adb_wifi)
 
 ## Features
 

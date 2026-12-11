@@ -1,6 +1,6 @@
 # Getting started
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 This guide takes you from a freshly installed VR HEADSET MANAGER to a live headset stream, using the web interface. Everything shown here can also be done from the [console](console.md).
 

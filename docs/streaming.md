@@ -1,6 +1,6 @@
 # Streaming, restreaming & OBS
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 ## How the pipeline works
 
