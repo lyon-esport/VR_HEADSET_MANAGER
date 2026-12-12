@@ -1,6 +1,6 @@
 # Configuration reference
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 ## Where the configuration lives
 

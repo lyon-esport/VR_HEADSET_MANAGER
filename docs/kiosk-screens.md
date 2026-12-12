@@ -1,6 +1,6 @@
 # Kiosk Screens
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 **Kiosk Screens** lets you remote-control any PC that displays a browser full screen — a lobby TV, a showroom monitor, a second display at a booth — from VR HEADSET MANAGER: push a URL to it, cast one headset's live video or a custom wall of several headsets, stop its kiosk session, or reboot / shut the PC down. It reuses the [Video Monitor](web-interface.md#video-monitor-home-page) streams, so it works as a lightweight "cast to a wall display" feature.
 
@@ -29,7 +29,7 @@
 schtasks /Create /TN "VRHM Kiosk Agent" /SC ONLOGON /RL HIGHEST /TR "\"C:\VRHM\VRHM-Headset-Toolbox.exe\" -kiosk"
 ```
 
-The same exe also onboards headsets from that PC — see [Connecting headsets → Headset Toolbox](connecting-headsets.md#the-headset-toolbox-onboarding-from-another-pc). Full operator guide: [`README-Toolbox.md`](../website/headset-toolbox/README-Toolbox.md).
+The same exe also onboards headsets from that PC — see [Connecting headsets → Headset Toolbox](connecting-headsets.md#the-headset-toolbox-onboarding-from-another-pc). Full operator guide: [`README-Toolbox.md`](https://github.com/lyon-esport/VR_HEADSET_MANAGER/blob/main/website/headset-toolbox/README-Toolbox.md).
 
 ### Linux (Debian / Raspberry Pi OS)
 
@@ -99,4 +99,4 @@ Kiosk actions are logged in `logs\<COMPUTERNAME>\kiosk_<date>.log`: add/edit/rem
 - **"No VR HEADSET MANAGER server was found"** on the kiosk: the scan only covers the kiosk's own networks — type the server address (`ip:port`) in the toolbox.
 - **Chrome shows "Restore pages?"**: delete `%LOCALAPPDATA%\VRHM_KioskChrome` on the kiosk.
 
-More in [`README-Toolbox.md`](../website/headset-toolbox/README-Toolbox.md#troubleshooting) and the general [Troubleshooting](troubleshooting.md) page.
+More in [`README-Toolbox.md`](https://github.com/lyon-esport/VR_HEADSET_MANAGER/blob/main/website/headset-toolbox/README-Toolbox.md#troubleshooting) and the general [Troubleshooting](troubleshooting.md) page.

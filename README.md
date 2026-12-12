@@ -2,6 +2,8 @@
 
 <img src="docs/pics/logo.svg" alt="VR Headset Manager logo" width="480">
 
+# VR Headset Manager (VRHM)
+
 **Manage, monitor and screen-mirror a fleet of VR headsets — from one PC.**
 
 [![Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows)](https://www.microsoft.com/windows)
@@ -15,7 +17,9 @@
 
 **VR HEADSET MANAGER** (VRHM) is a Windows tool that manages, monitors and captures the screens of **Meta Quest** and **PICO** VR headsets over WiFi or USB, using **ADB** and [**scrcpy**](https://github.com/Genymobile/scrcpy).
 
-It is built for **VR labs, showrooms, gaming events, training centres and any multi-headset setup** where an operator needs a live view of every headset — on a video wall, on lobby screens, or in **OBS**.
+It is built for **VR arcades, XR events and VR showrooms** — and any venue with a pool of headsets to run — where the staff needs a live view of every headset, on a video wall, on lobby screens, or in **OBS**. It runs locally on one PC: no cloud account, no internet needed during the event.
+
+🌐 **Website and documentation: <https://lyon-esport.github.io/VR_HEADSET_MANAGER/>**
 
 ![Video Monitor page showing two live headsets](docs/pics/hero_video_monitor.jpg)
 *The Video Monitor page: one tile per headset with live video, battery, controllers, temperature and session timer.*

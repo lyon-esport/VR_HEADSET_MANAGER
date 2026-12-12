@@ -1,6 +1,6 @@
 # Recordings
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 VR HEADSET MANAGER can record every capture session to disk, and the **Recordings** page lets you find, watch, download, protect and clean up those recordings from any browser.
 

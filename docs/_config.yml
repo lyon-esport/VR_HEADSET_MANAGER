@@ -1,0 +1,66 @@
+# GitHub Pages site (Settings > Pages > Deploy from branch: main, /docs).
+# Built by GitHub's own Jekyll: only whitelisted plugins, no custom build.
+title: VR Headset Manager (VRHM)
+description: >-
+  Manage, monitor and screen-mirror a pool of Meta Quest and PICO VR headsets
+  from one Windows PC. Live view of every headset in the browser or OBS,
+  battery and temperature monitoring, remote app launch, kiosk screens.
+  Built for VR arcades, XR events and VR showrooms.
+url: https://lyon-esport.github.io
+baseurl: /VR_HEADSET_MANAGER
+lang: en
+theme: jekyll-theme-cayman
+show_downloads: false
+logo: /pics/logo_1280.png
+author:
+  name: Lyon e-Sport
+  url: https://github.com/lyon-esport
+social:
+  name: VR Headset Manager
+  links:
+    - https://github.com/lyon-esport/VR_HEADSET_MANAGER
+defaults:
+  - scope: { path: "" }
+    values:
+      image: /pics/hero_video_monitor.jpg
+  - scope: { path: installation.md }
+    values: { description: "Install VR Headset Manager on Windows 10/11: prerequisites, first-run wizard, firewall, updating and uninstalling." }
+  - scope: { path: getting-started.md }
+    values: { description: "From a fresh VRHM install to the first live stream of a Meta Quest headset in the browser." }
+  - scope: { path: connecting-headsets.md }
+    values: { description: "Connect Meta Quest and PICO headsets to VRHM: USB onboarding, WiFi ADB (classic and TLS), network discovery, Headset Toolbox." }
+  - scope: { path: web-interface.md }
+    values: { description: "Tour of the VRHM web interface: Video Monitor wall, Monitoring, Headset Settings, DIAG page and configuration." }
+  - scope: { path: console.md }
+    values: { description: "The VRHM console on the server PC: main screen, keyboard shortcuts and headset panel." }
+  - scope: { path: streaming.md }
+    values: { description: "Mirror VR headset screens to OBS, VLC or a browser: capture pipeline, WebRTC/RTSP/HLS stream URLs, eye merge, benchmark." }
+  - scope: { path: recordings.md }
+    values: { description: "Record VR headset sessions with VRHM and manage recordings: timeline, preview, download, clean-up." }
+  - scope: { path: apps-manager.md }
+    values: { description: "Launch, sideload, update and uninstall apps on a pool of Quest and PICO headsets from one page." }
+  - scope: { path: kiosk-screens.md }
+    values: { description: "Drive lobby TVs and monitors from VRHM: show headset feeds, video walls or any web page on kiosk screens." }
+  - scope: { path: vqa.md }
+    values: { description: "Video Quality Automation: VRHM lowers capture quality automatically when the PC runs out of resources." }
+  - scope: { path: troubleshooting.md }
+    values: { description: "Fix common VRHM problems: headset not found, ADB over WiFi lost after reboot, black or laggy stream." }
+  - scope: { path: configuration.md }
+    values: { description: "Every VRHM config.json setting: ports, WiFi credentials, capture and recording options." }
+  - scope: { path: timer-api.md }
+    values: { description: "REST API for per-headset session timers in VRHM, for Stream Deck, OBS or curl." }
+  - scope: { path: android-adb-wifi.md }
+    values: { description: "VRHM ADB WiFi: a small headset app that turns ADB over WiFi back on after each reboot." }
+  - scope: { path: streamdeck.md }
+    values: { description: "Elgato Stream Deck plugin for VRHM: session timers and headset controls on physical keys." }
+plugins:
+  - jekyll-seo-tag
+  - jekyll-sitemap
+  - jekyll-relative-links
+  - jekyll-optional-front-matter
+  - jekyll-titles-from-headings
+relative_links:
+  enabled: true
+exclude:
+  - TODO_AI.txt
+  - test.ps1
