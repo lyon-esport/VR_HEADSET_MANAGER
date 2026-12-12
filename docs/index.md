@@ -63,8 +63,8 @@ It depends on the PC and the capture quality. The built-in benchmark measures it
 ### Does it need an internet connection or an account?
 No. Everything runs on your PC and your local network.
 
-### Is it free?
-VRHM is source-available under the [PolyForm Noncommercial License 1.0.0](https://github.com/lyon-esport/VR_HEADSET_MANAGER/blob/main/LICENSE.md). Read the license to check whether your use is covered.
+### Can a VR arcade or an event company use it?
+Yes. VRHM is free to use under the [PolyForm Internal Use License 1.0.0](https://github.com/lyon-esport/VR_HEADSET_MANAGER/blob/main/LICENSE.md): any person or business may use it, and adapt it, for their own operations, including a commercial venue or event. Redistributing or selling the software is not allowed.
 
 ## Documentation
 
