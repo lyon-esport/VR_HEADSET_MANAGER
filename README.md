@@ -8,7 +8,7 @@
 
 [![Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows)](https://www.microsoft.com/windows)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE.md)
+[![License](https://img.shields.io/badge/license-PolyForm%20Internal%20Use%201.0.0-blue)](LICENSE.md)
 [![Release](https://img.shields.io/github/v/release/lyon-esport/VR_HEADSET_MANAGER)](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases)
 
 </div>
@@ -100,7 +100,7 @@ See [Installation](docs/installation.md) for the full list.
 
 ## License
 
-Licensed under the **PolyForm Noncommercial License 1.0.0** — free for personal use and internal non-commercial business use; selling or commercial usage is not allowed. See [LICENSE](LICENSE.md).
+Licensed under the **PolyForm Internal Use License 1.0.0**. Anyone, businesses included (VR arcades, event organisers, showrooms), may use VRHM and adapt it for their own operations, at no cost. Redistributing it, whether the original or a modified version, and selling it are not allowed. See [LICENSE](LICENSE.md).
 
 ## Credits
 
