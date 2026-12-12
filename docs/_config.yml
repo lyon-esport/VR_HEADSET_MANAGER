@@ -53,6 +53,8 @@ defaults:
     values: { description: "REST API for per-headset session timers in VRHM, for Stream Deck, OBS or curl." }
   - scope: { path: android-adb-wifi.md }
     values: { description: "VRHM ADB WiFi: a small headset app that turns ADB over WiFi back on after each reboot." }
+  - scope: { path: contact.md }
+    values: { description: "Contact the VR Headset Manager team: bug reports, questions, new headset support, partnerships with VR arcades and XR events." }
   - scope: { path: streamdeck.md }
     values: { description: "Elgato Stream Deck plugin for VRHM: session timers and headset controls on physical keys." }
 plugins:

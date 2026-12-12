@@ -10,7 +10,7 @@ description: >-
 
 **VR Headset Manager (VRHM)** lets the staff of a **VR arcade**, an **XR event** or a **VR showroom** see and control every **Meta Quest** and **PICO** headset of the floor from one Windows PC: what each player sees, live, plus battery, temperatures, running app and session time.
 
-[Download the latest release](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases/latest) · [Installation](installation.md) · [Source code on GitHub](https://github.com/lyon-esport/VR_HEADSET_MANAGER)
+[Download the latest release](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases/latest) · [Installation](installation.md) · [Source code on GitHub](https://github.com/lyon-esport/VR_HEADSET_MANAGER) · [Contact](contact.md)
 
 ![VRHM Video Monitor: one live tile per headset with battery, controllers, temperature and session timer](pics/hero_video_monitor.jpg)
 
@@ -74,7 +74,7 @@ Yes. VRHM is free to use under the [PolyForm Internal Use License 1.0.0](https:/
 | [Getting started](getting-started.md) | [Timer API](timer-api.md) |
 | [Connecting headsets](connecting-headsets.md) | [VRHM ADB WiFi app](android-adb-wifi.md) |
 | [Web interface tour](web-interface.md) | [Stream Deck plugin](streamdeck.md) |
-| [Console](console.md) | |
+| [Console](console.md) | [Contact](contact.md) |
 | [Streaming & OBS](streaming.md) | |
 | [Recordings](recordings.md) | |
 | [Applications manager](apps-manager.md) | |
