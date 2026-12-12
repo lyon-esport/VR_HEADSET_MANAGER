@@ -56,4 +56,4 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 
 ## Required Notice
 
-Required Notice: Copyright Lyon e-Sport, Inc. (http://lyon-esport.fr)
+Required Notice: Copyright Lyon e-Sport (https://lyon-esport.fr)
