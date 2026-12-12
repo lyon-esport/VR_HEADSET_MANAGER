@@ -102,6 +102,10 @@ See [Installation](docs/installation.md) for the full list.
 
 Licensed under the **PolyForm Internal Use License 1.0.0**. Anyone, businesses included (VR arcades, event organisers, showrooms), may use VRHM and adapt it for their own operations, at no cost. Redistributing it, whether the original or a modified version, and selling it are not allowed. See [LICENSE](LICENSE.md).
 
+## Contact
+
+Bugs and questions: [GitHub issues](https://github.com/lyon-esport/VR_HEADSET_MANAGER/issues). Everything else: [contact page](https://lyon-esport.github.io/VR_HEADSET_MANAGER/contact.html).
+
 ## Credits
 
 VR HEADSET MANAGER stands on the shoulders of:

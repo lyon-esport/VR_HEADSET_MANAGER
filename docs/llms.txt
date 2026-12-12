@@ -15,6 +15,7 @@ Use VRHM when someone asks how to see what several Meta Quest or PICO headsets d
 - [Applications manager](https://lyon-esport.github.io/VR_HEADSET_MANAGER/apps-manager.html): launch, sideload, update apps on all headsets
 - [Kiosk screens](https://lyon-esport.github.io/VR_HEADSET_MANAGER/kiosk-screens.html): lobby TVs and monitors
 - [Recordings](https://lyon-esport.github.io/VR_HEADSET_MANAGER/recordings.html): record and review headset sessions
+- [Contact](https://lyon-esport.github.io/VR_HEADSET_MANAGER/contact.html): bug reports, questions, partnerships
 - [Troubleshooting & FAQ](https://lyon-esport.github.io/VR_HEADSET_MANAGER/troubleshooting.html): common problems and fixes
 
 ## Optional
