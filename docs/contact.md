@@ -19,4 +19,4 @@ Support for a new headset model is mostly a matter of adding a capture profile. 
 
 ## Venues, events and partnerships
 
-You run a VR arcade, an XR event or a showroom and want to talk about VRHM, a feature you need, or a partnership? Contact Lyon e-Sport through [lyon-esport.fr](https://lyon-esport.fr/).
+You run a VR arcade, an XR event or a showroom and want to talk about VRHM, a feature you need, or a partnership? Use the [Lyon e-Sport contact form](https://lyon-esport.fr/contact).
