@@ -18,6 +18,10 @@ $script:OhbForwards = @{}
 # The accessory id shape accepted everywhere (DB key, metric key 'acc:<id>', URLs).
 $script:OhbIdPattern = '^[a-z]+:[A-Za-z0-9:_-]{1,64}$'
 
+# Memo of Get-HeadsetAccessoryMap (declared here so a StrictMode caller can read it before the first fill).
+$script:HeadsetAccessoryCache        = $null
+$script:HeadsetAccessoryCacheVersion = $null
+
 # The accessory id of a metric key 'acc:<id>', or $null when the key is not one.
 # Example: Test-AccessoryMetricKey -Metric 'acc:protube:557300238' -> 'protube:557300238'
 function Test-AccessoryMetricKey {
