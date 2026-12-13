@@ -191,7 +191,7 @@
     // 'acc:<accessory id>' is a valid metric on top of the fixed ones. The chip that links here
     // passes the accessory's friendly name as &label=, so the page needs no extra lookup.
     var accLabel  = params.get('label') || '';
-    if (MetricChart.isAccessoryMetric(metric) && /^acc:[a-z]+:[A-Za-z0-9:_-]{1,64}$/.test(metric)) {
+    if (MetricChart.isAccessoryMetric(metric) && /^acc:[a-z]+:[A-Za-z0-9:._-]{1,64}$/.test(metric)) {
       MetricChart.setMetricLabel(metric, accLabel);
     } else if (MetricChart.metricKeys().indexOf(metric) === -1) {
       metric = 'battery';

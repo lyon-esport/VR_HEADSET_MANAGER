@@ -19,17 +19,22 @@ class OhbAccessoriesTest {
 
     @Test fun mixedList() {
         val l = OhbAccessories.parse(fixture("synthetic_mixed.json"))!!
-        assertEquals(listOf("bhaptics:AA:BB:CC:00:00:01", "bhaptics:AA:BB:CC:00:00:02", "protube:000000001"), l.map { it["id"] })
-        val vest = l[0]
-        assertEquals(setOf("id", "brand", "type", "name", "model", "serial", "connected", "battery", "zones"), vest.keys)
-        assertEquals("bhaptics", vest["brand"]); assertEquals("vest", vest["type"])
-        assertEquals(false, vest["connected"]); assertNull(vest["battery"])
-        val sleeve = l[1]
+        // Real OHB ids: bHaptics by body position (dots allowed), two vests sharing one id; both kept.
+        assertEquals(listOf("bhaptics:arm.left", "bhaptics:vest", "bhaptics:vest", "protube:000000001"), l.map { it["id"] })
+        val sleeve = l[0]
+        assertEquals(setOf("id", "brand", "type", "name", "model", "serial", "address", "connected", "battery", "zones"), sleeve.keys)
         assertEquals("unknown", sleeve["type"])          // null type
         assertNull(sleeve["model"]); assertNull(sleeve["serial"])
         assertNull(sleeve["battery"])                     // out of range = unknown
         assertEquals(emptyList<String>(), sleeve["zones"])
-        val gun = l[2]
+        val vest = l[1]
+        assertEquals("bhaptics", vest["brand"]); assertEquals("vest", vest["type"])
+        assertEquals("AA:BB:CC:00:00:01", vest["address"])
+        assertEquals(false, vest["connected"]); assertNull(vest["battery"])
+        val vest2 = l[2]
+        assertEquals("AA:BB:CC:00:00:03", vest2["address"]); assertEquals(40, vest2["battery"])
+        val gun = l[3]
+        assertNull(gun["address"])
         assertEquals(82, gun["battery"]); assertEquals(true, gun["connected"])
         assertEquals(listOf("gun.right"), gun["zones"])
     }
@@ -54,7 +59,7 @@ class OhbAccessoriesTest {
         val changed = OhbAccessories.parse(fixture("synthetic_mixed.json").replace("82", "81"))!!
         assertNotEquals(a, changed)
         val json = GsonBuilder().serializeNulls().create().toJsonTree(a).toString()
-        assert(json.startsWith("[{\"id\":\"bhaptics:AA:BB:CC:00:00:01\"")) { json }
+        assert(json.startsWith("[{\"id\":\"bhaptics:arm.left\"")) { json }
         assert(json.contains("\"battery\":null") && json.contains("\"zones\":[\"gun.right\"]")) { json }
     }
 }

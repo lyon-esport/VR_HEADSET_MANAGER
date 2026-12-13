@@ -1,7 +1,8 @@
 {"devices":[
 {"id":"protube:000000001","brand":"protube","type":"gun","name":"ProVolver","model":"ProVolver","serial":"000000001","address":null,"connected":true,"battery":82,"maxPower":100,"zones":["gun.right"]},
-{"id":"bhaptics:AA:BB:CC:00:00:01","brand":"bHaptics","type":"vest","name":"Tactot","model":"TactSuit X40","serial":"FAKESERIAL01","address":"AA:BB:CC:00:00:01","connected":false,"battery":null,"maxPower":100,"zones":["vest"]},
-{"id":"bhaptics:AA:BB:CC:00:00:02","brand":"bhaptics","type":null,"name":"Sleeve","model":null,"serial":null,"address":"AA:BB:CC:00:00:02","connected":true,"battery":150,"maxPower":100},
+{"id":"bhaptics:vest","brand":"bHaptics","type":"vest","name":"Tactot","model":"TactSuit X40","serial":"FAKESERIAL01","address":"AA:BB:CC:00:00:01","connected":false,"battery":null,"maxPower":100,"zones":["vest"]},
+{"id":"bhaptics:arm.left","brand":"bhaptics","type":null,"name":"Sleeve","model":null,"serial":null,"address":"AA:BB:CC:00:00:02","connected":true,"battery":150,"maxPower":100},
+{"id":"bhaptics:vest","brand":"bhaptics","type":"vest","name":"Tactot 2","model":"TactSuit X16","serial":null,"address":"AA:BB:CC:00:00:03","connected":true,"battery":40,"maxPower":100,"zones":["vest"]},
 {"brand":"bhaptics","name":"no id"},
 "junk"
 ]}

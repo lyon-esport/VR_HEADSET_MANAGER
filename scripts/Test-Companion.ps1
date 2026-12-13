@@ -196,6 +196,14 @@ $norm = ConvertTo-HeadsetAccessoryList -Raw @(
 )
 Assert-Case 'accessories: invalid ids and nulls dropped, list sorted' (@($norm).Count -eq 2 -and $norm[0].id -eq 'bhaptics:AA:BB:CC:00:00:01')
 Assert-Case 'accessories: battery clamped, type unknown, zones array' ($norm[0].battery -eq 100 -and $norm[1].type -eq 'unknown' -and $null -eq $norm[1].battery -and @($norm[1].zones).Count -eq 0 -and @($norm[0].zones).Count -eq 2)
+# Real OHB shape: bHaptics ids by body position ('bhaptics:vest', 'bhaptics:arm.left'), two vests sharing one id.
+$pos = ConvertTo-HeadsetAccessoryList -Raw @(
+    [PSCustomObject]@{ id = 'bhaptics:vest'; brand = 'bhaptics'; type = 'vest'; name = 'X40'; address = 'aa:bb:cc:00:00:01'; connected = $true; battery = 95 },
+    [PSCustomObject]@{ id = 'bhaptics:vest'; brand = 'bhaptics'; type = 'vest'; name = 'X16'; address = 'AA:BB:CC:00:00:03'; connected = $false; battery = $null },
+    [PSCustomObject]@{ id = 'bhaptics:arm.left'; brand = 'bhaptics'; type = 'arm'; name = 'Sleeve L'; address = $null; connected = $false; battery = $null }
+)
+Assert-Case 'accessories: two vests with one OHB id are keyed by address, dotted ids kept' (@($pos).Count -eq 3 -and $pos[0].id -eq 'bhaptics:AA:BB:CC:00:00:01' -and $pos[1].id -eq 'bhaptics:AA:BB:CC:00:00:03' -and $pos[2].id -eq 'bhaptics:arm.left')
+Assert-Case 'accessories: a dotted id is a valid metric key' ((Test-AccessoryMetricKey -Metric 'acc:bhaptics:arm.left') -eq 'bhaptics:arm.left')
 $none = ConvertTo-HeadsetAccessoryList -Raw @()
 Assert-Case 'accessories: an empty list stays an array, not $null' ($null -ne $none -and @($none).Count -eq 0)
 Assert-Case 'accessories: metric key check' ((Test-AccessoryMetricKey -Metric 'acc:protube:100000001') -eq 'protube:100000001' -and -not (Test-AccessoryMetricKey -Metric 'acc:../x') -and -not (Test-AccessoryMetricKey -Metric 'battery'))

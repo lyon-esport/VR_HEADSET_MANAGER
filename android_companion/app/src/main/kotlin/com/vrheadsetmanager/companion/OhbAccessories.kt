@@ -8,7 +8,8 @@ import java.net.URL
 /**
  * Haptic accessories paired to this headset, read from the OpenHaptic Bridge (OHB) loopback API
  * (GET http://127.0.0.1:47812/v1/devices, no token for reads). Wire field `accessories`: a list of
- * { id, brand, type, name, model, serial, connected, battery, zones } (OHB maxPower/address dropped).
+ * { id, brand, type, name, model, serial, address, connected, battery, zones } (OHB maxPower dropped). OHB ids
+ * bHaptics devices by body position, so two vests share an id: the server keys them by address.
  * [parse] is pure (JVM unit tests); [fetch] does the blocking HTTP read and must NOT run on the
  * telemetry owner thread.
  */
@@ -38,6 +39,7 @@ object OhbAccessories {
             m["name"] = str(o.get("name"))
             m["model"] = str(o.get("model"))
             m["serial"] = str(o.get("serial"))
+            m["address"] = str(o.get("address"))
             m["connected"] = o.get("connected")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
             m["battery"] = battery(o.get("battery"))
             m["zones"] = zones

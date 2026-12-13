@@ -16,7 +16,7 @@ $script:OhbPort = 47812
 $script:OhbForwards = @{}
 
 # The accessory id shape accepted everywhere (DB key, metric key 'acc:<id>', URLs).
-$script:OhbIdPattern = '^[a-z]+:[A-Za-z0-9:_-]{1,64}$'
+$script:OhbIdPattern = '^[a-z]+:[A-Za-z0-9:._-]{1,64}$'
 
 # Memo of Get-HeadsetAccessoryMap (declared here so a StrictMode caller can read it before the first fill).
 $script:HeadsetAccessoryCache        = $null
@@ -26,7 +26,7 @@ $script:HeadsetAccessoryCacheVersion = $null
 # Example: Test-AccessoryMetricKey -Metric 'acc:protube:557300238' -> 'protube:557300238'
 function Test-AccessoryMetricKey {
     param([string]$Metric)
-    if ($Metric -and $Metric -match '^acc:([a-z]+:[A-Za-z0-9:_-]{1,64})$') { return $Matches[1] }
+    if ($Metric -and $Metric -match '^acc:([a-z]+:[A-Za-z0-9:._-]{1,64})$') { return $Matches[1] }
     return $null
 }
 
@@ -44,9 +44,14 @@ function ConvertTo-HeadsetAccessory {
         if ($p) { return $p.Value }
         return $null
     }
-    $id = ([string](& $get 'id')).Trim()
-    if ($id -notmatch $script:OhbIdPattern) { return $null }
     $text = { param($n, $max) $v = (& $get $n); if ($null -eq $v) { return '' }; $s = ([string]$v).Trim(); if ($s.Length -gt $max) { $s = $s.Substring(0, $max) }; return $s }
+    $brand = (& $text 'brand' 32).ToLowerInvariant()
+    $id = ([string](& $get 'id')).Trim()
+    # OHB ids bHaptics devices by body position ('bhaptics:vest'), so two vests share one id. The
+    # Bluetooth address is the hardware identity: it keys the row and the history when OHB gives it.
+    $addr = (& $text 'address' 32).ToUpperInvariant()
+    if ($brand -match '^[a-z]+$' -and $addr -match '^([0-9A-F]{2}:){5}[0-9A-F]{2}$') { $id = '{0}:{1}' -f $brand, $addr }
+    if ($id -notmatch $script:OhbIdPattern) { return $null }
     $type = (([string](& $get 'type')).Trim()).ToLowerInvariant()
     if ($type -notmatch '^[a-z]{1,16}$') { $type = 'unknown' }
     $cv = & $get 'connected'
@@ -64,7 +69,7 @@ function ConvertTo-HeadsetAccessory {
     }
     return [PSCustomObject]@{
         id        = $id
-        brand     = (& $text 'brand' 32).ToLowerInvariant()
+        brand     = $brand
         type      = $type
         name      = (& $text 'name' 64)
         model     = (& $text 'model' 64)
