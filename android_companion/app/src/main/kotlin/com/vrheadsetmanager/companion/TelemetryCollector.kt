@@ -18,6 +18,8 @@ import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
 import java.security.MessageDigest
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Telemetry v2 collectors (docs/improvement_plan/companion-hardening/telemetry-v2.md, section 1).
@@ -31,7 +33,8 @@ import java.util.concurrent.Executor
  * probes ([ProbeEngine], ADR-0046) through [applyProbe]; sysfs is SELinux-denied on Horizon.
  *
  * Fields: battery, charging, temp (battery), sourceW (charger rating), battW (signed, + into battery), thermalStatus, headroom, rssi,
- * foregroundApp; plus the installed apps (pkg -> version/label).
+ * foregroundApp, accessories (haptic accessories from the OpenHaptic Bridge, [OhbAccessories]); plus the installed apps (pkg -> version/label).
+ * The OHB read is blocking HTTP: it runs on its own single-thread executor and only the result is posted here.
  */
 /** Known-absent marker: travels as JSON null (e.g. controller not connected, refresh not forced). */
 object Absent
@@ -84,6 +87,11 @@ class TelemetryCollector(
 
     private var tick = 0
 
+    // Haptic accessories (OpenHaptic Bridge): blocking HTTP on its own thread, result posted to the owner thread.
+    private val ohbExec: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "vrhm-ohb").apply { isDaemon = true } }
+    @Volatile private var ohbBusy = false
+    private var ohbFails = 0
+
     /** Wire fields the engine withdrew (probe stopped working); the reporter sends them as "unknown". */
     val withdrawn = LinkedHashSet<String>()
 
@@ -106,6 +114,13 @@ class TelemetryCollector(
     private val fgR = Runnable {
         val p = pendingPkg
         if (!stopped && p != null && acceptForeground(p) && put("foregroundApp", p)) onChange()
+    }
+    private val accessoriesR = object : Runnable {
+        override fun run() {
+            if (stopped) return
+            pollAccessories()
+            handler.postDelayed(this, if (isInteractive()) ACCESSORIES_MS else ACCESSORIES_IDLE_MS)
+        }
     }
     private val periodicR = object : Runnable {
         override fun run() {
@@ -146,6 +161,7 @@ class TelemetryCollector(
             refreshApps()
             readHeadroom(); readRssi()
             handler.postDelayed(periodicR, PERIODIC_MS)
+            handler.post(accessoriesR)
             onChange()
         }
     }
@@ -153,12 +169,13 @@ class TelemetryCollector(
     fun stop() {
         stopped = true
         if (instance === this) instance = null
-        handler.removeCallbacks(periodicR); handler.removeCallbacks(appsRefreshR); handler.removeCallbacks(fgR)
+        handler.removeCallbacks(periodicR); handler.removeCallbacks(accessoriesR); handler.removeCallbacks(appsRefreshR); handler.removeCallbacks(fgR)
         try { ctx.unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
         try { ctx.unregisterReceiver(packageReceiver) } catch (_: Throwable) {}
         try { ctx.unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         try { thermalListener?.let { pm.removeThermalStatusListener(it) } } catch (_: Throwable) {}
         thermalListener = null
+        ohbExec.shutdownNow()
     }
 
     // ---- latest-value map ---------------------------------------------------------------------
@@ -287,6 +304,28 @@ class TelemetryCollector(
             }
             if (ch) onChange()
         }
+    }
+
+    // ---- haptic accessories (OpenHaptic Bridge) -----------------------------------------------
+
+    private fun pollAccessories() {
+        if (ohbBusy) return
+        ohbBusy = true
+        try {
+            ohbExec.execute {
+                val list = try { OhbAccessories.fetch() } catch (_: Throwable) { null }
+                ohbBusy = false
+                handler.post { if (!stopped) applyAccessories(list) }
+            }
+        } catch (_: Throwable) { ohbBusy = false }   // executor shut down
+    }
+
+    /** Owner thread. null = OHB unreachable: known-absent, but only after 2 misses in a row (no flicker). */
+    private fun applyAccessories(list: List<Map<String, Any?>>?) {
+        if (list != null) {
+            ohbFails = 0
+            if (put("accessories", list)) onChange()
+        } else if (++ohbFails >= 2 && put("accessories", Absent)) onChange()
     }
 
     // ---- thermal headroom / rssi --------------------------------------------------------------
@@ -436,6 +475,8 @@ class TelemetryCollector(
 
     companion object {
         private const val PERIODIC_MS = 15_000L
+        private const val ACCESSORIES_MS = 5_000L
+        private const val ACCESSORIES_IDLE_MS = 30_000L   // screen off
         @Volatile private var instance: TelemetryCollector? = null
         @Volatile var a11yConnected = false
         @Volatile var a11yEvents = 0L
