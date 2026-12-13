@@ -427,6 +427,8 @@
                                           "headset_battery_criticalLevel":  30,
                                           "controllers_battery_warningLevel":  30,
                                           "controllers_battery_criticalLevel":  15,
+                                          "accessories_battery_warningLevel":  50,
+                                          "accessories_battery_criticalLevel":  20,
                                           "temperature_highLevel":  50,
                                           "temperature_warningLevel":  42,
                                           "cpu_temperature_highLevel":  85,

@@ -570,7 +570,8 @@ function Invoke-RouteCompaniontelemetry {
         # 256 KB, not 8 KB: a full push carries the installed-apps list, which on a headset with a
         # few hundred third-party packages is ~20-30 KB (measured 223 pkgs). An 8 KB cap 413'd every
         # push, so nothing was ever stored and the reporter never advanced past its full+apps resend.
-        $json = (Read-RequestBody -Request $request -Response $response -MaxBytes 262144) | ConvertFrom-Json
+        $rawBody = Read-RequestBody -Request $request -Response $response -MaxBytes 262144
+        $json = $rawBody | ConvertFrom-Json
         $serial = ([string]$json.serial).Trim()
         if (-not $serial) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'serial required' } -StatusCode 400
@@ -610,7 +611,11 @@ function Invoke-RouteCompaniontelemetry {
         foreach ($f in $wireFields) {
             $p = $json.PSObject.Properties[$f]
             if (-not $p) { continue }
-            if ($null -ne $p.Value) { $fields[$f] = $p.Value }
+            if ($f -eq 'accessories' -and $null -ne $p.Value) { $fields[$f] = @($p.Value) }
+            elseif ($null -ne $p.Value) { $fields[$f] = $p.Value }
+            # ConvertFrom-Json may turn an empty array into $null: [] (OHB running, nothing paired) must not
+            # be stored as the explicit null (OHB unreachable) that the same field also uses.
+            elseif ($f -eq 'accessories' -and $rawBody -match '"accessories"\s*:\s*\[') { $fields[$f] = @() }
             elseif ($proto -ge 2) { $fields[$f] = $null }      # explicit null = known absent (v2 only)
         }
         $ageMs = @{}

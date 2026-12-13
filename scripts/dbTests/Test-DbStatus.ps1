@@ -54,6 +54,8 @@ function Get-HeadsetSitePath          { param($Name, $Kind) return (Join-Path $g
 # Only for Get-HeadsetInfosCsvColumn, the single source of truth for the status
 # column set. Dot-sourcing defines functions; nothing here starts the monitor.
 . (Join-Path $modulesRoot 'headsets_monitoring.ps1')
+# Set-HeadsetAccessories / Get-HeadsetAccessories (haptic accessories, migration 012).
+. (Join-Path $modulesRoot 'openhaptic_bridge.ps1')
 
 function New-StatusSandbox {
     param([string]$Name = 'status')
@@ -553,6 +555,54 @@ Invoke-RegressionTest -Name 'the status change counter moves on every write, so 
         # file mtime. If an in-place update did not bump it, every poller would
         # serve the first reading forever.
         Assert-True ($v2 -gt $v1) 'an in-place status update bumps the counter'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
+    }
+}
+
+Invoke-RegressionTest -Name 'haptic accessories: replace-the-set writes, counter bump and battery history' -Test {
+    $sandbox = New-StatusSandbox -Name 'accessory'
+    try {
+        Add-Headset -IPAddress '10.0.0.1' -Name 'A' -Model 'Quest 3' -SerialNumber 'SER-A'
+        $id = Resolve-HeadsetIdByName -Name 'A'
+        Set-TestStatus -HeadsetId $id -Battery '80'
+        $vest = [PSCustomObject]@{ id = 'bhaptics:AA:BB:CC:00:00:01'; brand = 'bhaptics'; type = 'vest'; name = 'Vest'; model = 'X40'; serial = ''; connected = $true; battery = 70; zones = @('vest.front', 'vest.back') }
+        $gun  = [PSCustomObject]@{ id = 'protube:100000001'; brand = 'protube'; type = 'gun'; name = 'ProVolver'; model = ''; serial = ''; connected = $false; battery = $null; zones = @('gun.right') }
+
+        $v1 = Get-DbTableVersion -Name 'headset_status'
+        Set-HeadsetAccessories -HeadsetId $id -Accessories @($vest, $gun) -Source 'adb'
+        $v2 = Get-DbTableVersion -Name 'headset_status'
+        Add-TestEvidence ("headset_status counter {0} -> {1}" -f $v1, $v2)
+        Assert-True ($v2 -gt $v1) 'an accessory write bumps the headset_status counter (no new event name)'
+
+        $acc = Get-HeadsetAccessories -HeadsetId $id
+        Assert-Equal 2 (@($acc).Count) 'both accessories are listed'
+        $vestRow = @($acc | Where-Object { $_.id -eq 'bhaptics:AA:BB:CC:00:00:01' })[0]
+        Assert-Equal 2 (@($vestRow.zones).Count) 'zones come back as an array'
+        Assert-Equal 70 ([int]$vestRow.battery) 'battery stored'
+
+        # History: numeric battery only. The accessory without a level has no sample.
+        $n1 = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01';")
+        $n2 = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:protube:100000001';")
+        Assert-Equal 1 $n1 'the vest battery was sampled on insert'
+        Assert-Equal 0 $n2 'an accessory without a battery level is not sampled'
+
+        # Replace: the vest drops to 40, the gun leaves the set.
+        $vest.battery = 40
+        Set-HeadsetAccessories -HeadsetId $id -Accessories @($vest) -Source 'adb'
+        $acc = Get-HeadsetAccessories -HeadsetId $id
+        Assert-Equal 1 (@($acc).Count) 'the unlisted accessory was deleted'
+        $last = [double](Invoke-DbScalar -Sql "SELECT value FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01' ORDER BY ts DESC LIMIT 1;")
+        Assert-Equal 40 $last 'the battery change was sampled'
+
+        # OHB unreachable or headset offline: rows go, history stays.
+        Set-HeadsetAccessories -HeadsetId $id -Accessories $null
+        Assert-Equal 0 (@(Get-HeadsetAccessories -HeadsetId $id).Count) 'no accessory left'
+        $kept = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01';")
+        Assert-True ($kept -ge 1) 'the history stays after the rows are removed'
+        Assert-Equal 'bhaptics:AA:BB:CC:00:00:01' (Get-HeadsetAccessoryLabel -HeadsetId $id -AccessoryId 'bhaptics:AA:BB:CC:00:00:01') 'label falls back to the id'
+        Assert-True ($null -ne (Get-HeadsetMetricInfo -HeadsetId $id -Metric 'acc:protube:1')) 'an acc: key is a known metric'
+        Assert-True ($null -eq (Get-HeadsetMetricInfo -HeadsetId $id -Metric 'acc:../x')) 'a malformed acc: key is rejected'
     } finally {
         Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
     }

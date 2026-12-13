@@ -753,7 +753,7 @@ function Start-VRMonitor {
             # companion_api.ps1 (ADR-0043): Resolve-HeadsetInfoSource / Get-CompanionTelemetry /
             # Set-HeadsetInfoFromCompanion, so a headset whose info source is the companion is
             # filled from the pushed values and the per-cycle ADB telemetry reads are skipped.
-            foreach ($mod in @("logging.ps1","config_files_loader.ps1","utils.ps1","wifi_store.ps1","network_scanner.ps1","adb_transport.ps1","adb_wifi_modes.ps1","adb_telemetry.ps1","adb_apps.ps1","adb_device_settings.ps1","database.ps1","usb_manager.ps1","headset_diag.ps1","companion_api.ps1","companion_probes.ps1","headsets_monitoring.ps1")) {
+            foreach ($mod in @("logging.ps1","config_files_loader.ps1","utils.ps1","wifi_store.ps1","network_scanner.ps1","adb_transport.ps1","adb_wifi_modes.ps1","adb_telemetry.ps1","adb_apps.ps1","adb_device_settings.ps1","database.ps1","usb_manager.ps1","headset_diag.ps1","companion_api.ps1","companion_probes.ps1","openhaptic_bridge.ps1","headsets_monitoring.ps1")) {
                 $f = Join-Path $modPath $mod
                 if (Test-Path -LiteralPath $f) { . $f }
             }
@@ -820,6 +820,8 @@ function Start-VRMonitor {
             # Companion report-target push cadence (ADR-0043): tell the companion where to POST.
             $nextReportAt     = [datetime]::MinValue
             $nextGapAt        = [datetime]::MinValue
+            # Haptic accessories read from OpenHaptic Bridge over ADB (companion push not carrying them).
+            $nextAccAt        = [datetime]::MinValue
             # Companion boot ADB mode delivery (Sync-CompanionBootMode): stamp memo + backoff.
             $bootModeState    = @{}
             $blackState      = @{}
@@ -1132,6 +1134,17 @@ function Start-VRMonitor {
                                     } catch { }
                                 }
 
+                                # --- Haptic accessories (OpenHaptic Bridge): over ADB only when the companion
+                                # push does not carry them. At most every refresh_timer; an unreachable
+                                # OHB (not installed / not running) is retried every 30 s. ---
+                                if (-not ($companionActive -and ($freshSet -contains 'accessories')) -and [datetime]::Now -ge $nextAccAt -and (Get-Command Get-OpenHapticAccessories -ErrorAction SilentlyContinue)) {
+                                    $accRead = $null
+                                    try { $accRead = Get-OpenHapticAccessories -Device $device } catch { $accRead = $null }
+                                    $nextAccAt = [datetime]::Now.AddSeconds($(if ($null -eq $accRead) { 30 } else { 5 }))
+                                    $workingInfo.Accessories       = $accRead
+                                    $workingInfo.AccessoriesSource = 'adb'
+                                }
+
                                 # --- Stage 3: foreground app + installed-apps cache ---
                                 # Skipped when companion-fed (ADR-0043): the foreground app is already
                                 # set from the push and the apps list is ingested by the telemetry
@@ -1194,6 +1207,7 @@ function Start-VRMonitor {
                         if ($gapSource) { $workingInfo.ChargingWattage = "-" }
                         if ($gapBattW)  { $workingInfo.BatteryPower = "-" }
                         if ($gapFg)   { $workingInfo.RunningApp = "-"; $workingInfo.RunningAppIcon = "" }
+                        if ($freshSet -notcontains 'accessories') { $workingInfo.Accessories = $null; $workingInfo.AccessoriesSource = '' }
                     } elseif (-not $workingInfo.ADBWifi) {
                         $pollDeviceCache.Clear()
                         $workingInfo.Battery              = "-"
@@ -1215,6 +1229,8 @@ function Start-VRMonitor {
                         $workingInfo.SerialNumber           = "-"
                         $workingInfo.RunningApp             = "-"
                         $workingInfo.RunningAppIcon         = ""
+                        $workingInfo.Accessories            = $null
+                        $workingInfo.AccessoriesSource      = ""
                     }
 
                     # Publish a COPY: the main loop takes this object by reference and re-stamps
@@ -1233,6 +1249,10 @@ function Start-VRMonitor {
                 if ($remainMs -gt 0) { Start-Sleep -Milliseconds $remainMs }
             }
             } finally {
+                # Drop the OpenHaptic Bridge adb forwards this runspace created (headset removed, monitor stopped).
+                if (Get-Command Clear-OpenHapticForwards -ErrorAction SilentlyContinue) {
+                    try { Clear-OpenHapticForwards } catch { }
+                }
                 if (Get-Command Close-DbConnection -ErrorAction SilentlyContinue) {
                     try { Close-DbConnection } catch { }
                 }
@@ -1936,7 +1956,7 @@ function Start-VRMonitor {
                 # more but stay in the fingerprint: they gate the Update-HeadsetField write-back
                 # and the Set-HeadsetIdentity queueing in the block below.
                 $fp = ($knownHeadsetsInfo | ForEach-Object {
-                    "$($_.ID)|$($_.Ping)|$($_.ADBWifi)|$($_.Battery)|$($_.Charging)|$($_.ChargingWattage)|$($_.BatteryPower)|$($_.Temp)|$($_.CpuTemp)|$($_.GpuTemp)|$($_.SkinTemp)|$($_.BatteryControllerLeft)|$($_.BatteryControllerRight)|$($_.PowerState)|$($_.TimeRemainingMin)|$($_.AdbTransport)|$($_.AdbWifiMode)|$($_.SCRCPY)|$($_.Brand)|$($_.Model)|$($_.SerialNumber)|$($_.RunningApp)"
+                    "$($_.ID)|$($_.Ping)|$($_.ADBWifi)|$($_.Battery)|$($_.Charging)|$($_.ChargingWattage)|$($_.BatteryPower)|$($_.Temp)|$($_.CpuTemp)|$($_.GpuTemp)|$($_.SkinTemp)|$($_.BatteryControllerLeft)|$($_.BatteryControllerRight)|$($_.PowerState)|$($_.TimeRemainingMin)|$($_.AdbTransport)|$($_.AdbWifiMode)|$($_.SCRCPY)|$($_.Brand)|$($_.Model)|$($_.SerialNumber)|$($_.RunningApp)|$(Get-HeadsetAccessorySignature -Accessories $_.Accessories -Source $_.AccessoriesSource)"
                 }) -join '~'
 
                 if ($fp -ne $lastFingerprint -and $knownHeadsets.Count -gt 0) {
@@ -2077,6 +2097,8 @@ function Start-VRMonitor {
                         } catch {
                             Write-Log ("VRMonitor: live status write failed - " + $_.Exception.Message) -Level WARNING
                         }
+                        # Haptic accessories live in their own table (migration 012); only changed sets are written.
+                        Sync-HeadsetAccessories -Infos $knownHeadsetsInfo
 
                         # Own guard: an overlay write failure must not skip the kiosk snapshot below.
                         $tickErrors['monitoring overlay update'] = $null
@@ -2487,6 +2509,24 @@ function Get-HeadsetMetricDefinition {
 
 <#
 .SYNOPSIS
+    Label, unit and kind of one metric of a headset, $null when the key is unknown.
+.DESCRIPTION
+    The keys of Get-HeadsetMetricDefinition, plus 'acc:<accessory_id>' (battery of a haptic
+    accessory, labelled with its name). Returns @{ Label; Unit; IsPercent }.
+.EXAMPLE
+    (Get-HeadsetMetricInfo -HeadsetId 3 -Metric 'acc:protube:557300238').Label
+#>
+function Get-HeadsetMetricInfo {
+    param([Parameter(Mandatory = $true)][int]$HeadsetId, [string]$Metric)
+    $defs = Get-HeadsetMetricDefinition
+    if ($Metric -and $defs.Contains($Metric)) { return $defs[$Metric] }
+    $accId = Test-AccessoryMetricKey -Metric $Metric
+    if ($accId) { return @{ Label = (Get-HeadsetAccessoryLabel -HeadsetId $HeadsetId -AccessoryId $accId); Unit = '%'; IsPercent = $true } }
+    return $null
+}
+
+<#
+.SYNOPSIS
     Samples of one metric for one headset over a time window, oldest first.
 .DESCRIPTION
     The shared backend behind the metric-history graph: the web API
@@ -2509,7 +2549,7 @@ function Get-HeadsetMetricDefinition {
 .PARAMETER HeadsetId
     Permanent headset id (ADR-0016). Not the name, not the address.
 .PARAMETER Metric
-    One of the keys of Get-HeadsetMetricDefinition. Anything else returns @().
+    One of the keys of Get-HeadsetMetricDefinition, or 'acc:<accessory_id>'. Anything else returns @().
 .PARAMETER Hours
     Size of the window ending now, in hours. Clamped to 0.25 .. the retention
     period (never below 168, so the four fixed windows always work).
@@ -2530,7 +2570,7 @@ function Get-MetricHistory {
     # Whitelist, not a pass-through: @metric reaches a query, and an unknown key
     # would silently return an empty graph rather than saying anything.
     $defs = Get-HeadsetMetricDefinition
-    if (-not $defs.Contains($Metric)) { return @() }
+    if (-not $defs.Contains($Metric) -and -not (Test-AccessoryMetricKey -Metric $Metric)) { return @() }
 
     # Clamp rather than reject: this is a display window, and a caller asking for
     # something silly should get a sane graph, not an error page. The ceiling
@@ -2645,6 +2685,10 @@ function New-DefaultHeadsetInfo {
         SerialNumber     = "-"
         RunningApp       = "-"
         RunningAppIcon   = ""
+        # Haptic accessories (OpenHaptic Bridge): $null = unreachable, @() = none paired, else a list of
+        # accessory objects; not a status column (own table, see Sync-HeadsetAccessories).
+        Accessories       = $null
+        AccessoriesSource = ""
     }
 }
 

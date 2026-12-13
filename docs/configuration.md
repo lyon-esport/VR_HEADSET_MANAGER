@@ -140,6 +140,7 @@ Alert thresholds used by the web UI and the OBS overlays:
 |---|---|
 | `headset_battery_warningLevel` / `criticalLevel` | 40 / 30 % |
 | `controllers_battery_warningLevel` / `criticalLevel` | 30 / 15 % |
+| `accessories_battery_warningLevel` / `criticalLevel` | 50 / 20 % (haptic accessories, see [Monitoring](web-interface.md#monitoring)) |
 | `temperature_highLevel` | 50 °C |
 | `temperature_warningLevel` | 42 °C |
 | `cpu_temperature_warningLevel` / `cpu_temperature_highLevel` | 75 / 85 °C |

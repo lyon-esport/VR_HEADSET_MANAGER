@@ -89,6 +89,8 @@ function Update-HeadsetMonitoringFile {
             headset_battery_criticalLevel    = $global:Monitoring_headset_battery_criticalLevel
             controllers_battery_warningLevel  = $global:Monitoring_controllers_battery_warningLevel
             controllers_battery_criticalLevel = $global:Monitoring_controllers_battery_criticalLevel
+            accessories_battery_warningLevel  = $global:Monitoring_accessories_battery_warningLevel
+            accessories_battery_criticalLevel = $global:Monitoring_accessories_battery_criticalLevel
             running_app     = if ($headset.RunningApp) { $headset.RunningApp } else { "-" }
             running_app_icon = if ($headset.RunningAppIcon) { $headset.RunningAppIcon } else { "" }
             power_state     = if ($headset.PowerState -and $headset.PowerState -ne "-") { $headset.PowerState } else { "" }
@@ -135,6 +137,8 @@ function Update-HeadsetMonitoringFile {
             headset_battery_criticalLevel    = $global:Monitoring_headset_battery_criticalLevel
             controllers_battery_warningLevel  = $global:Monitoring_controllers_battery_warningLevel
             controllers_battery_criticalLevel = $global:Monitoring_controllers_battery_criticalLevel
+            accessories_battery_warningLevel  = $global:Monitoring_accessories_battery_warningLevel
+            accessories_battery_criticalLevel = $global:Monitoring_accessories_battery_criticalLevel
             running_app        = "-"
             running_app_icon   = ""
             power_state        = ""

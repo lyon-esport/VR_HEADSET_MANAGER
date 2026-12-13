@@ -131,7 +131,7 @@ Invoke-RegressionTest -Name 'Initialize-Database -Role Main creates the full sch
             'schema_version','db_versions','headsets','headset_status','metric_history','firmware_history',
             'kiosks','kiosk_status','kiosk_agent_reports','kiosk_commands','kiosk_autoadd_ignore',
             'discovered_headsets','headset_discovery_ignore','app_catalog','headset_installed_apps',
-            'headset_favorite_apps','headset_timers','vqa_history','app_kv'
+            'headset_favorite_apps','headset_timers','vqa_history','app_kv','headset_accessory'
         )
         $actual = @(Invoke-DbQuery -Sql "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;" | ForEach-Object { $_.name })
         Add-TestEvidence ("tables: {0}" -f ($actual -join ', '))
