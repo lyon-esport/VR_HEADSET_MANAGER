@@ -168,7 +168,9 @@ $r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; 
 $doc = Get-DbKeyValue -Key 'companion_telemetry_4'
 Assert-Case 'accessories: a one-element list is stored as an array' ($r.Code -eq 200 -and @($doc.accessories).Count -eq 1 -and $doc.accessories[0].id -eq 'protube:100000001' -and @($doc.accessories[0].zones).Count -eq 1)
 $ct = Get-CompanionTelemetry -HeadsetId 4
-$info = [PSCustomObject]@{ Accessories = $null; AccessoriesSource = '' }
+# Full info shape: the stored document still carries battery = 55 from an earlier push, and a record
+# without Battery makes Set-HeadsetInfoFromCompanion throw (swallowed) before it reaches accessories.
+$info = [PSCustomObject]@{ Battery = '-'; Charging = $false; ChargingWattage = '-'; BatteryPower = '-'; Temp = '-'; CpuTemp = '-'; GpuTemp = '-'; SkinTemp = '-'; BatteryControllerLeft = '-'; BatteryControllerRight = '-'; Accessories = $null; AccessoriesSource = '' }
 Set-HeadsetInfoFromCompanion -Info $info -Telemetry $ct
 Assert-Case 'accessories: record carries the normalised list' (@($info.Accessories).Count -eq 1 -and $info.Accessories[0].type -eq 'gun' -and $info.Accessories[0].battery -eq 64 -and $info.Accessories[0].serial -eq '' -and $info.AccessoriesSource -eq 'companion')
 $script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)

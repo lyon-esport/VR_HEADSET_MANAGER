@@ -597,7 +597,10 @@ Invoke-RegressionTest -Name 'haptic accessories: replace-the-set writes, counter
 
         # OHB unreachable or headset offline: rows go, history stays.
         Set-HeadsetAccessories -HeadsetId $id -Accessories $null
-        Assert-Equal 0 (@(Get-HeadsetAccessories -HeadsetId $id).Count) 'no accessory left'
+        # Get-HeadsetAccessories always returns an array (unary comma, for JSON): assign it, do not wrap it in @().
+        $acc = Get-HeadsetAccessories -HeadsetId $id
+        Assert-True ($null -ne $acc) 'an empty set is still an array, not $null'
+        Assert-Equal 0 $acc.Count 'no accessory left'
         $kept = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01';")
         Assert-True ($kept -ge 1) 'the history stays after the rows are removed'
         Assert-Equal 'bhaptics:AA:BB:CC:00:00:01' (Get-HeadsetAccessoryLabel -HeadsetId $id -AccessoryId 'bhaptics:AA:BB:CC:00:00:01') 'label falls back to the id'
