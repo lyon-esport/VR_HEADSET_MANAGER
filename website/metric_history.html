@@ -188,7 +188,14 @@
     var params    = new URLSearchParams(location.search);
     var headsetId = parseInt(params.get('id'), 10) || 0;
     var metric    = params.get('metric') || 'battery';
-    if (MetricChart.metricKeys().indexOf(metric) === -1) metric = 'battery';
+    // 'acc:<accessory id>' is a valid metric on top of the fixed ones. The chip that links here
+    // passes the accessory's friendly name as &label=, so the page needs no extra lookup.
+    var accLabel  = params.get('label') || '';
+    if (MetricChart.isAccessoryMetric(metric) && /^acc:[a-z]+:[A-Za-z0-9:_-]{1,64}$/.test(metric)) {
+      MetricChart.setMetricLabel(metric, accLabel);
+    } else if (MetricChart.metricKeys().indexOf(metric) === -1) {
+      metric = 'battery';
+    }
 
     // 'all' is a window like any other here; the server resolves it to the live
     // retention period and echoes back the numeric hours it used.
@@ -240,6 +247,7 @@
     // Kept in the address bar so a view is linkable and survives a reload.
     function syncUrl() {
       var q = '?id=' + headsetId + '&metric=' + encodeURIComponent(metric) + '&hours=' + win;
+      if (MetricChart.isAccessoryMetric(metric) && accLabel) q += '&label=' + encodeURIComponent(accLabel);
       history.replaceState(null, '', location.pathname + q);
     }
 
@@ -275,8 +283,11 @@
     }
 
     function renderMetricSelect() {
+      // An accessory metric is not in the fixed list: add it so the dropdown shows what is open.
+      var keys = MetricChart.metricKeys();
+      if (MetricChart.isAccessoryMetric(metric)) keys = keys.concat([metric]);
       document.getElementById('metric-select').innerHTML =
-        MetricChart.metricKeys().map(function (k) {
+        keys.map(function (k) {
           return '<option value="' + k + '"' + (k === metric ? ' selected' : '') + '>' +
                  esc(MetricChart.metricDef(k).label) + '</option>';
         }).join('');

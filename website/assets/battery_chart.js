@@ -96,6 +96,26 @@
     }
   };
 
+  /* Haptic accessories (OpenHaptic Bridge) are not a fixed key: each paired device records
+   * under 'acc:<accessory id>' (migration 012). They share one definition, built on demand,
+   * and only the label differs - so they never appear in metricKeys() and the metric
+   * dropdown adds the open one itself. */
+  var ACC_PREFIX = 'acc:';
+  var ACC_DEF = {
+    label: 'Accessory', unit: '%', dir: 'low-bad', scale: [0, 100], dp: 0,
+    cfgWarn: 'accessories_battery_warningLevel', cfgCrit: 'accessories_battery_criticalLevel',
+    warn: 50, crit: 20
+  };
+  var accLabels = {};   // 'acc:<id>' -> friendly name, learned from the page URL / the API
+
+  function isAccessoryMetric(key) {
+    return typeof key === 'string' && key.indexOf(ACC_PREFIX) === 0 && key.length > ACC_PREFIX.length;
+  }
+
+  function setMetricLabel(key, label) {
+    if (isAccessoryMetric(key) && label) accLabels[key] = String(label);
+  }
+
   var DEFAULT_METRIC = 'battery';
 
   // Retention period in hours, from config. metric_history.html uses it to decide
@@ -103,6 +123,12 @@
   var retentionHours = 24;
 
   function metricDef(key) {
+    if (isAccessoryMetric(key)) {
+      var def = {};
+      for (var p in ACC_DEF) def[p] = ACC_DEF[p];
+      def.label = accLabels[key] || key.slice(ACC_PREFIX.length);
+      return def;
+    }
     return METRICS[key] || METRICS[DEFAULT_METRIC];
   }
 
@@ -122,7 +148,7 @@
    * rather than adding a third reading. Temperature is a NEW reading with no such
    * legacy, so it uses the plain >= on both bands. */
   function setThresholds(metric, t) {
-    var d = METRICS[metric];
+    var d = metric === 'acc' ? ACC_DEF : METRICS[metric];
     if (!d || !t) return;
     var w = parseFloat(t.warning);
     var c = parseFloat(t.critical);
@@ -140,6 +166,7 @@
       .then(function (cfg) {
         var t = cfg && cfg.Monitoring && cfg.Monitoring.thresholds;
         if (t) {
+          setThresholds('acc', { warning: t[ACC_DEF.cfgWarn], critical: t[ACC_DEF.cfgCrit] });
           metricKeys().forEach(function (k) {
             var d = METRICS[k];
             if (!d.cfgWarn) return;   // neutral metric, no bands to fill
@@ -470,6 +497,8 @@
     metrics: METRICS,
     metricKeys: metricKeys,
     metricDef: metricDef,
+    isAccessoryMetric: isAccessoryMetric,
+    setMetricLabel: setMetricLabel,
     setThresholds: setThresholds,
     loadThresholds: loadThresholds,
     getThresholds: function (metric) {

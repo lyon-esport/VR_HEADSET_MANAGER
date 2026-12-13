@@ -11,6 +11,7 @@
   <script src="assets/topbar.js"></script>
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
+  <script src="assets/accessories.js"></script>
   <style>
     /* --------- Configuration --------------------------------------------------------------------------------------------------------------------------------------------------------------------- */
     :root {
@@ -239,6 +240,19 @@
       text-overflow: ellipsis;
     }
     .running-app:empty { display: none; }
+
+    /* Haptic accessory chips - bottom-left of a streaming tile (a no-stream tile already shows
+       them in its status overlay, which fills the cell). Scaled with the cell like the badge above. */
+    .cell-accessories {
+      position: absolute;
+      left: 1.2%; bottom: 1.2%;
+      z-index: 15;
+      max-width: 60%;
+    }
+    .cell-accessories .acc-row { font-size: max(10px, 1.5cqw); }
+    .cell-accessories:empty { display: none; }
+    .cell.no-stream .cell-accessories,
+    .status-hidden .cell-accessories { display: none !important; }
     .running-app.hidden { display: none; }
 
     /* Cell action buttons - top-right corner */
@@ -1240,12 +1254,15 @@
               black:      !!item.capture_black,
               adb:        item.adb,
               record:     !!item.record,
-              runningApp: item.running_app || ''
+              runningApp: item.running_app || '',
+              id:         item.id,
+              accessories: item.accessories
             };
             autoRestartState[item.display_name] = item.scrcpy_auto_restart;
           });
           headsetStatus = newStatus;
           updateRunningApps();
+          updateAccessories();
           if (!initialFilterApplied) {
             initialFilterApplied = true;
             if (filterIds.length) {
@@ -1304,6 +1321,16 @@
         }
         el.querySelector('.running-app-name').textContent = displayName;
         el.classList.remove('hidden');
+      });
+    }
+
+    // ------ Haptic accessory chips (shared helper: assets/accessories.js) ------------------------------------------------
+    // innerHTML is only rewritten when the markup changed, so a 5 s poll does not churn the DOM.
+    function updateAccessories() {
+      document.querySelectorAll('[data-accessories-cell]').forEach(function(el) {
+        var st   = headsetStatus[el.dataset.accessoriesCell] || {};
+        var html = Accessories.render(st.accessories, { headsetId: st.id });
+        if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
       });
     }
 
@@ -1873,6 +1900,7 @@
           '</button>' +
         '</div>' +
         '<div class="running-app hidden" data-running-app="' + dn + '"><span class="running-app-name"></span></div>' +
+        '<div class="cell-accessories" data-accessories-cell="' + dn + '"></div>' +
         '<div class="timer-overlay" data-timer-cell="' + id + '"></div>' +
         '<button class="cell-timer-btn" data-timer-cell="' + id + '" title="Start timer (long press: reset)" aria-label="Timer control">' +
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
@@ -2153,7 +2181,8 @@
             return Promise.all([pollHeadsetsStatus(), refreshLoadTier(), refreshCaptureMode()]);
           }, { intervalMs: function() { return captureStarting() ? FAST_STATUS_MS : nextStatusDelay(); } });
         }
-        refreshLoadTier().finally(startStatusLoop);
+        Accessories.bindClicks();
+        Promise.all([refreshLoadTier(), Accessories.loadThresholds()]).finally(startStatusLoop);
         // Push (ADR-0020): a status write (scrcpy started/stopped, ADB up/down) re-runs the
         // status fetch at once, so a cell loads its video as soon as scrcpy runs. The loop
         // above stays as the fallback when the push channel is unavailable.
