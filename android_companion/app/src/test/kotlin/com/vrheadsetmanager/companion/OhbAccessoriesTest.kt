@@ -39,6 +39,15 @@ class OhbAccessoriesTest {
         assertEquals(listOf("gun.right"), gun["zones"])
     }
 
+    /** Devices untested on hardware (Tactosy hands/feet/arms, Tactal, OWO): passed through as-is, aliases are the server's job. */
+    @Test fun untestedDevices() {
+        val l = OhbAccessories.parse(fixture("synthetic_untested_devices.json"))!!
+        assertEquals(listOf("bhaptics:arm.right", "bhaptics:foot.right", "bhaptics:hand.left", "bhaptics:head", "owo:jacket"), l.map { it["id"] })
+        assertEquals("face", l[3]["type"]); assertEquals(55, l[3]["battery"])
+        assertEquals("owo", l[4]["brand"]); assertNull(l[4]["battery"]); assertEquals(true, l[4]["connected"])
+        assertEquals(12, l[1]["battery"]); assertEquals("AA:BB:CC:00:00:11", l[2]["address"])
+    }
+
     @Test fun emptyIsRunningWithNothingPaired() {
         assertEquals(emptyList<Map<String, Any?>>(), OhbAccessories.parse(fixture("synthetic_empty.json")))
     }

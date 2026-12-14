@@ -54,6 +54,9 @@ function ConvertTo-HeadsetAccessory {
     if ($id -notmatch $script:OhbIdPattern) { return $null }
     $type = (([string](& $get 'type')).Trim()).ToLowerInvariant()
     if ($type -notmatch '^[a-z]{1,16}$') { $type = 'unknown' }
+    # Aliases onto the icon set: Tactal / TactVisor report 'face', OWO and others may say 'jacket', gloves 'glove'.
+    $typeAlias = @{ face = 'head'; jacket = 'vest'; glove = 'hand'; forearm = 'arm' }
+    if ($typeAlias.ContainsKey($type)) { $type = $typeAlias[$type] }
     $cv = & $get 'connected'
     $connected = (($cv -is [bool]) -and $cv) -or (($cv -is [string]) -and $cv -eq 'true')
     $battery = $null

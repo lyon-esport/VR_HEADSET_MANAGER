@@ -47,8 +47,11 @@
     });
   }
 
+  // Same aliases as ConvertTo-HeadsetAccessory (server), for data stored before they existed.
+  var TYPE_ALIAS = { face: 'head', jacket: 'vest', glove: 'hand', forearm: 'arm' };
+
   function iconSvg(type) {
-    var body = ICONS[type] || ICONS.unknown;
+    var body = ICONS[TYPE_ALIAS[type] || type] || ICONS.unknown;
     return '<svg class="acc-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
   }

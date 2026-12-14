@@ -1,0 +1,7 @@
+{"devices":[
+{"id":"bhaptics:hand.left","brand":"bhaptics","type":"hand","name":"Tactosy for Hands L","model":"Tactosy for Hands","serial":null,"address":"AA:BB:CC:00:00:11","connected":true,"battery":77,"maxPower":100,"zones":["hand.left"]},
+{"id":"bhaptics:foot.right","brand":"bhaptics","type":"foot","name":"Tactosy for Feet R","model":"Tactosy for Feet","serial":null,"address":"AA:BB:CC:00:00:12","connected":true,"battery":12,"maxPower":100,"zones":["foot.right"]},
+{"id":"bhaptics:arm.right","brand":"bhaptics","type":"arm","name":"Tactosy2 R","model":"Tactosy2","serial":null,"address":"AA:BB:CC:00:00:13","connected":false,"battery":null,"maxPower":100,"zones":["arm.right"]},
+{"id":"bhaptics:head","brand":"bhaptics","type":"face","name":"Tactal","model":"Tactal","serial":null,"address":"AA:BB:CC:00:00:14","connected":true,"battery":55,"maxPower":100,"zones":["head"]},
+{"id":"owo:jacket","brand":"owo","type":"jacket","name":"OWO Skin","model":"OWO","serial":null,"address":null,"connected":true,"battery":null,"maxPower":100,"zones":[]}
+]}

@@ -204,6 +204,16 @@ $pos = ConvertTo-HeadsetAccessoryList -Raw @(
 )
 Assert-Case 'accessories: two vests with one OHB id are keyed by address, dotted ids kept' (@($pos).Count -eq 3 -and $pos[0].id -eq 'bhaptics:AA:BB:CC:00:00:01' -and $pos[1].id -eq 'bhaptics:AA:BB:CC:00:00:03' -and $pos[2].id -eq 'bhaptics:arm.left')
 Assert-Case 'accessories: a dotted id is a valid metric key' ((Test-AccessoryMetricKey -Metric 'acc:bhaptics:arm.left') -eq 'bhaptics:arm.left')
+# Devices untested on hardware (Tactosy hands/feet/arms, Tactal, OWO): synthetic OHB shapes, type aliases.
+$untested = ConvertTo-HeadsetAccessoryList -Raw @(
+    [PSCustomObject]@{ id = 'bhaptics:hand.left'; brand = 'bhaptics'; type = 'hand'; name = 'Tactosy for Hands L'; address = 'AA:BB:CC:00:00:11'; connected = $true; battery = 77 },
+    [PSCustomObject]@{ id = 'bhaptics:foot.right'; brand = 'bhaptics'; type = 'foot'; name = 'Tactosy for Feet R'; address = 'AA:BB:CC:00:00:12'; connected = $true; battery = 12 },
+    [PSCustomObject]@{ id = 'bhaptics:head'; brand = 'bhaptics'; type = 'face'; name = 'Tactal'; address = 'AA:BB:CC:00:00:14'; connected = $true; battery = 55 },
+    [PSCustomObject]@{ id = 'owo:jacket'; brand = 'owo'; type = 'jacket'; name = 'OWO Skin'; address = $null; connected = $true; battery = $null }
+)
+$byName = @{}; foreach ($a in $untested) { $byName[$a.name] = $a }
+Assert-Case 'accessories: Tactosy hands/feet keep their type and are keyed by address' ($byName['Tactosy for Hands L'].type -eq 'hand' -and $byName['Tactosy for Hands L'].id -eq 'bhaptics:AA:BB:CC:00:00:11' -and $byName['Tactosy for Feet R'].type -eq 'foot')
+Assert-Case 'accessories: Tactal face -> head, OWO jacket -> vest with no battery' ($byName['Tactal'].type -eq 'head' -and $byName['OWO Skin'].type -eq 'vest' -and $byName['OWO Skin'].id -eq 'owo:jacket' -and $null -eq $byName['OWO Skin'].battery -and $byName['OWO Skin'].connected)
 $none = ConvertTo-HeadsetAccessoryList -Raw @()
 Assert-Case 'accessories: an empty list stays an array, not $null' ($null -ne $none -and @($none).Count -eq 0)
 Assert-Case 'accessories: metric key check' ((Test-AccessoryMetricKey -Metric 'acc:protube:100000001') -eq 'protube:100000001' -and -not (Test-AccessoryMetricKey -Metric 'acc:../x') -and -not (Test-AccessoryMetricKey -Metric 'battery'))
