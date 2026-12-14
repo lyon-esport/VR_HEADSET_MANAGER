@@ -59,9 +59,39 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
 | `GET /api/voice/state` | fast | Active operators, listens, pushes. |
-| `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports. |
+| `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`<scheme>://<host>:<webrtc port>`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
 
 Bad input answers 400, an unknown group 404, push to talk disabled 409.
+
+## Talk page
+
+`/vrhm_talk.html` (menu Config > Talk; files `website\vrhm_talk.html` and `website\assets\vrhm_talk.js`, vanilla JavaScript, no library). Made for a tablet first, dark and light theme like the other pages.
+
+* **Operator name** (kept in the browser, `localStorage`): same normalisation as `ConvertTo-VoiceOperatorPath`; the page shows the resulting path `ptt/op-<name>`. Two operators need two different names (a second publisher on the same path is refused by MediaMTX and the page keeps retrying).
+* **Groups as blocks**: one card per voice group (name, colour, rename by clicking the name, delete) and a pool of unassigned headsets. Tiles are moved with the mouse, a finger or a pen (Pointer Events): drag a tile to another block = move; **Ctrl + drop** (desktop) or **long press then drag** (touch, the handle turns green) = copy, so a headset can be in several groups; drop on the Unassigned pool = remove from the group. On a touch screen the whole tile header row (grip and name) starts a drag; scroll the page from the block body or the empty areas. Each tile also has a menu (three dots) with one checkbox per group, for keyboards and as a touch fallback. Every change is saved at once through `/api/voice/groups*`; other operators see it within 10 s.
+* **Talk buttons**: one per block, one for all headsets, one per tile. *Hold* mode: pressed = talking, released (or pointer cancelled, window blur, page hidden) = stopped. *Latch* mode: one press starts, the next stops; the default comes from `PTT.latch_mode` and the checkbox on the page overrides it for this browser. The configured hotkey (default Space) talks to the last target used and is ignored while typing in a field.
+* **Voice publishing**: after the user presses *Enable microphone* the page opens the microphone (echo cancellation, noise suppression and automatic gain on) and publishes it with WHIP to `ptt/op-<name>`. The connection stays open and the audio track is only enabled while talking, so a press has no connection delay. The WHIP/WHEP session resource (`Location` header) is deleted when the connection is closed or the page is left. A signalling request is abandoned after 6 s. A lost connection is re-opened with a growing delay (1, 2, 4, 8, 15 s). `POST /api/voice/ptt/start` is sent on the press and `/ptt/stop` on the release, in order (a quick tap never sends the stop before the start); after a failed or timed-out start the stop is sent again 2 s later. A latched talk survives a focus change but not a hidden tab or a closed page.
+* **Status**: `GET /api/voice/state` every second shows who talks to which target (several operators can talk at once) and which headsets are listened to; tiles and buttons addressed by another operator get a red frame.
+* **Listen**: the *Listen* button of a tile calls `POST /api/voice/listen` (about 5 s) then plays `mic/<headset>` with WHEP in an `<audio>` element, with a level meter (WebAudio analyser). A listen started by another operator shows *Hear here* (plays it locally without restarting it). Stopping a listen stops it for everybody. While this operator talks the local playback is muted (checkbox *Mute players' voices while I talk*, on by default) to avoid feedback.
+* **STOP ALL** calls `/api/voice/stop-all` and also closes the local listens.
+* Texts: English defaults are in `vrhm_talk.js`; the `Voice.Talk` translation group is sent by `GET /api/voice/config` (`texts`) and overrides them.
+
+### WebRTC, MediaMTX and HTTPS
+
+* The generated `mediamtx.yml` already enables WebRTC (`webrtc: true`, `webrtcAddress` and the UDP mux on `mediamtx.webrtc_port`), which serves both WHIP (publish) and WHEP (play). Nothing was added to the generator: MediaMTX answers CORS with `*` by default, so the page (served by the VRHM web server) can call the WebRTC port of the same PC directly, and `ptt/*` / `mic/*` are accepted by the `all_others` path (streaming capture modes; `LocalWindow` has no such path and push to talk is refused there anyway).
+* The page reads the base URL from `GET /api/voice/config` (`whipBaseUrl` / `whepBaseUrl`: the host the browser reached the server on plus the configured WebRTC port) and never hardcodes a port. The scheme follows the page (https when the page is https); MediaMTX would then also need a TLS certificate and key on its WebRTC listener (`webrtcEncryption`), which VRHM does not generate yet, so HTTPS is not usable end to end today. The WebRTC port (TCP and UDP) must be reachable from the tablet: the application's firewall step already opens it with the other MediaMTX ports.
+* **The microphone needs a secure context.** Browsers only expose `navigator.mediaDevices` on HTTPS pages and on `localhost`. A tablet that opens `http://<LAN IP>:<port>/vrhm_talk.html` without preparation therefore **cannot publish a voice**: the page shows a banner saying so; groups, buttons and listening still work. HTTPS is not provided in v1 (local, trusted network only). Supported v1 setups:
+  * **On the VRHM PC:** open `http://localhost:<web port>/vrhm_talk.html` (any recent Chrome / Edge / Firefox). Nothing to configure.
+  * **On an Android phone or tablet (Chrome):** mark the VRHM origins as secure once, on that device:
+    1. Find the VRHM PC address and ports: the web server URL you already use on the tablet (`http://<PC IP>:<web port>`), and the WebRTC port shown in the configuration page (MediaMTX section, `webrtc_port`).
+    2. In Chrome on the tablet, open the address `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
+    3. Set the flag **Insecure origins treated as secure** to **Enabled**.
+    4. In its text box, type both origins separated by a comma, with no path and no trailing slash, for example `http://192.168.1.37:<web port>,http://192.168.1.37:<webrtc port>`.
+    5. Tap **Relaunch** at the bottom of the screen.
+    6. Open `http://<PC IP>:<web port>/vrhm_talk.html`, tap **Enable microphone** and allow the microphone when Chrome asks.
+    7. If the PC address changes (DHCP), edit the flag again with the new address. Chrome updates can reset flags: redo the steps if the no-microphone banner comes back.
+  * This flag only affects the origins listed; do not add other sites. iOS/iPadOS browsers have no such flag and need HTTPS (not available in v1).
+* Browsers hide the local network addresses in WebRTC candidates until the microphone is granted; the page asks for it before connecting, so the LAN address is offered to MediaMTX.
 
 ## Console
 
@@ -82,4 +112,5 @@ The request does not carry the server address: the Companion uses the address of
 * The talk start needs the Companion app with the voice feature on the headset; an older Companion answers an error and is reported as failed in `results`.
 * Listening needs MediaMTX enabled and a streaming capture mode (not `LocalWindow`). The first audio arrives about 5 seconds after the start. scrcpy is started with `--no-video --no-control --no-playback --audio-source=mic --audio-codec=opus`; `--no-window` must not be added (it crashes scrcpy 5.0.1 with `--no-video`). No `adb reverse` tunnel is used.
 * The Companion is expected to end a talk session by itself after 10 minutes (`maxTalkSec`).
+* The Talk page cannot publish the operator voice from a plain HTTP page opened over the network (see *WebRTC, MediaMTX and HTTPS* above).
 * The test tone and the PC microphone push publish through ffmpeg on the VRHM PC (needs `ffmpeg.exe` and a running MediaMTX); the browser microphone is published by the Talk page itself.
