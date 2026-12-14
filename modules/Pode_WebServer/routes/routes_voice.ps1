@@ -356,8 +356,10 @@ function Invoke-RouteVoiceState {
 }
 
 # API: GET /api/voice/config[?operator=<name>] -> {ok, settings:{...}, operatorPath, rtspPort,
-# micPathPrefix}. What the Talk page needs: the PTT settings, the mediamtx path to publish the
-# operator voice to, and the RTSP/WebRTC ports.
+# webrtcPort, whipBaseUrl, whepBaseUrl, micPathPrefix, mediamtxEnabled, texts:{key:text}}.
+# What the Talk page needs: the PTT settings, the mediamtx path to publish the operator voice to,
+# the RTSP/WebRTC ports, the WHIP/WHEP base URL (http://<host>:<webrtc port>) and its translated
+# texts (Voice.Talk group; the page has English fallbacks).
 function Invoke-RouteVoiceConfig {
     param([Parameter(Mandatory = $true)] $Context)
     $request  = $Context.Request
@@ -368,15 +370,30 @@ function Invoke-RouteVoiceConfig {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator too long (max 64 characters)' } -StatusCode 400
             return
         }
+        # Address the browser must use for the WebRTC (WHIP/WHEP) listener of MediaMTX: the host
+        # it reached this server on (loopback included: a page on localhost talks to a MediaMTX on
+        # the same PC); the LAN address only when the request carries no host at all.
+        $hostName = [string]$request.Url.Host
+        if ([string]::IsNullOrWhiteSpace($hostName)) {
+            try { $lan = Get-ServerLanUrl; if ($lan) { $hostName = ([Uri]$lan).Host } } catch { }
+            if (-not $hostName) { $hostName = 'localhost' }
+        }
+        $webrtcPort = [int]$global:mediamtxWebrtcPort
+        # https when the page itself is served over https (MediaMTX then needs a TLS certificate on its WebRTC listener, see docs\voice-ptt.md).
+        $scheme = if ([string]$request.Url.Scheme -eq 'https') { 'https' } else { 'http' }
+        $webrtcBase = if ($webrtcPort -gt 0) { "${scheme}://${hostName}:$webrtcPort" } else { '' }
         Send-JsonResponse -Response $response -Body @{
             ok = $true
             settings = (Get-VoiceSettings)
             operatorPath = (ConvertTo-VoiceOperatorPath -Operator $op)
             rtspPort = [int]$global:mediamtxRtspPort
-            webrtcPort = [int]$global:mediamtxWebrtcPort
+            webrtcPort = $webrtcPort
+            whipBaseUrl = $webrtcBase
+            whepBaseUrl = $webrtcBase
             micPathPrefix = (Get-VoiceMicPathPrefix)
             mediamtxEnabled = [bool]$global:mediamtxEnabled
-        }
+            texts = (Get-VoiceTalkTexts)
+        } -Depth 4
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

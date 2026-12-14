@@ -235,6 +235,42 @@ $claim2 = @{ state = 'starting'; ownerPid = 999999; startedAt = (Get-VoiceNowTex
 Assert-Case 'claim: a claim of a dead owner is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim2))
 $claim3 = @{ state = 'starting'; ownerPid = $me.Id; startedAt = ([datetime]::UtcNow.AddSeconds(-($script:VoiceListenClaimSec + 5)).ToString('yyyy-MM-ddTHH:mm:ssZ')) }
 Assert-Case 'claim: an old claim is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim3))
+# ------------------------------------------------------------------ Talk page texts
+$savedMsg = $global:msg
+$global:msg = $null
+Assert-Case 'talk texts: no translations loaded gives an empty map' (@((Get-VoiceTalkTexts).Keys).Count -eq 0)
+$global:msg = @{ Voice = @{ Disabled = 'x'; Talk = @{ Title = 'Talk'; PttAll = 'All'; Empty = ''; Nested = @{ A = 'b' } } } }
+$tt = Get-VoiceTalkTexts
+Assert-Case 'talk texts: the Voice.Talk group is returned flat' ($tt['Title'] -eq 'Talk' -and $tt['PttAll'] -eq 'All')
+Assert-Case 'talk texts: empty values and sub-groups are left out, other Voice keys are not leaked' ((-not $tt.Contains('Empty')) -and (-not $tt.Contains('Nested')) -and (-not $tt.Contains('Disabled')) -and $tt.Count -eq 2)
+$global:msg = [PSCustomObject]@{ Voice = [PSCustomObject]@{ Talk = [PSCustomObject]@{ Title = 'Parle' } } }
+Assert-Case 'talk texts: works on an object tree too' ((Get-VoiceTalkTexts)['Title'] -eq 'Parle')
+$global:msg = $savedMsg
+$tjson = ConvertTo-Json -InputObject @{ texts = (Get-VoiceTalkTexts) } -Depth 4 -Compress
+Assert-Case 'talk texts: serialises as a JSON object even when empty' ($tjson -match '"texts":\{')
+
+# ------------------------------------------------------------------ Talk page files (static)
+$talkHtmlPath = Join-Path $root 'website\vrhm_talk.html'
+$talkJsPath   = Join-Path $root 'website\assets\vrhm_talk.js'
+Assert-Case 'talk page: html, script and nav entry exist' ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsPath) -and ((Get-Content -LiteralPath (Join-Path $root 'website\assets\topbar.js') -Raw -Encoding UTF8) -match 'href="/vrhm_talk\.html"'))
+if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsPath)) {
+    $talkHtml = Get-Content -LiteralPath $talkHtmlPath -Raw -Encoding UTF8
+    $talkJs   = Get-Content -LiteralPath $talkJsPath -Raw -Encoding UTF8
+    $enBlock  = [regex]::Match($talkJs, '(?s)var EN = \{(.*?)\n  \};').Groups[1].Value
+    $enKeys   = @([regex]::Matches($enBlock, '(?m)^\s{4}(\w+):') | ForEach-Object { $_.Groups[1].Value })
+    $used     = @([regex]::Matches($talkJs, "\bt\('(\w+)'") | ForEach-Object { $_.Groups[1].Value }) +
+                @([regex]::Matches($talkJs, "\bt\(mine \? '(\w+)' : '(\w+)'") | ForEach-Object { $_.Groups[1].Value; $_.Groups[2].Value }) +
+                @([regex]::Matches($talkJs, "t\(mine \? '(\w+)' : '(\w+)'") | ForEach-Object { $_.Groups[1].Value; $_.Groups[2].Value }) +
+                @([regex]::Matches($talkHtml, 'data-t="(\w+)"') | ForEach-Object { $_.Groups[1].Value })
+    $missingKeys = @($used | Sort-Object -Unique | Where-Object { $enKeys -notcontains $_ })
+    Assert-Case 'talk page: every text key used has an English default' ($enKeys.Count -gt 30 -and $missingKeys.Count -eq 0) ($missingKeys -join ',')
+    Assert-Case 'talk page: no duplicate English key' (@($enKeys | Group-Object | Where-Object { $_.Count -gt 1 }).Count -eq 0)
+    $bytes = [System.IO.File]::ReadAllBytes($talkJsPath) + [System.IO.File]::ReadAllBytes($talkHtmlPath)
+    Assert-Case 'talk page: ASCII only, no BOM' (@($bytes | Where-Object { $_ -gt 127 }).Count -eq 0)
+    Assert-Case 'talk page: no hardcoded port or CDN' ($talkJs -notmatch ':(8889|8554|8888)\b' -and ($talkJs + $talkHtml) -notmatch 'https?://(cdn|unpkg|cdnjs|fonts\.)')
+    Assert-Case 'talk page: uses the Voice API routes it needs' (@('/api/voice/ptt/start', '/api/voice/ptt/stop', '/api/voice/stop-all', '/api/voice/listen', '/api/voice/state', '/api/voice/config', '/api/voice/groups', '/api/voice/groups/member', '/api/voice/groups/delete') | Where-Object { $talkJs.Contains("'$_") } | Measure-Object | ForEach-Object { $_.Count -eq 9 })
+}
+
 # ------------------------------------------------------------------ device list parsing
 $newStyle = @'
 [dshow @ 000001] "Integrated Camera" (video)

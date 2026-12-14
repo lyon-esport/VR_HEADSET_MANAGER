@@ -76,6 +76,31 @@ function Get-VoiceText {
     return [string](Get-MessageString -Key ("Voice.{0}" -f $Key) -Fallback $Fallback)
 }
 
+# The Talk page texts: every string of the Voice.Talk translation group as one flat map
+# (key -> text) in the language of the app. Empty map when the translations are not loaded; the
+# page then keeps its own English texts. Example: (Get-VoiceTalkTexts)['Title']
+function Get-VoiceTalkTexts {
+    $texts = [ordered]@{}
+    try {
+        $node = $global:msg
+        foreach ($part in @('Voice', 'Talk')) {
+            if ($null -eq $node) { break }
+            if ($node -is [hashtable]) { $node = if ($node.ContainsKey($part)) { $node[$part] } else { $null } }
+            else { $p = $node.PSObject.Properties[$part]; $node = if ($p) { $p.Value } else { $null } }
+        }
+        if ($node -is [hashtable]) {
+            foreach ($k in @($node.Keys | Sort-Object)) {
+                if ($node[$k] -is [string] -and $node[$k] -ne '') { $texts[[string]$k] = [string]$node[$k] }
+            }
+        } elseif ($node -is [PSCustomObject]) {
+            foreach ($p in @($node.PSObject.Properties | Sort-Object Name)) {
+                if ($p.Value -is [string] -and $p.Value -ne '') { $texts[[string]$p.Name] = [string]$p.Value }
+            }
+        }
+    } catch { }
+    return $texts
+}
+
 # One PTT.* setting: the $global:PTT_<name> loaded by Get-Config, else the module default.
 # Example: Get-VoiceSetting -Name 'companion_timeout_ms'   # -> 1500
 function Get-VoiceSetting {
