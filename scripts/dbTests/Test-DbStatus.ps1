@@ -582,8 +582,8 @@ Invoke-RegressionTest -Name 'haptic accessories: replace-the-set writes, counter
         Assert-Equal 70 ([int]$vestRow.battery) 'battery stored'
 
         # History: numeric battery only. The accessory without a level has no sample.
-        $n1 = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01';")
-        $n2 = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:protube:100000001';")
+        $n1 = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM accessory_history WHERE accessory_id = 'bhaptics:AA:BB:CC:00:00:01';")
+        $n2 = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM accessory_history WHERE accessory_id = 'protube:100000001';")
         Assert-Equal 1 $n1 'the vest battery was sampled on insert'
         Assert-Equal 0 $n2 'an accessory without a battery level is not sampled'
 
@@ -592,20 +592,101 @@ Invoke-RegressionTest -Name 'haptic accessories: replace-the-set writes, counter
         Set-HeadsetAccessories -HeadsetId $id -Accessories @($vest) -Source 'adb'
         $acc = Get-HeadsetAccessories -HeadsetId $id
         Assert-Equal 1 (@($acc).Count) 'the unlisted accessory was deleted'
-        $last = [double](Invoke-DbScalar -Sql "SELECT value FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01' ORDER BY ts DESC LIMIT 1;")
+        $last = [double](Invoke-DbScalar -Sql "SELECT value FROM accessory_history WHERE accessory_id = 'bhaptics:AA:BB:CC:00:00:01' ORDER BY ts DESC LIMIT 1;")
         Assert-Equal 40 $last 'the battery change was sampled'
 
-        # OHB unreachable or headset offline: rows go, history stays.
+        # OHB unreachable or headset offline: links go, registry and history stay.
         Set-HeadsetAccessories -HeadsetId $id -Accessories $null
         # Get-HeadsetAccessories always returns an array (unary comma, for JSON): assign it, do not wrap it in @().
         $acc = Get-HeadsetAccessories -HeadsetId $id
         Assert-True ($null -ne $acc) 'an empty set is still an array, not $null'
         Assert-Equal 0 $acc.Count 'no accessory left'
-        $kept = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM metric_history WHERE headset_id = $id AND metric = 'acc:bhaptics:AA:BB:CC:00:00:01';")
-        Assert-True ($kept -ge 1) 'the history stays after the rows are removed'
-        Assert-Equal 'bhaptics:AA:BB:CC:00:00:01' (Get-HeadsetAccessoryLabel -HeadsetId $id -AccessoryId 'bhaptics:AA:BB:CC:00:00:01') 'label falls back to the id'
+        $kept = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM accessory_history WHERE accessory_id = 'bhaptics:AA:BB:CC:00:00:01';")
+        Assert-True ($kept -ge 1) 'the history stays after the links are removed'
+        Assert-Equal 2 ((Get-AccessoryRegistry).Count) 'both devices stay in the registry'
+        Assert-Equal 'Vest' (Get-HeadsetAccessoryLabel -HeadsetId $id -AccessoryId 'bhaptics:AA:BB:CC:00:00:01') 'label is the registry name'
+        Assert-Equal 'protube:9' (Get-HeadsetAccessoryLabel -AccessoryId 'protube:9') 'label of an unknown device falls back to the id'
         Assert-True ($null -ne (Get-HeadsetMetricInfo -HeadsetId $id -Metric 'acc:protube:1')) 'an acc: key is a known metric'
         Assert-True ($null -eq (Get-HeadsetMetricInfo -HeadsetId $id -Metric 'acc:../x')) 'a malformed acc: key is rejected'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
+    }
+}
+Invoke-RegressionTest -Name 'haptic accessories: device registry follows the device across headsets, friendly name rule' -Test {
+    $sandbox = New-StatusSandbox -Name 'accessory_move'
+    try {
+        Add-Headset -IPAddress '10.0.0.1' -Name 'A' -Model 'Quest 3' -SerialNumber 'SER-A'
+        Add-Headset -IPAddress '10.0.0.2' -Name 'B' -Model 'Quest 3' -SerialNumber 'SER-B'
+        $idA = Resolve-HeadsetIdByName -Name 'A'
+        $idB = Resolve-HeadsetIdByName -Name 'B'
+        $accId = 'bhaptics:AA:BB:CC:00:00:02'
+        $vest = [PSCustomObject]@{ id = $accId; brand = 'bhaptics'; type = 'vest'; name = 'TactSuit X40'; model = 'X40'; serial = ''; connected = $true; battery = 90; zones = @('vest.front') }
+
+        # Seen on A first.
+        Set-HeadsetAccessories -HeadsetId $idA -Accessories @($vest) -Source 'adb'
+        $reg = Get-AccessoryRegistry -AccessoryId $accId
+        Assert-Equal 'TactSuit X40' $reg.name 'a new device takes the OHB name'
+        Assert-Equal $idA $reg.lastHeadsetId 'last headset is A'
+
+        # Renamed in VRHM: kept while OHB keeps reporting the same name.
+        $r = Set-AccessoryName -AccessoryId $accId -Name 'Vest 1'
+        Assert-True $r.Ok 'rename accepted'
+        Set-HeadsetAccessories -HeadsetId $idA -Accessories @($vest) -Source 'adb'
+        $reg = Get-AccessoryRegistry -AccessoryId $accId
+        Assert-Equal 'Vest 1' $reg.name 'a VRHM name stays while the OHB name is unchanged'
+        Assert-Equal 'TactSuit X40' $reg.ohbName 'the OHB name is kept apart'
+        Assert-True $reg.renamed 'renamed flag'
+        $live = @((Get-HeadsetAccessories -HeadsetId $idA) | Where-Object { $_.id -eq $accId })[0]
+        Assert-Equal 'Vest 1' $live.name 'the live list shows the friendly name'
+
+        # Moved to B (A no longer reports it): one registry row, history continues.
+        Set-HeadsetAccessories -HeadsetId $idA -Accessories $null
+        $vest.battery = 85
+        Set-HeadsetAccessories -HeadsetId $idB -Accessories @($vest) -Source 'companion'
+        Assert-Equal 1 ((Get-AccessoryRegistry).Count) 'one registry row for the moved device'
+        $reg = Get-AccessoryRegistry -AccessoryId $accId
+        Assert-Equal $idB $reg.lastHeadsetId 'last headset is now B'
+        Assert-Equal 'Vest 1' $reg.name 'the friendly name follows the device'
+        Assert-Equal 1 (Get-HeadsetAccessories -HeadsetId $idB).Count 'B lists it'
+        $hist = @(Get-AccessoryHistory -AccessoryId $accId -Since ([datetime]::UtcNow.AddHours(-1)))
+        Assert-True ($hist.Count -ge 1) 'history readable by device'
+        Assert-Equal 85 ([double]$hist[$hist.Count - 1].value) 'latest sample is from B'
+        Assert-Equal $idB ([int]$hist[$hist.Count - 1].headset_id) 'the sample names the reporting headset'
+        $viaMetric = @(Get-MetricHistory -HeadsetId $idA -Metric ('acc:' + $accId) -Hours 1)
+        Assert-Equal $hist.Count $viaMetric.Count 'Get-MetricHistory reads the device history, whatever headset id is asked'
+
+        # OHB renames the device: the new OHB name wins (last change wins).
+        $vest.name = 'X40 Red'
+        Set-HeadsetAccessories -HeadsetId $idB -Accessories @($vest) -Source 'companion'
+        $reg = Get-AccessoryRegistry -AccessoryId $accId
+        Assert-Equal 'X40 Red' $reg.name 'a new OHB name replaces the VRHM name'
+        Assert-True (-not $reg.renamed) 'not renamed any more'
+
+        # Empty name in VRHM: back to the OHB name. Bad input refused.
+        [void](Set-AccessoryName -AccessoryId $accId -Name 'Temp')
+        $r = Set-AccessoryName -AccessoryId $accId -Name ''
+        Assert-Equal 'X40 Red' $r.Name 'empty name goes back to the OHB name'
+        Assert-True (-not (Set-AccessoryName -AccessoryId 'bhaptics:00:00:00:00:00:09' -Name 'x').Ok) 'unknown device refused'
+        Assert-True (-not (Set-AccessoryName -AccessoryId '../x' -Name 'x').Ok) 'malformed id refused'
+        Assert-True (-not (Set-AccessoryName -AccessoryId $accId -Name ('n' * 65)).Ok) 'too long name refused'
+
+        # An empty OHB name never erases the friendly name.
+        $vest.name = ''
+        Set-HeadsetAccessories -HeadsetId $idB -Accessories @($vest) -Source 'companion'
+        Assert-Equal 'X40 Red' (Get-AccessoryRegistry -AccessoryId $accId).name 'empty OHB name ignored'
+
+        # Headset B removed: the device and its history survive, last headset unknown.
+        Invoke-DbNonQuery -Sql "DELETE FROM headsets WHERE id = $idB;" | Out-Null
+        $reg = Get-AccessoryRegistry -AccessoryId $accId
+        Assert-True ($null -ne $reg) 'the device survives the headset removal'
+        Assert-Equal 0 $reg.lastHeadsetId 'last headset cleared'
+        $kept = [int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM accessory_history WHERE accessory_id = '$accId';")
+        Assert-True ($kept -ge 1) 'the history survives the headset removal'
+
+        # Retention prune shares the metric window.
+        Invoke-DbNonQuery -Sql "UPDATE accessory_history SET ts = '2000-01-01T00:00:00Z';" | Out-Null
+        [void](Invoke-DbMaintenance -Force)
+        Assert-Equal 0 ([int](Invoke-DbScalar -Sql "SELECT COUNT(*) FROM accessory_history;")) 'old samples pruned by Invoke-DbMaintenance'
     } finally {
         Remove-TempDatabaseRoot -Sandbox $sandbox | Out-Null
     }

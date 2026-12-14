@@ -1148,13 +1148,25 @@ function Invoke-RouteMetricHistory {
         # An empty series is a VALID answer, not a 404: samples are only written when
         # the value changes, so a headset that held steady across the whole window
         # genuinely has nothing to return. The page says so in words.
+        # A haptic accessory series ('acc:<id>') follows the device across headsets:
+        # each of its samples also names the headset that reported it (hid, 0 = removed).
         $samples = @(Get-MetricHistory -HeadsetId $idVal -Metric $metricVal -Hours $hoursVal |
-            ForEach-Object { @{ ts = [string]$_.ts; value = [double]$_.value } })
+            ForEach-Object {
+                $s = @{ ts = [string]$_.ts; value = [double]$_.value }
+                if ($_.PSObject.Properties['headset_id']) { $s.hid = $(if ($null -ne $_.headset_id) { [int]$_.headset_id } else { 0 }) }
+                $s
+            })
+
+        # The device record of an accessory series (friendly name, OHB name), $null otherwise.
+        $accRecord = $null
+        $accKey = Test-AccessoryMetricKey -Metric $metricVal
+        if ($accKey) { $accRecord = Get-AccessoryRegistry -AccessoryId $accKey }
 
         Send-JsonResponse -Response $response -Body @{
             ok             = $true
             id             = $idVal
             metric         = $metricVal
+            accessory      = $accRecord
             unit           = [string]$metricInfo.Unit
             label          = [string]$metricInfo.Label
             hours          = $hoursVal
@@ -1163,6 +1175,46 @@ function Invoke-RouteMetricHistory {
             nowUtc         = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
             samples        = $samples
         }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/accessories  - the haptic accessory device registry (every device ever seen,
+# keyed by hardware id, with its friendly name and the headset it was last connected to).
+# Backend: Get-AccessoryRegistry (callable from the console as is).
+function Invoke-RouteAccessories {
+    # GET /api/accessories
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        Send-JsonResponse -Response $response -Body @{ ok = $true; accessories = (Get-AccessoryRegistry) }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/accessory/rename  body: {"id":"bhaptics:AA:BB:CC:DD:EE:FF","name":"Vest 1"}
+# Friendly name of one haptic accessory, edited in VRHM; an empty name goes back to the OHB name.
+# Kept until OHB reports a different name. Backend: Set-AccessoryName.
+function Invoke-RouteAccessoryRename {
+    # POST /api/accessory/rename
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = (Read-RequestBody -Request $request -Response $response -MaxBytes 4096) | ConvertFrom-Json
+        $accId = [string]$json.id
+        if (-not $accId -or -not $json.PSObject.Properties['name']) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id and name required' }; return }
+        $r = Set-AccessoryName -AccessoryId $accId -Name ([string]$json.name)
+        $code = if ($r.Ok) { 200 } else { 400 }
+        Send-JsonResponse -Response $response -StatusCode $code -Body @{ ok = [bool]$r.Ok; id = $accId; name = [string]$r.Name; error = [string]$r.Error }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
     } finally {

@@ -168,6 +168,10 @@
       <div class="bh-windows" id="window-buttons"></div>
     </div>
 
+    <!-- Haptic accessory series only: the device (friendly name, OHB name, rename) and the
+         headsets that reported it. The history follows the device, not the headset. -->
+    <div class="bh-controls" id="acc-device" style="display:none"></div>
+
     <div class="bh-panel">
       <div id="chart"></div>
     </div>
@@ -371,9 +375,57 @@
         .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
         .then(function (j) {
           lastPayload = j;
+          renderAccessory(j);
           draw();
         })
         .catch(function () {});
+    }
+
+    // -- Haptic accessory device --------------------------------------------
+    // The series of an accessory follows the DEVICE (keyed by hardware id) across
+    // headsets. Its friendly name comes from OHB and can be edited here; the edit
+    // stays until the name in OHB changes. An empty name goes back to the OHB name.
+    function renderAccessory(j) {
+      var box = document.getElementById('acc-device');
+      var a = j && j.accessory;
+      if (!MetricChart.isAccessoryMetric(metric) || !a || !a.id) { box.style.display = 'none'; box.innerHTML = ''; return; }
+      if (a.name && a.name !== accLabel) {
+        accLabel = a.name;
+        MetricChart.setMetricLabel(metric, accLabel);
+        renderMetricSelect();
+        syncUrl();
+        setTitle();
+      }
+      var samples = Array.isArray(j.samples) ? j.samples : (j.samples ? [j.samples] : []);
+      var seen = {};
+      samples.forEach(function (s) { if (s && s.hid) seen[s.hid] = true; });
+      var names = Object.keys(seen).map(function (id) {
+        var h = headsets.filter(function (x) { return String(x.id) === String(id); })[0];
+        return h ? h.name : ('#' + id);
+      });
+      var html = '<span class="lbl">Device</span><strong>' + esc(a.name || a.id) + '</strong>';
+      if (a.renamed && a.ohbName) html += '<span class="lbl">(OHB name: ' + esc(a.ohbName) + ')</span>';
+      html += '<button class="bh-win-btn" id="acc-rename" type="button" title="Friendly name shown in VRHM. ' +
+              'Kept until the name in OHB changes; empty = back to the OHB name.">Rename</button>';
+      html += '<span class="lbl" title="' + esc(a.id) + '">' + esc(a.model || a.brand || '') + '</span>';
+      if (names.length) html += '<span class="lbl">Reported by: ' + esc(names.join(', ')) + '</span>';
+      box.innerHTML = html;
+      box.style.display = '';
+      document.getElementById('acc-rename').onclick = function () {
+        var v = window.prompt('Friendly name of this accessory (empty = back to the OHB name "' + (a.ohbName || '') + '")', a.name || '');
+        if (v === null) return;
+        fetch('/api/accessory/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: a.id, name: v })
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (res) {
+            if (!res || !res.ok) { window.alert('Rename failed: ' + ((res && res.error) || 'unknown error')); return; }
+            load();
+          })
+          .catch(function (e) { window.alert('Rename failed: ' + e); });
+      };
     }
 
     document.getElementById('window-buttons').addEventListener('click', function (e) {

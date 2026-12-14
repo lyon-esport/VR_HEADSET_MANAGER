@@ -2549,7 +2549,9 @@ function Get-HeadsetMetricInfo {
 .PARAMETER HeadsetId
     Permanent headset id (ADR-0016). Not the name, not the address.
 .PARAMETER Metric
-    One of the keys of Get-HeadsetMetricDefinition, or 'acc:<accessory_id>'. Anything else returns @().
+    One of the keys of Get-HeadsetMetricDefinition, or 'acc:<accessory_id>' (battery of a haptic
+    accessory: read from accessory_history, the whole device history across headsets, rows with an
+    extra headset_id). Anything else returns @().
 .PARAMETER Hours
     Size of the window ending now, in hours. Clamped to 0.25 .. the retention
     period (never below 168, so the four fixed windows always work).
@@ -2584,6 +2586,11 @@ function Get-MetricHistory {
     try {
         # Same ISO-8601 UTC shape the sampling triggers write and Invoke-DbMaintenance
         # prunes on, so the comparison stays a plain string compare on an indexed column.
+        # A haptic accessory's history follows the DEVICE, not the headset: its
+        # samples live in accessory_history, keyed by hardware id, whatever
+        # headset reported them (rows also carry headset_id).
+        $accId = Test-AccessoryMetricKey -Metric $Metric
+        if ($accId) { return @(Get-AccessoryHistory -AccessoryId $accId -Since ([datetime]::UtcNow.AddHours(-$Hours))) }
         $since = [datetime]::UtcNow.AddHours(-$Hours).ToString('yyyy-MM-ddTHH:mm:ssZ')
         return @(Invoke-DbQuery -Name 'metric.window' -Parameters @{
             headset_id = $HeadsetId

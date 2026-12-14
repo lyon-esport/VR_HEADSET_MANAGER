@@ -2,7 +2,9 @@
  *
  * Accessories (bHaptics vest / sleeves, ProTube ProVolver...) come from the OpenHaptic
  * Bridge app on the headset. Every per-headset status object of the server carries
- *   accessories: [ { id, brand, type, name, model, serial, connected, battery, zones }, ... ]
+ *   accessories: [ { id, brand, type, name, ohbName, model, serial, connected, battery, zones }, ... ]
+ * id is the device's hardware id (it can move between headsets); name is its friendly name
+ * (from OHB, editable in VRHM on metric_history.html), ohbName the last name OHB reported.
  * and three views show them as a row of chips BELOW the headset:
  *   - headsets_monitoring.html   (name cell of the table)
  *   - template/headset_status.pshtml (the overlay, also shown inside the Video Monitor tiles)
@@ -93,6 +95,8 @@
 
   function tooltip(a) {
     var lines = [a.name || a.id || 'Accessory'];
+    // name is the friendly name of the device registry (editable on its history page).
+    if (a.ohbName && a.ohbName !== a.name) lines.push('OHB name: ' + a.ohbName);
     if (a.model && a.model !== a.name) lines.push('Model: ' + a.model);
     if (a.serial) lines.push('Serial: ' + a.serial);
     var zones = Array.isArray(a.zones) ? a.zones.join(', ') : (a.zones || '');
