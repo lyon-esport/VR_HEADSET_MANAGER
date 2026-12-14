@@ -1,0 +1,330 @@
+<#
+.SYNOPSIS
+    Headset-free tests of the push-to-talk backend (modules\voice_ptt.ps1).
+
+.DESCRIPTION
+    No app, no database, no headset, no ffmpeg: every dependency is an in-memory fake.
+    - ConvertTo-VoiceOperatorPath: lower case, accents dropped, [a-z0-9-], 32 characters, default.
+    - Group name and colour validation.
+    - Resolve-VoiceTarget over a fake registry (headset, all, placeholder address left out).
+    - Start-VoicePtt / Stop-VoicePtt / Stop-VoiceAll against a fake Companion fan-out: request
+      body fields, partial failure, recorded state, previous target stopped on a switch,
+      disabled setting, stale operator entries.
+    - ConvertFrom-VoiceDeviceList on both ffmpeg dshow output styles.
+    - Invoke-CompanionPostMany against a real local HTTP listener: success, HTTP 500, token
+      header, unreachable host, timeout. SKIPPED when the listener cannot be opened.
+    The database-backed groups are covered by scripts\dbTests\Test-DbVoice.ps1
+    (Invoke-DbTests.ps1 -Layer Voice). Prints PASS/FAIL per case; exit 1 when any case fails.
+
+.EXAMPLE
+    powershell.exe -NoProfile -File <repo>\scripts\Test-VoicePtt.ps1
+#>
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $root 'modules\utils.ps1')
+. (Join-Path $root 'modules\companion_api.ps1')
+. (Join-Path $root 'modules\voice_ptt.ps1')
+
+$script:fails = 0
+$script:count = 0
+function Assert-Case([string]$Name, [bool]$Condition, [string]$Detail = '') {
+    $script:count++
+    if ($Condition) { Write-Host ("[PASS] {0}" -f $Name) -ForegroundColor Green }
+    else { $script:fails++; Write-Host ("[FAIL] {0} {1}" -f $Name, $Detail) -ForegroundColor Red }
+}
+
+# ------------------------------------------------------------------ fakes
+function Write-Log { param($Message, $Level) }
+function Get-MessageString { param([string]$Key, [string]$Fallback = '') return $Fallback }
+function ConvertTo-RestreamPathName { param([string]$HeadsetName) return ($HeadsetName -replace ' ', '_').ToLower() }
+
+$script:kv = @{}
+function Set-DbKeyValue { param([string]$Key, $Value, [int]$Depth = 20) $script:kv[$Key] = (ConvertTo-Json -InputObject $Value -Depth $Depth -Compress) }
+function Get-DbKeyValue { param([string]$Key, $Default = $null) if ($script:kv.ContainsKey($Key)) { return ($script:kv[$Key] | ConvertFrom-Json) } else { return $Default } }
+function Invoke-DbTransaction { param([scriptblock]$Script) return (& $Script) }
+
+# Registry: 1 A, 2 B, 3 C (placeholder address), 4 D.
+$script:registry = @(
+    [PSCustomObject]@{ ID = '1'; Name = 'Quest A'; IPAddress = '10.0.0.1' }
+    [PSCustomObject]@{ ID = '2'; Name = 'Quest B'; IPAddress = '10.0.0.2' }
+    [PSCustomObject]@{ ID = '3'; Name = 'Quest C'; IPAddress = '127.0.0.3' }
+    [PSCustomObject]@{ ID = '4'; Name = 'Quest D'; IPAddress = '10.0.0.4' }
+)
+function Get-KnownHeadsets { return $script:registry }
+function Invoke-DbQuery { param([string]$Name, [hashtable]$Parameters) return @() }
+
+# The Companion fan-out: records every call; headset ids in $script:failIds answer an error.
+$script:calls = New-Object System.Collections.Generic.List[object]
+$script:failIds = @()
+$script:onPlay = $null
+function Invoke-CompanionPostMany {
+    param([array]$Requests, [string]$Token = '', [int]$CompanionPort = 8765, [int]$TimeoutMs = 1500)
+    $out = @()
+    if ($script:onPlay -and @($Requests | Where-Object { $_.Path -eq '/voice/play' }).Count -gt 0) { & $script:onPlay }
+    foreach ($r in $Requests) {
+        $script:calls.Add(@{ Key = $r.Key; IP = $r.IP; Path = $r.Path; Body = $r.Body; Timeout = $TimeoutMs; Port = $CompanionPort })
+        $ok = ($script:failIds -notcontains [int]$r.Key)
+        $out += @{ Key = $r.Key; Ok = $ok; Status = $(if ($ok) { 200 } else { 0 }); Error = $(if ($ok) { '' } else { 'timeout' }); Ms = 12; Response = $null }
+    }
+    return $out
+}
+function Reset-Fakes { $script:calls.Clear(); $script:failIds = @(); $script:kv = @{}; $script:onPlay = $null }
+
+$global:mediamtxRtspPort = 8554
+foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
+    Remove-Variable -Name ("PTT_{0}" -f $v) -Scope Global -ErrorAction SilentlyContinue
+}
+
+# ------------------------------------------------------------------ operator path
+Assert-Case 'path: plain name' ((ConvertTo-VoiceOperatorPath -Operator 'Manu') -eq 'ptt/op-manu')
+Assert-Case 'path: spaces and dots become one dash' ((ConvertTo-VoiceOperatorPath -Operator 'Manu D.') -eq 'ptt/op-manu-d')
+Assert-Case 'path: empty gives the default operator' ((ConvertTo-VoiceOperatorPath -Operator '') -eq 'ptt/op-operator')
+Assert-Case 'path: only symbols gives the default operator' ((ConvertTo-VoiceOperatorPath -Operator '***') -eq 'ptt/op-operator')
+$eAcute = [string][char]0xE9
+Assert-Case 'path: accents are dropped' ((ConvertTo-VoiceOperatorPath -Operator ("Jos{0}" -f $eAcute)) -eq 'ptt/op-jose')
+Assert-Case 'path: lower case and underscore' ((ConvertTo-VoiceOperatorPath -Operator ' UPPER_case ') -eq 'ptt/op-upper-case')
+$long = ConvertTo-VoiceOperatorPath -Operator ('a' * 80)
+Assert-Case 'path: operator part is capped at 32 characters' ($long.Length -eq ('ptt/op-'.Length + 32)) $long
+Assert-Case 'path: a dash left at the cut is trimmed' ((ConvertTo-VoiceOperatorPath -Operator (('a' * 31) + ' b')) -eq ('ptt/op-' + ('a' * 31)))
+Assert-Case 'mic path' ((Get-VoiceMicPath -HeadsetName 'Quest 3 Manu') -eq 'mic/quest_3_manu')
+
+# ------------------------------------------------------------------ validation
+Assert-Case 'name: normal' (Test-VoiceGroupName -Name 'Team red')
+Assert-Case 'name: empty refused' (-not (Test-VoiceGroupName -Name ''))
+Assert-Case 'name: blank refused' (-not (Test-VoiceGroupName -Name '   '))
+Assert-Case 'name: 40 characters accepted' (Test-VoiceGroupName -Name ('x' * 40))
+Assert-Case 'name: 41 characters refused' (-not (Test-VoiceGroupName -Name ('x' * 41)))
+Assert-Case 'name: control character refused' (-not (Test-VoiceGroupName -Name ("a" + [char]7 + "b")))
+Assert-Case 'name: null refused' (-not (Test-VoiceGroupName -Name $null))
+Assert-Case 'color: #3b82f6' (Test-VoiceGroupColor -Color '#3b82f6')
+Assert-Case 'color: upper case hex' (Test-VoiceGroupColor -Color '#ABCDEF')
+Assert-Case 'color: no hash refused' (-not (Test-VoiceGroupColor -Color '3b82f6'))
+Assert-Case 'color: short form refused' (-not (Test-VoiceGroupColor -Color '#fff'))
+Assert-Case 'color: non hex refused' (-not (Test-VoiceGroupColor -Color '#gggggg'))
+Assert-Case 'color: trailing text refused' (-not (Test-VoiceGroupColor -Color "#3b82f6`n"))
+
+# ------------------------------------------------------------------ target resolution
+$one = @(Resolve-VoiceTarget -Type headset -Id 2)
+Assert-Case 'target headset: one row with name and address' ($one.Count -eq 1 -and $one[0].Name -eq 'Quest B' -and $one[0].Ip -eq '10.0.0.2' -and $one[0].Id -eq 2)
+Assert-Case 'target headset: placeholder address left out' (@(Resolve-VoiceTarget -Type headset -Id 3).Count -eq 0)
+Assert-Case 'target headset: unknown id is empty' (@(Resolve-VoiceTarget -Type headset -Id 99).Count -eq 0)
+$all = @(Resolve-VoiceTarget -Type all)
+Assert-Case 'target all: every headset with a known address' ($all.Count -eq 3 -and (($all | ForEach-Object { $_.Id }) -join ',') -eq '1,2,4')
+$fake = @([PSCustomObject]@{ ID = '7'; Name = 'Z'; IPAddress = '10.9.9.9' })
+Assert-Case 'target all: an explicit list overrides the registry' (@(Resolve-VoiceTarget -Type all -Headsets $fake).Count -eq 1)
+
+# ------------------------------------------------------------------ talk
+$res = Start-VoicePtt -Operator 'Manu' -TargetType all
+Assert-Case 'ptt start: ok when headsets answer' ($res.Ok -and $res.Path -eq 'ptt/op-manu' -and @($res.Results).Count -eq 3)
+$play = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+Assert-Case 'ptt start: one /voice/play per headset' ($play.Count -eq 3)
+$b = $play[0].Body
+Assert-Case 'ptt start: body carries the Companion contract' ($b.path -eq 'ptt/op-manu' -and $b.rtspPort -eq 8554 -and $b.transport -eq 'tcp' -and $b.chime -eq $true -and $b.duck -eq $true -and $b.duckLevel -eq 30 -and $b.allowCapture -eq $false -and $b.jitterMs -eq 40)
+Assert-Case 'ptt start: companion timeout comes from the setting, default companion port' ($play[0].Timeout -eq 1500 -and $play[0].Port -eq 8765)
+$st = Get-VoiceState
+Assert-Case 'ptt state: operator session recorded with every reached headset' (@($st.Operators).Count -eq 1 -and @($st.Operators[0].HeadsetIds).Count -eq 3 -and $st.Operators[0].TargetType -eq 'all')
+
+Reset-Fakes
+$global:PTT_duck_level = 55; $global:PTT_operator_voice_in_stream = $true; $global:PTT_transport = 'udp'; $global:PTT_jitter_ms = 120
+$script:failIds = @(2)
+$res = Start-VoicePtt -Operator 'manu' -TargetType all
+$b = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })[0].Body
+Assert-Case 'ptt start: settings are forwarded' ($b.duckLevel -eq 55 -and $b.allowCapture -eq $true -and $b.transport -eq 'udp' -and $b.jitterMs -eq 120)
+Assert-Case 'ptt start: partial failure is still ok and reported' ($res.Ok -and (@($res.Results | Where-Object { -not $_.ok }).Count -eq 1) -and (@($res.Results | Where-Object { -not $_.ok })[0].headsetId -eq 2))
+$st = Get-VoiceState
+Assert-Case 'ptt state: every attempted headset is recorded (a timed-out one may be playing)' (@($st.Operators[0].HeadsetIds).Count -eq 3 -and (@($st.Operators[0].HeadsetIds) -contains 2))
+
+$script:calls.Clear(); $script:failIds = @()
+$res = Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 1
+$stops = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' })
+Assert-Case 'ptt switch: headsets no longer targeted are stopped' ($stops.Count -eq 2 -and (@($stops | ForEach-Object { $_.Key } | Sort-Object) -join ',') -eq '2,4' -and $stops[0].Body.path -eq 'ptt/op-manu')
+Assert-Case 'ptt switch: new target recorded' ((Get-VoiceState).Operators[0].TargetType -eq 'headset')
+
+$script:calls.Clear()
+$stop = Stop-VoicePtt -Operator 'manu'
+$stops = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' })
+Assert-Case 'ptt stop: stop sent to the headsets the start reached' ($stop.Ok -and $stops.Count -eq 1 -and $stops[0].Key -eq 1)
+Assert-Case 'ptt stop: session cleared' (@((Get-VoiceState).Operators).Count -eq 0)
+$script:calls.Clear()
+$ns = Stop-VoicePtt -Operator 'manu'
+Assert-Case 'ptt stop: with no session the stop is still sent to every headset' ($ns.Ok -and $script:calls.Count -eq 3 -and @($script:calls | Where-Object { $_.Path -eq '/voice/stop' -and $_.Body.path -eq 'ptt/op-manu' }).Count -eq 3)
+$script:calls.Clear()
+[void](Stop-VoicePtt -Operator 'manu' -TargetType headset -TargetId 2)
+Assert-Case 'ptt stop: with no session and a target only that target is stopped' ($script:calls.Count -eq 1 -and $script:calls[0].Key -eq 2)
+$script:calls.Clear()
+
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+$script:calls.Clear(); $script:failIds = @(4)
+$stop = Stop-VoicePtt -Operator 'manu'
+Assert-Case 'ptt stop: a headset that did not answer stays recorded for a retry' ((-not $stop.Ok) -and @((Get-VoiceState).Operators[0].HeadsetIds).Count -eq 1 -and (Get-VoiceState).Operators[0].HeadsetIds[0] -eq 4)
+$script:failIds = @()
+[void](Stop-VoicePtt -Operator 'manu')
+Assert-Case 'ptt stop: the retry clears it' (@((Get-VoiceState).Operators).Count -eq 0)
+
+Reset-Fakes
+$script:failIds = @(2)
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+Assert-Case 'ptt start: every attempted headset is recorded, also the one that did not answer' ((@((Get-VoiceState).Operators[0].HeadsetIds | Sort-Object) -join ',') -eq '1,2,4')
+$script:failIds = @()
+
+Reset-Fakes
+Set-DbKeyValue -Key 'voice_state' -Value @{ epoch = 0; operators = @{ 'ptt/op-manu' = @{ operator = 'manu'; path = 'ptt/op-manu'; targetType = 'headset'; targetId = 1; targetName = 'Quest A'; headsetIds = @(1); startedAt = (Get-VoiceNowText) } }; listens = @{}; pushes = @{} }
+$script:calls.Clear()
+[void](Stop-VoicePtt -Operator 'manu' -TargetType headset -TargetId 2)
+$stopKeys = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' } | ForEach-Object { $_.Key } | Sort-Object)
+Assert-Case 'ptt stop: stops the union of the recorded headsets and the requested target' (($stopKeys -join ',') -eq '1,2') ($stopKeys -join ',')
+Assert-Case 'ptt stop: the session is cleared once every one answered' (@((Get-VoiceState).Operators).Count -eq 0)
+
+Reset-Fakes
+$script:failIds = @(1, 2, 4)
+$res = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'ptt start: nobody answers = not ok, nothing recorded' ((-not $res.Ok) -and $res.Error -and @((Get-VoiceState).Operators).Count -eq 0)
+$script:failIds = @()
+$script:calls.Clear()
+Assert-Case 'ptt start: a target without address is an error, no request sent' ((-not (Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 3).Ok) -and $script:calls.Count -eq 0)
+
+$global:PTT_enabled = $false
+$script:calls.Clear()
+$res = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'ptt start: refused when PTT.enabled is false (no request sent)' ((-not $res.Ok) -and $res.Disabled -and $script:calls.Count -eq 0)
+$global:PTT_enabled = $true
+
+Reset-Fakes
+[void](Start-VoicePtt -Operator 'a' -TargetType all)
+[void](Start-VoicePtt -Operator 'b' -TargetType headset -TargetId 2)
+Assert-Case 'state: two operators at once' (@((Get-VoiceState).Operators).Count -eq 2)
+$script:calls.Clear()
+$all = Stop-VoiceAll
+$allStops = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' })
+Assert-Case 'stop all: every addressable headset gets path *' ($allStops.Count -eq 3 -and (@($allStops | Where-Object { $_.Body.path -eq '*' }).Count -eq 3))
+Assert-Case 'stop all: the stop epoch was raised' ((Get-VoiceEpoch) -ge 1)
+Assert-Case 'stop all: sessions cleared' (@((Get-VoiceState).Operators).Count -eq 0)
+
+# Get-VoiceState is read only; maintenance drops an operator entry only past the 1 h safety net
+# and stops its headsets first. A 20 minute old session must survive.
+Reset-Fakes
+$mid = [datetime]::UtcNow.AddSeconds(-1200).ToString('yyyy-MM-ddTHH:mm:ssZ')
+$old = [datetime]::UtcNow.AddSeconds(-($script:VoiceOperatorSafetyNetSec + 30)).ToString('yyyy-MM-ddTHH:mm:ssZ')
+Set-DbKeyValue -Key 'voice_state' -Value @{ epoch = 0; operators = @{
+    'ptt/op-mid' = @{ operator = 'mid'; path = 'ptt/op-mid'; targetType = 'all'; targetId = 0; targetName = 'All'; headsetIds = @(1); startedAt = $mid }
+    'ptt/op-x'   = @{ operator = 'x'; path = 'ptt/op-x'; targetType = 'all'; targetId = 0; targetName = 'All'; headsetIds = @(1, 2); startedAt = $old } }; listens = @{}; pushes = @{} }
+$before = $script:kv['voice_state']
+Assert-Case 'state: both sessions listed, Get-VoiceState writes nothing' (@((Get-VoiceState).Operators).Count -eq 2 -and $script:kv['voice_state'] -eq $before)
+$n = Invoke-VoiceStateMaintenance
+$stopsSent = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' -and $_.Body.path -eq 'ptt/op-x' })
+Assert-Case 'maintenance: the session past the safety net is stopped on its headsets and removed' ($n -eq 1 -and $stopsSent.Count -eq 2 -and @((Get-VoiceState).Operators).Count -eq 1 -and (Get-VoiceState).Operators[0].Operator -eq 'mid')
+
+# Fence: an emergency stop while /voice/play is in flight undoes the start.
+Reset-Fakes
+$script:onPlay = { Stop-VoiceAll | Out-Null }
+$script:calls.Clear()
+$res = Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 1
+$undo = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' -and $_.Body.path -eq 'ptt/op-manu' })
+Assert-Case 'fence: a start overtaken by stop-all is refused, undone and not recorded' ((-not $res.Ok) -and $undo.Count -ge 1 -and @((Get-VoiceState).Operators).Count -eq 0)
+$script:onPlay = $null
+
+# Process identity and listen claims.
+$me = [System.Diagnostics.Process]::GetCurrentProcess()
+$stamp = Get-VoiceProcessStamp -Process $me
+Assert-Case 'process: matching name and start time is alive' (Test-VoiceProcessAlive -ProcessId $me.Id -Name $me.ProcessName -StartTicks $stamp)
+Assert-Case 'process: a different start time is not the same process' (-not (Test-VoiceProcessAlive -ProcessId $me.Id -Name $me.ProcessName -StartTicks ($stamp + 6000000000)))
+Assert-Case 'process: a different name is refused' (-not (Test-VoiceProcessAlive -ProcessId $me.Id -Name 'notme' -StartTicks $stamp))
+$claim = @{ state = 'starting'; ownerPid = $me.Id; startedAt = (Get-VoiceNowText) }
+Assert-Case 'claim: a fresh claim of a live owner is alive' (Test-VoiceListenEntryAlive -Entry $claim)
+$claim2 = @{ state = 'starting'; ownerPid = 999999; startedAt = (Get-VoiceNowText) }
+Assert-Case 'claim: a claim of a dead owner is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim2))
+$claim3 = @{ state = 'starting'; ownerPid = $me.Id; startedAt = ([datetime]::UtcNow.AddSeconds(-($script:VoiceListenClaimSec + 5)).ToString('yyyy-MM-ddTHH:mm:ssZ')) }
+Assert-Case 'claim: an old claim is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim3))
+# ------------------------------------------------------------------ device list parsing
+$newStyle = @'
+[dshow @ 000001] "Integrated Camera" (video)
+[dshow @ 000001]   Alternative name "@device_pnp_x"
+[dshow @ 000001] "Microphone (Realtek Audio)" (audio)
+[dshow @ 000001]   Alternative name "@device_cm_{x}"
+[dshow @ 000001] "Headset (USB Audio)" (audio)
+'@
+$names = @(ConvertFrom-VoiceDeviceList -Text $newStyle)
+Assert-Case 'devices: new ffmpeg style lists audio devices only' ($names.Count -eq 2 -and $names[0] -eq 'Microphone (Realtek Audio)' -and $names[1] -eq 'Headset (USB Audio)')
+$oldStyle = @'
+[dshow @ 000001] DirectShow video devices
+[dshow @ 000001]  "Integrated Camera"
+[dshow @ 000001] DirectShow audio devices
+[dshow @ 000001]  "Mic One"
+[dshow @ 000001]     Alternative name "@device_cm_{y}"
+[dshow @ 000001]  "Mic Two"
+'@
+$names = @(ConvertFrom-VoiceDeviceList -Text $oldStyle)
+Assert-Case 'devices: old ffmpeg style lists the audio section only' ($names.Count -eq 2 -and $names[0] -eq 'Mic One' -and $names[1] -eq 'Mic Two')
+Assert-Case 'devices: empty text gives no device' (@(ConvertFrom-VoiceDeviceList -Text '').Count -eq 0)
+
+# ------------------------------------------------------------------ real HTTP fan-out
+# The real Invoke-CompanionPostMany (the fake above is replaced by re-dot-sourcing the module).
+. (Join-Path $root 'modules\companion_api.ps1')
+$port = 0
+$listener = $null
+foreach ($candidate in 38765..38780) {
+    try {
+        $l = New-Object System.Net.HttpListener
+        $l.Prefixes.Add(("http://127.0.0.1:{0}/" -f $candidate))
+        $l.Start()
+        $listener = $l; $port = $candidate; break
+    } catch { }
+}
+if (-not $listener) {
+    Write-Host '[SKIP] Invoke-CompanionPostMany: no local HTTP listener could be opened' -ForegroundColor Yellow
+} else {
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript({
+        param($l)
+        try {
+            while ($l.IsListening) {
+                $ctx = $l.GetContext()
+                $path = $ctx.Request.Url.AbsolutePath
+                $tok = [string]$ctx.Request.Headers['X-VRHM-Token']
+                $reader = New-Object System.IO.StreamReader($ctx.Request.InputStream)
+                $body = $reader.ReadToEnd()
+                if ($path -eq '/slow') { Start-Sleep -Seconds 3 }
+                $code = 200
+                $json = '{"ok":true,"tok":"' + $tok + '","len":' + $body.Length + '}'
+                if ($path -eq '/bad') { $code = 500; $json = '{"ok":false,"error":"boom"}' }
+                if ($path -eq '/notok') { $json = '{"ok":false,"error":"busy"}' }
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+                $ctx.Response.StatusCode = $code
+                $ctx.Response.ContentType = 'application/json'
+                $ctx.Response.ContentLength64 = $bytes.Length
+                $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                $ctx.Response.Close()
+            }
+        } catch { }
+    }).AddArgument($listener)
+    $async = $ps.BeginInvoke()
+    try {
+        $r = @(Invoke-CompanionPostMany -Token 'tok123' -CompanionPort $port -TimeoutMs 1500 -Requests @(
+            @{ Key = 1; IP = '127.0.0.1'; Path = '/voice/play'; Body = @{ path = 'ptt/op-x' } },
+            @{ Key = 2; IP = '127.0.0.1'; Path = '/bad'; Body = @{} },
+            @{ Key = 3; IP = '127.0.0.1'; Path = '/notok'; Body = @{} }))
+        $r1 = $r | Where-Object { $_.Key -eq 1 }; $r2 = $r | Where-Object { $_.Key -eq 2 }; $r3 = $r | Where-Object { $_.Key -eq 3 }
+        Assert-Case 'post many: three results, one per request' ($r.Count -eq 3)
+        Assert-Case 'post many: HTTP 200 ok=true is Ok and the token header is sent' ($r1.Ok -and $r1.Status -eq 200 -and $r1.Response.tok -eq 'tok123')
+        Assert-Case 'post many: HTTP 500 is not Ok and carries the error text' ((-not $r2.Ok) -and $r2.Status -eq 500 -and $r2.Error -eq 'boom')
+        Assert-Case 'post many: HTTP 200 with ok=false is not Ok' ((-not $r3.Ok) -and $r3.Error -eq 'busy')
+        Assert-Case 'post many: answered quickly' ($r1.Ms -ge 0 -and $r1.Ms -lt 1500)
+
+        $dead = @(Invoke-CompanionPostMany -Token 't' -CompanionPort 1 -TimeoutMs 1500 -Requests @(@{ Key = 9; IP = '127.0.0.1'; Path = '/voice/play'; Body = @{} }))
+        Assert-Case 'post many: a refused connection is reported, not thrown' ($dead.Count -eq 1 -and -not $dead[0].Ok -and $dead[0].Error)
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $slow = @(Invoke-CompanionPostMany -Token 't' -CompanionPort $port -TimeoutMs 600 -Requests @(@{ Key = 5; IP = '127.0.0.1'; Path = '/slow'; Body = @{} }))
+        $sw.Stop()
+        Assert-Case 'post many: a silent headset times out within the limit' ((-not $slow[0].Ok) -and $sw.ElapsedMilliseconds -lt 2500) ("{0} ms, error '{1}'" -f $sw.ElapsedMilliseconds, $slow[0].Error)
+        Assert-Case 'post many: empty request list gives an empty result' (@(Invoke-CompanionPostMany -Requests @()).Count -eq 0)
+    } finally {
+        try { $listener.Abort() } catch { }
+        try { $ps.Stop() } catch { }
+        try { $ps.Dispose() } catch { }
+    }
+}
+
+Write-Host ''
+Write-Host ("{0} case(s), {1} failure(s)" -f $script:count, $script:fails) -ForegroundColor $(if ($script:fails) { 'Red' } else { 'Green' })
+exit $(if ($script:fails) { 1 } else { 0 })

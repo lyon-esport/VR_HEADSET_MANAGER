@@ -468,6 +468,7 @@ function Get-PublishedUsbSnapshot {
 # anything else is 'fast' (inline). The default is deliberately fast, so a route added without
 # thinking about it keeps the pre-lane behaviour instead of queueing behind a download.
 $script:SlowRoutes = @{
+    '/api/voice/listen'                  = $true   # starts scrcpy + ffmpeg (about 5 s to first audio)
     '/api/browse-folder'                 = $true   # FolderBrowserDialog: waits for a human
     '/api/ffmpeg-update'                 = $true   # GitHub download + unzip
     '/api/mediamtx-update'               = $true
@@ -533,6 +534,9 @@ $script:PriorityRoutes = @{
     '/api/restartwebserver' = $true
     '/api/stop-scrcpy'     = $true   # the kill button
     '/api/stop-scrcpy-all' = $true
+    '/api/voice/ptt/start' = $true   # operator push to talk: must not queue behind slow work
+    '/api/voice/ptt/stop'  = $true
+    '/api/voice/stop-all'  = $true   # emergency stop of every voice session
 }
 
 # Paths after which config\config.json may have changed and Get-Config re-ran in the runspace
@@ -872,6 +876,17 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/scrcpy-switch-version',             'Invoke-RouteScrcpySwitchVersion')
     ,@('POST',  '/api/scrcpy-update',                     'Invoke-RouteScrcpyUpdate')
     ,@('GET',   '/api/timer',                             'Invoke-RouteTimer')
+    ,@('GET',   '/api/voice/groups',                      'Invoke-RouteVoiceGroupsGet')
+    ,@('POST',  '/api/voice/groups',                      'Invoke-RouteVoiceGroupsPost')
+    ,@('POST',  '/api/voice/groups/delete',               'Invoke-RouteVoiceGroupsDelete')
+    ,@('POST',  '/api/voice/groups/members',              'Invoke-RouteVoiceGroupsMembers')
+    ,@('POST',  '/api/voice/groups/member',               'Invoke-RouteVoiceGroupsMember')
+    ,@('POST',  '/api/voice/ptt/start',                   'Invoke-RouteVoicePttStart')
+    ,@('POST',  '/api/voice/ptt/stop',                    'Invoke-RouteVoicePttStop')
+    ,@('POST',  '/api/voice/stop-all',                    'Invoke-RouteVoiceStopAll')
+    ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
+    ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
+    ,@('GET',   '/api/voice/config',                      'Invoke-RouteVoiceConfig')
 )) { $script:RouteTable[$routeRow[0] + ' ' + $routeRow[1]] = $routeRow[2] }
 
 # Prefix routes, tried in this order after an exact miss. Method '' = any verb. Each entry
@@ -953,6 +968,7 @@ foreach ($routeFileName in @(
     'routes_binaries.ps1'
     'routes_timer.ps1'
     'routes_system.ps1'
+    'routes_voice.ps1'
     'routes_static.ps1'
 )) {
     $routeFilePath = Join-Path (Join-Path $PSScriptRoot 'routes') $routeFileName
