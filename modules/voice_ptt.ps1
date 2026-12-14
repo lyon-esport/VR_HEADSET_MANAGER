@@ -30,7 +30,12 @@ $script:VoiceConsoleOperator     = 'console'       # operator name used by the c
 $script:VoiceMicPathPrefix       = 'mic/'          # mediamtx path of a headset microphone
 $script:VoicePttMaxTalkSec       = 600             # an operator entry older than this is stale (10 min)
 $script:VoiceOperatorSafetyNetSec = 3600           # operator entry this old is dropped by maintenance (and its headsets stopped)
-$script:VoiceListenClaimSec      = 60              # a 'starting' listen claim older than this is stale
+$script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
+$script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
+$script:VoiceRemoteMaxAgeSec     = 30              # a remote command older than this is dropped
+$script:VoiceRemotePageTtlSec     = 10              # a Talk page not seen for this long no longer counts for its operator
+$script:VoiceRemotePageRefreshSec = 4               # a page registers itself at most this often
+$script:VoiceListenClaimSec      = 60             # a 'starting' listen claim older than this is stale
 $script:VoiceStartToleranceTicks = 20000000        # process start time match tolerance (2 s)
 $script:VoiceListenDataWaitMs    = 15000           # first mic data arrives ~5 s after scrcpy starts
 $script:VoiceListenFfmpegCheckMs = 800             # ffmpeg that exits before this did not start
@@ -778,6 +783,156 @@ function Stop-VoiceAll {
     }
 }
 
+
+# ---- remote push to talk (Stream Deck and other remote controls) -------------------------------
+#
+# A remote talk is a LEASE. The browser owns the microphone, so a remote control posts commands
+# here and the Talk page of that operator runs the same press / release code as its buttons. Every
+# key down carries a holdId (random, chosen by the control); the control repeats a 'hold'
+# heartbeat with that holdId while the key is held and ends with an 'up' with the same holdId. The
+# page only stops the talk whose holdId matches and drops it when the heartbeat stops, so a lost
+# 'up' or a dead control cannot leave a microphone open. The queue lives in app_kv
+# 'voice_remote_ptt': { seq; cmds:[{ seq; path; action; holdId; targetType; targetId; atMs }];
+# pages:{ <path>:{ <pageId>: lastSeenMs } } }. The write moves the app_kv counter (SSE nudge).
+# seq is a millisecond clock kept strictly increasing. A heartbeat replaces the previous heartbeat
+# of the same holdId; the queue is capped per operator path and evicts heartbeats first, then
+# key downs, and an 'up' only as the very last resort. Commands older than 30 s are dropped.
+
+# Reads the remote document (empty when none) with old commands and stale pages pruned.
+# Returns @{ Seq; Cmds = List of ordered entries; Pages = @{ path = @{ id = ms } } }. Throws on a
+# database error. Internal. Example: $doc = Read-VoiceRemoteDoc -NowMs $now
+function Read-VoiceRemoteDoc {
+    param([Parameter(Mandatory)][long]$NowMs)
+    $doc = @{ Seq = [long]0; Cmds = (New-Object System.Collections.Generic.List[object]); Pages = @{} }
+    $raw = Get-DbKeyValue -Key $script:VoiceRemoteKey
+    if (-not $raw) { return $doc }
+    if ($raw.PSObject.Properties['seq'] -and $null -ne $raw.seq) { $doc.Seq = [long]$raw.seq }
+    foreach ($c in @($raw.cmds)) {
+        if ($null -eq $c) { continue }
+        if (($NowMs - [long]$c.atMs) -gt ([long]$script:VoiceRemoteMaxAgeSec * 1000)) { continue }
+        $doc.Cmds.Add([ordered]@{ seq = [long]$c.seq; path = [string]$c.path; action = [string]$c.action; holdId = [string]$c.holdId; targetType = [string]$c.targetType; targetId = [int]$c.targetId; atMs = [long]$c.atMs })
+    }
+    $pp = $raw.PSObject.Properties['pages']
+    if ($pp -and $pp.Value) {
+        foreach ($p in $pp.Value.PSObject.Properties) {
+            $ids = @{}
+            foreach ($i in $p.Value.PSObject.Properties) {
+                if (($NowMs - [long]$i.Value) -le ([long]$script:VoiceRemotePageTtlSec * 1000)) { $ids[[string]$i.Name] = [long]$i.Value }
+            }
+            if ($ids.Count -gt 0) { $doc.Pages[[string]$p.Name] = $ids }
+        }
+    }
+    return $doc
+}
+
+# Writes the remote document. Internal. Example: Save-VoiceRemoteDoc -Doc $doc
+function Save-VoiceRemoteDoc {
+    param([Parameter(Mandatory)][hashtable]$Doc)
+    Set-DbKeyValue -Key $script:VoiceRemoteKey -Value @{ seq = [long]$Doc.Seq; cmds = @($Doc.Cmds.ToArray()); pages = $Doc.Pages } -Depth 6
+}
+
+# Queues a remote command for the Talk page open under an operator name. -Action down starts
+# (needs -TargetType/-TargetId, refused while push to talk is disabled), hold is the heartbeat of
+# a held key, up ends it (always queued). -HoldId (8 to 64 letters, digits or dashes) identifies
+# the key press. Returns @{ Ok; Disabled; Seq; Path; Error }.
+# Example: Send-VoiceRemotePtt -Operator 'manu' -Action down -HoldId 'k1-abcdef12' -TargetType group -TargetId 2
+function Send-VoiceRemotePtt {
+    param(
+        [string]$Operator = '',
+        [Parameter(Mandatory)][ValidateSet('down', 'up', 'hold')][string]$Action,
+        [string]$HoldId = '',
+        [ValidateSet('headset', 'group', 'all')][string]$TargetType = 'all',
+        [int]$TargetId = 0
+    )
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    if ([string]::IsNullOrWhiteSpace($Operator)) {
+        return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = (Get-VoiceText -Key 'RemoteOperatorRequired' -Fallback 'An operator name is required.') }
+    }
+    if ($HoldId -notmatch '^[A-Za-z0-9-]{8,64}\z') {
+        return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = 'holdId (8 to 64 letters, digits or dashes) required' }
+    }
+    if ($Action -eq 'down' -and -not [bool](Get-VoiceSetting -Name 'enabled')) {
+        return @{ Ok = $false; Disabled = $true; Seq = 0; Path = $path; Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
+    }
+    try {
+        $box = @{ Seq = [long]0 }
+        $remotePath = $path; $remoteAction = $Action; $remoteHold = $HoldId; $remoteType = $TargetType; $remoteId = [int]$TargetId; $remoteBox = $box
+        $remoteKeep = [int]$script:VoiceRemoteKeep
+        Invoke-DbTransaction -Script {
+            $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $doc = Read-VoiceRemoteDoc -NowMs $nowMs
+            if ($remoteAction -eq 'hold') {
+                for ($i = $doc.Cmds.Count - 1; $i -ge 0; $i--) {
+                    if ($doc.Cmds[$i].action -eq 'hold' -and $doc.Cmds[$i].holdId -eq $remoteHold -and $doc.Cmds[$i].path -eq $remotePath) { $doc.Cmds.RemoveAt($i) }
+                }
+            }
+            $newSeq = [Math]::Max($doc.Seq + 1, $nowMs)
+            $doc.Cmds.Add([ordered]@{ seq = $newSeq; path = $remotePath; action = $remoteAction; holdId = $remoteHold; targetType = $remoteType; targetId = $remoteId; atMs = $nowMs })
+            # Per operator cap: heartbeats go first, then key downs, an 'up' only when nothing else is left.
+            foreach ($victim in @('hold', 'down', 'up')) {
+                while (@($doc.Cmds | Where-Object { $_.path -eq $remotePath }).Count -gt $remoteKeep) {
+                    $idx = -1
+                    for ($i = 0; $i -lt $doc.Cmds.Count; $i++) { if ($doc.Cmds[$i].path -eq $remotePath -and $doc.Cmds[$i].action -eq $victim) { $idx = $i; break } }
+                    if ($idx -lt 0) { break }
+                    $doc.Cmds.RemoveAt($idx)
+                }
+            }
+            $doc.Seq = $newSeq
+            Save-VoiceRemoteDoc -Doc $doc
+            $remoteBox.Seq = $newSeq
+        } | Out-Null
+        if ($Action -ne 'hold') { Write-Log ("Voice: remote talk {0} for '{1}' ({2} {3})" -f $Action, $Operator, $TargetType, $TargetId) -Level INFO }
+        return @{ Ok = $true; Disabled = $false; Seq = [long]$box.Seq; Path = $path; Error = '' }
+    } catch {
+        Write-Log ("Send-VoiceRemotePtt failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = [string]$_.Exception.Message }
+    }
+}
+
+# The queued remote commands of one operator, oldest first, with their age. -AfterSeq keeps only
+# the newer ones. -PageId registers the calling Talk page as alive for this operator (written at
+# most every 4 s per page); Pages lists the live page ids of the operator, oldest first, so the
+# first one is the owner that answers key downs. Returns @{ Ok; Seq; Path; Pages;
+# Commands = @(@{ Seq; Action; HoldId; TargetType; TargetId; AgeMs }) }; Seq is the newest sequence
+# of ANY operator. Ok is $false (and Error set) when the queue could not be read; never throws.
+# Example: Get-VoiceRemotePtt -Operator 'manu' -AfterSeq 1765700000000 -PageId 'k1abc'
+function Get-VoiceRemotePtt {
+    param([string]$Operator = '', [long]$AfterSeq = 0, [string]$PageId = '')
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    $result = @{ Ok = $true; Error = ''; Seq = [long]0; Path = $path; Pages = @(); Commands = @() }
+    try {
+        $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $doc = Read-VoiceRemoteDoc -NowMs $nowMs
+        $result.Seq = [long]$doc.Seq
+        if ($PageId -match '^[A-Za-z0-9]{1,40}\z') {
+            $seen = if ($doc.Pages.ContainsKey($path) -and $doc.Pages[$path].ContainsKey($PageId)) { [long]$doc.Pages[$path][$PageId] } else { 0 }
+            if (($nowMs - $seen) -gt ([long]$script:VoiceRemotePageRefreshSec * 1000)) {
+                try {
+                    $remotePath = $path; $remotePage = $PageId; $remoteNow = $nowMs
+                    Invoke-DbTransaction -Script {
+                        $d2 = Read-VoiceRemoteDoc -NowMs $remoteNow
+                        if (-not $d2.Pages.ContainsKey($remotePath)) { $d2.Pages[$remotePath] = @{} }
+                        $d2.Pages[$remotePath][$remotePage] = $remoteNow
+                        Save-VoiceRemoteDoc -Doc $d2
+                    } | Out-Null
+                    if (-not $doc.Pages.ContainsKey($path)) { $doc.Pages[$path] = @{} }
+                    $doc.Pages[$path][$PageId] = $nowMs
+                } catch {
+                    Write-Log ("Get-VoiceRemotePtt page register failed: {0}" -f $_.Exception.Message) -Level WARNING
+                }
+            }
+        }
+        if ($doc.Pages.ContainsKey($path)) { $result.Pages = @($doc.Pages[$path].Keys | Sort-Object { [string]$_ } -CaseSensitive) }
+        $result.Commands = @($doc.Cmds | Where-Object { [string]$_.path -eq $path -and [long]$_.seq -gt $AfterSeq } | Sort-Object { [long]$_.seq } | ForEach-Object {
+            @{ Seq = [long]$_.seq; Action = [string]$_.action; HoldId = [string]$_.holdId; TargetType = [string]$_.targetType; TargetId = [int]$_.targetId; AgeMs = [int][Math]::Max(0, [Math]::Min(2000000000, $nowMs - [long]$_.atMs)) }
+        })
+    } catch {
+        Write-Log ("Get-VoiceRemotePtt failed: {0}" -f $_.Exception.Message) -Level WARNING
+        $result.Ok = $false
+        $result.Error = [string]$_.Exception.Message
+    }
+    return $result
+}
 
 # ---- operator voice sources on this PC (console / test) ---------------------------------------
 

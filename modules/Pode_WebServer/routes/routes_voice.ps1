@@ -274,6 +274,88 @@ function Invoke-RouteVoicePttStop {
     return
 }
 
+# API: POST /api/voice/remote-ptt  body {operator, action:'down'|'hold'|'up', holdId, target:{type,id}}.
+# Remote key (Stream Deck): queues a key command for the Talk page open under that operator name,
+# which then talks with its own browser microphone. A talk is a lease: holdId (8-64 letters, digits,
+# dashes) names one key press, 'hold' is its heartbeat (about every 1.5 s) and 'up' ends it; the page
+# stops the talk with the same holdId only and drops it when the heartbeat stops. Does not talk by
+# itself: the caller checks GET /api/voice/state to see whether the operator really started.
+# target is required for 'down'. 409 when push to talk is disabled (down only), 400 on bad input.
+# Answers {ok, seq, path, error}.
+# Priority lane (operator real time).
+function Invoke-RouteVoiceRemotePttPost {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        $action = ([string]$json.action).Trim().ToLowerInvariant()
+        $holdId = ([string]$json.holdId).Trim()
+        $type = ''
+        $tid = 0
+        if ($json.PSObject.Properties['target'] -and $json.target) {
+            $type = ([string]$json.target.type).Trim().ToLowerInvariant()
+            if ($null -ne $json.target.id) { [void][int]::TryParse([string]$json.target.id, [ref]$tid) }
+        }
+        $targetBad = ($type -ne '') -and ($type -notin @('headset', 'group', 'all') -or ($type -ne 'all' -and $tid -le 0))
+        if ($null -eq $op -or $op -eq '' -or $action -notin @('down', 'up', 'hold') -or $holdId -notmatch '^[A-Za-z0-9-]{8,64}\z' -or $targetBad -or ($action -eq 'down' -and $type -eq '')) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = "operator (1 to 64 characters), action 'down', 'hold' or 'up', holdId (8-64 letters, digits, dashes) and, for down, target {type: headset|group|all, id} required" } -StatusCode 400
+            return
+        }
+        if ($type -eq '') { $type = 'all' }
+        $r = Send-VoiceRemotePtt -Operator $op -Action $action -HoldId $holdId -TargetType $type -TargetId $tid
+        if ($r.Disabled) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
+            return
+        }
+        $code = if ($r.Ok) { 200 } else { 500 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; seq = [long]$r.Seq; path = [string]$r.Path; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/voice/remote-ptt?operator=<name>[&after=<seq>][&pageId=<id>] -> {ok, seq, path, pages:[id],
+# commands:[{seq, action, holdId, target:{type,id}, ageMs}]}. What the Talk page reads when the SSE
+# app_kv counter moves (and every few seconds as a fallback): the queued remote commands of its
+# operator, oldest first. seq is the newest sequence of any operator. pageId registers the page as
+# alive; pages lists the live pages of that operator, oldest first (the first one answers key downs).
+# 400 when the operator name is missing or too long, 500 when the queue cannot be read.
+function Invoke-RouteVoiceRemotePttGet {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $op = Get-VoiceRouteOperator -Value $request.QueryString['operator']
+        if ($null -eq $op -or $op -eq '') {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (1 to 64 characters) required' } -StatusCode 400
+            return
+        }
+        $after = [long]0
+        $afterText = [string]$request.QueryString['after']
+        if ($afterText) { [void][long]::TryParse($afterText, [ref]$after) }
+        $r = Get-VoiceRemotePtt -Operator $op -AfterSeq $after -PageId ([string]$request.QueryString['pageId'])
+        if (-not $r.Ok) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'queue unreadable' } -StatusCode 500
+            return
+        }
+        $cmds = @(@($r.Commands) | ForEach-Object {
+            [ordered]@{ seq = [long]$_.Seq; action = [string]$_.Action; holdId = [string]$_.HoldId; target = [ordered]@{ type = [string]$_.TargetType; id = [int]$_.TargetId }; ageMs = [int]$_.AgeMs }
+        })
+        Send-JsonResponse -Response $response -Body @{ ok = $true; seq = [long]$r.Seq; path = [string]$r.Path; pages = @($r.Pages); commands = $cmds } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: POST /api/voice/stop-all  (no body needed). Emergency stop of every talk session, PC mic
 # push and listen. Answers {ok, listensStopped, results}. Priority lane.
 function Invoke-RouteVoiceStopAll {

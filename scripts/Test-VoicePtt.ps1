@@ -271,6 +271,133 @@ if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsP
     Assert-Case 'talk page: uses the Voice API routes it needs' (@('/api/voice/ptt/start', '/api/voice/ptt/stop', '/api/voice/stop-all', '/api/voice/listen', '/api/voice/state', '/api/voice/config', '/api/voice/groups', '/api/voice/groups/member', '/api/voice/groups/delete') | Where-Object { $talkJs.Contains("'$_") } | Measure-Object | ForEach-Object { $_.Count -eq 9 })
 }
 
+# ------------------------------------------------------------------ remote push to talk (Stream Deck)
+Reset-Fakes
+$H1 = 'hold-aaaa-0001'; $H2 = 'hold-bbbb-0002'
+$r1 = Send-VoiceRemotePtt -Operator 'Manu D.' -Action down -HoldId $H1 -TargetType group -TargetId 2
+Assert-Case 'remote: a key down is queued' ($r1.Ok -and -not $r1.Disabled -and $r1.Seq -gt 0 -and $r1.Path -eq 'ptt/op-manu-d')
+$q1 = Get-VoiceRemotePtt -Operator 'manu-d'
+Assert-Case 'remote: the operator name is matched through its path, the holdId is kept' ($q1.Ok -and @($q1.Commands).Count -eq 1 -and $q1.Commands[0].Action -eq 'down' -and $q1.Commands[0].HoldId -eq $H1 -and $q1.Commands[0].TargetType -eq 'group' -and $q1.Commands[0].TargetId -eq 2 -and $q1.Seq -eq $r1.Seq)
+Assert-Case 'remote: another operator does not see it' (@((Get-VoiceRemotePtt -Operator 'someone').Commands).Count -eq 0)
+$r2 = Send-VoiceRemotePtt -Operator 'Manu D.' -Action up -HoldId $H1
+Assert-Case 'remote: a key up is queued after it, with a higher sequence' ($r2.Ok -and $r2.Seq -gt $r1.Seq)
+$q2 = Get-VoiceRemotePtt -Operator 'Manu D.'
+Assert-Case 'remote: commands come oldest first, up without target defaults to all' (@($q2.Commands).Count -eq 2 -and $q2.Commands[0].Action -eq 'down' -and $q2.Commands[1].Action -eq 'up' -and $q2.Commands[1].HoldId -eq $H1 -and $q2.Commands[1].TargetType -eq 'all')
+Assert-Case 'remote: -AfterSeq returns only newer commands' (@((Get-VoiceRemotePtt -Operator 'Manu D.' -AfterSeq $r1.Seq).Commands).Count -eq 1 -and @((Get-VoiceRemotePtt -Operator 'Manu D.' -AfterSeq $r2.Seq).Commands).Count -eq 0)
+Assert-Case 'remote: commands carry their age in ms' ($q2.Commands[0].AgeMs -ge 0 -and $q2.Commands[0].AgeMs -lt 60000)
+$bad = Send-VoiceRemotePtt -Operator '   ' -Action down -HoldId $H1 -TargetType all
+Assert-Case 'remote: an empty operator is refused and nothing is queued' ((-not $bad.Ok) -and $bad.Error -and (Get-VoiceRemotePtt -Operator 'operator').Commands.Count -eq 0)
+foreach ($badHold in '', 'short', ('x' * 65), 'has space 123456') {
+    $bh = Send-VoiceRemotePtt -Operator 'Manu D.' -Action hold -HoldId $badHold
+    Assert-Case ("remote: holdId '{0}' is refused" -f $badHold) (-not $bh.Ok)
+}
+Assert-Case 'remote: refused commands queued nothing' (@((Get-VoiceRemotePtt -Operator 'Manu D.').Commands).Count -eq 2)
+
+# heartbeat: one entry per holdId, replaced by the next one
+Reset-Fakes
+[void](Send-VoiceRemotePtt -Operator 'Hb' -Action down -HoldId $H1 -TargetType all)
+$hb1 = Send-VoiceRemotePtt -Operator 'Hb' -Action hold -HoldId $H1
+$hb2 = Send-VoiceRemotePtt -Operator 'Hb' -Action hold -HoldId $H1
+[void](Send-VoiceRemotePtt -Operator 'Hb' -Action hold -HoldId $H2)
+$hq = @((Get-VoiceRemotePtt -Operator 'Hb').Commands)
+Assert-Case 'remote: a heartbeat replaces the previous one of the same holdId' (@($hq | Where-Object { $_.Action -eq 'hold' -and $_.HoldId -eq $H1 }).Count -eq 1 -and @($hq | Where-Object { $_.Action -eq 'hold' -and $_.HoldId -eq $H2 }).Count -eq 1 -and $hb2.Seq -gt $hb1.Seq)
+Assert-Case 'remote: the heartbeat does not remove the key down' (@($hq | Where-Object { $_.Action -eq 'down' }).Count -eq 1)
+
+# disabled
+$global:PTT_enabled = $false
+$dis = Send-VoiceRemotePtt -Operator 'Dis' -Action down -HoldId $H1 -TargetType all
+$disHold = Send-VoiceRemotePtt -Operator 'Dis' -Action hold -HoldId $H1
+$disUp = Send-VoiceRemotePtt -Operator 'Dis' -Action up -HoldId $H1
+Remove-Variable -Name PTT_enabled -Scope Global -ErrorAction SilentlyContinue
+Assert-Case 'remote: a key down is refused while push to talk is disabled' ((-not $dis.Ok) -and $dis.Disabled)
+Assert-Case 'remote: heartbeat and key up are always queued, even when disabled' ($disHold.Ok -and $disUp.Ok -and @((Get-VoiceRemotePtt -Operator 'Dis').Commands).Count -eq 2)
+
+# per operator cap: heartbeats go first, an up is evicted last
+Reset-Fakes
+$keep = $script:VoiceRemoteKeep
+[void](Send-VoiceRemotePtt -Operator 'Cap' -Action up -HoldId $H1)
+1..($keep + 10) | ForEach-Object { [void](Send-VoiceRemotePtt -Operator 'Cap' -Action hold -HoldId ('hold-cap-{0:D4}' -f $_)) }
+[void](Send-VoiceRemotePtt -Operator 'Other' -Action up -HoldId $H2)
+$cap = @((Get-VoiceRemotePtt -Operator 'Cap').Commands)
+Assert-Case 'remote: the queue is capped per operator path' ($cap.Count -eq $keep)
+Assert-Case 'remote: an unread up survives a flood of heartbeats' (@($cap | Where-Object { $_.Action -eq 'up' -and $_.HoldId -eq $H1 }).Count -eq 1)
+Assert-Case 'remote: the newest heartbeat is kept, the oldest evicted' (@($cap | Where-Object { $_.HoldId -eq ('hold-cap-{0:D4}' -f ($keep + 10)) }).Count -eq 1 -and @($cap | Where-Object { $_.HoldId -eq 'hold-cap-0001' }).Count -eq 0)
+Assert-Case 'remote: another operator is not affected by the cap' (@((Get-VoiceRemotePtt -Operator 'Other').Commands).Count -eq 1)
+1..($keep + 5) | ForEach-Object { [void](Send-VoiceRemotePtt -Operator 'Cap' -Action down -HoldId ('hold-dwn-{0:D4}' -f $_) -TargetType all) }
+$cap2 = @((Get-VoiceRemotePtt -Operator 'Cap').Commands)
+Assert-Case 'remote: key downs are evicted before an up' ($cap2.Count -eq $keep -and @($cap2 | Where-Object { $_.Action -eq 'up' }).Count -eq 1)
+$seqs = @($cap2 | ForEach-Object { $_.Seq })
+Assert-Case 'remote: sequences strictly increase even within one millisecond' ((@($seqs | Sort-Object -Unique).Count -eq $seqs.Count) -and (($seqs -join ',') -eq ((@($seqs | Sort-Object)) -join ',')))
+
+# old commands, empty document, read error
+Reset-Fakes
+$oldMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - (($script:VoiceRemoteMaxAgeSec + 5) * 1000)
+$script:kv[$script:VoiceRemoteKey] = (ConvertTo-Json -InputObject @{ seq = ($oldMs + 99999999); cmds = @(@{ seq = $oldMs; path = 'ptt/op-old'; action = 'down'; holdId = $H1; targetType = 'all'; targetId = 0; atMs = $oldMs }) } -Depth 6 -Compress)
+$fresh = Send-VoiceRemotePtt -Operator 'Old' -Action down -HoldId $H2 -TargetType all
+Assert-Case 'remote: a command older than the maximum age is dropped on the next write' (@((Get-DbKeyValue -Key $script:VoiceRemoteKey).cmds).Count -eq 1)
+Assert-Case 'remote: the sequence never goes back below the stored one' ($fresh.Seq -gt ($oldMs + 99999999))
+Reset-Fakes
+$empty = Get-VoiceRemotePtt -Operator 'x'
+Assert-Case 'remote: no stored document reads as an empty queue' ($empty.Ok -and $empty.Seq -eq 0 -and @($empty.Commands).Count -eq 0 -and @($empty.Pages).Count -eq 0)
+$origGet = ${function:Get-DbKeyValue}
+function Get-DbKeyValue { param([string]$Key, $Default = $null) throw 'database unavailable' }
+$errRead = Get-VoiceRemotePtt -Operator 'x'
+$errSend = Send-VoiceRemotePtt -Operator 'x' -Action up -HoldId $H1
+${function:Get-DbKeyValue} = $origGet
+Assert-Case 'remote: a read error is reported as not ok, not as an empty queue' ((-not $errRead.Ok) -and $errRead.Error -and (-not $errSend.Ok))
+
+# pages: the oldest live page of an operator is the owner
+Reset-Fakes
+$pa = Get-VoiceRemotePtt -Operator 'Manu' -PageId 'aaa111'
+Assert-Case 'remote pages: the first page registers itself' ($pa.Ok -and @($pa.Pages).Count -eq 1 -and $pa.Pages[0] -eq 'aaa111')
+$before = $script:kv[$script:VoiceRemoteKey]
+[void](Get-VoiceRemotePtt -Operator 'manu' -PageId 'aaa111')
+Assert-Case 'remote pages: a page seen less than 4 s ago is not written again' ($script:kv[$script:VoiceRemoteKey] -eq $before)
+$pb = Get-VoiceRemotePtt -Operator 'MANU' -PageId 'bbb222'
+Assert-Case 'remote pages: two pages are listed oldest first' (@($pb.Pages).Count -eq 2 -and $pb.Pages[0] -eq 'aaa111' -and $pb.Pages[1] -eq 'bbb222')
+Assert-Case 'remote pages: another operator has its own pages' (@((Get-VoiceRemotePtt -Operator 'zed' -PageId 'ccc333').Pages).Count -eq 1)
+Assert-Case 'remote pages: a bad page id is not registered' (@((Get-VoiceRemotePtt -Operator 'manu' -PageId 'bad id!').Pages).Count -eq 2)
+[void](Send-VoiceRemotePtt -Operator 'manu' -Action up -HoldId $H1)
+Assert-Case 'remote pages: a command write keeps the pages' (@((Get-VoiceRemotePtt -Operator 'manu').Pages).Count -eq 2)
+$stale = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - (($script:VoiceRemotePageTtlSec + 5) * 1000)
+$doc = $script:kv[$script:VoiceRemoteKey] | ConvertFrom-Json
+$docH = @{ seq = [long]$doc.seq; cmds = @($doc.cmds); pages = @{ 'ptt/op-manu' = @{ aaa111 = $stale; bbb222 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } } }
+$script:kv[$script:VoiceRemoteKey] = (ConvertTo-Json -InputObject $docH -Depth 6 -Compress)
+$pc = Get-VoiceRemotePtt -Operator 'manu'
+Assert-Case 'remote pages: a page not seen for 10 s drops out, the next one becomes owner' (@($pc.Pages).Count -eq 1 -and $pc.Pages[0] -eq 'bbb222')
+
+# Static checks of the remote routes, their lane and the frontends that use them.
+$routesText = Get-Content -LiteralPath (Join-Path $root 'modules\Pode_WebServer\routes\routes_voice.ps1') -Raw -Encoding UTF8
+$webRoutes  = Get-Content -LiteralPath (Join-Path $root 'modules\Pode_WebServer\web_routes.ps1') -Raw -Encoding UTF8
+foreach ($fn in 'Invoke-RouteVoiceRemotePttPost', 'Invoke-RouteVoiceRemotePttGet') {
+    $m = [regex]::Match($routesText, "(?s)function $fn \{.*?\n\}\r?\n")
+    Assert-Case "remote route: $fn exists and closes its response in finally" ($m.Success -and $m.Value -match '(?s)finally \{\s*Close-HttpResponse -Response \$response')
+    Assert-Case "remote route: $fn is registered" ($webRoutes.Contains("'$fn'"))
+}
+Assert-Case 'remote route: POST validates the holdId and the GET passes the page id and answers 500 on a read error' ($routesText.Contains("`$holdId -notmatch") -and $routesText.Contains("-PageId ([string]`$request.QueryString['pageId'])") -and $routesText.Contains('queue unreadable'))
+Assert-Case 'remote route: POST and GET are registered on one path' ($webRoutes -match "'POST',\s+'/api/voice/remote-ptt'" -and $webRoutes -match "'GET',\s+'/api/voice/remote-ptt'")
+Assert-Case 'remote route: it runs in the priority lane' ($webRoutes -match "(?s)PriorityRoutes = @\{.*?'/api/voice/remote-ptt'\s*=\s*\`$true")
+if (Test-Path -LiteralPath (Join-Path $root 'website\assets\vrhm_talk.js')) {
+    $tjs = Get-Content -LiteralPath (Join-Path $root 'website\assets\vrhm_talk.js') -Raw -Encoding UTF8
+    Assert-Case 'talk page: reads the remote queue, subscribes to the app_kv counter and keeps its guards' ($tjs.Contains("/api/voice/remote-ptt") -and $tjs.Contains("subscribe('app_kv'") -and $tjs.Contains("talk.source !== 'remote'") -and $tjs.Contains('remoteGuard') -and $tjs.Contains('maxTalkSec'))
+    Assert-Case 'talk page: lease, link-lost and nudge constants are named' ($tjs -match 'REMOTE_LEASE_MS = 5000' -and $tjs -match 'REMOTE_LINK_LOST_MS = 7000' -and $tjs -match 'REMOTE_NUDGE_MIN_MS = 250')
+    Assert-Case 'talk page: a remote talk is stopped by the matching holdId only, heartbeats renew the lease' ($tjs.Contains('cmd.holdId === remote.holdId') -and $tjs.Contains("cmd.action === 'hold'") -and $tjs.Contains('remote.beatAt'))
+    Assert-Case 'talk page: the lease guard runs from a Worker timer and the page id / owner rule is present' ($tjs.Contains('new Worker(') -and $tjs.Contains('remoteIsOwner') -and $tjs.Contains('pageId') -and $tjs.Contains('ban-dup'))
+    Assert-Case 'talk page: the operator name field is frozen while talking' ($tjs.Contains('nameLock'))
+    Assert-Case 'talk page: loads the shared live event stream and has the duplicate-page banner' ((Get-Content -LiteralPath (Join-Path $root 'website\vrhm_talk.html') -Raw -Encoding UTF8) -match '(?s)assets/live_events\.js.*id="ban-dup"')
+}
+$sdDir = Join-Path $root 'StreamDeck\vrhm-plugin'
+if (Test-Path -LiteralPath $sdDir) {
+    $manifest = Get-Content -LiteralPath (Join-Path $sdDir 'com.lyonesport.vrhm.sdPlugin\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $pttAction = @($manifest.Actions | Where-Object { $_.UUID -eq 'com.lyonesport.vrhm.ptt' })
+    Assert-Case 'stream deck: the Push to talk action is in the manifest with its inspector and images' ($pttAction.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $sdDir ('com.lyonesport.vrhm.sdPlugin\' + $pttAction[0].PropertyInspectorPath))) -and (Test-Path -LiteralPath (Join-Path $sdDir 'com.lyonesport.vrhm.sdPlugin\imgs\actions\ptt\key.png')) -and (Test-Path -LiteralPath (Join-Path $sdDir 'com.lyonesport.vrhm.sdPlugin\imgs\actions\ptt\icon@2x.png')))
+    $pttTs = Get-Content -LiteralPath (Join-Path $sdDir 'src\actions\ptt.ts') -Raw -Encoding UTF8
+    $pluginTs = Get-Content -LiteralPath (Join-Path $sdDir 'src\plugin.ts') -Raw -Encoding UTF8
+    Assert-Case 'stream deck: the action is registered and sends key down / up to the remote route' ($pluginTs.Contains('new PttAction()') -and $pttTs.Contains('/api/voice/remote-ptt') -and $pttTs.Contains('onKeyDown') -and $pttTs.Contains('onKeyUp') -and $pttTs.Contains('fetchVoiceState'))
+    Assert-Case 'stream deck: each press is a lease (holdId, heartbeat, up with the stored cfg)' ($pttTs.Contains('randomUUID()') -and $pttTs.Contains('startBeat') -and $pttTs.Contains('BEAT_MS = 1500') -and $pttTs -match '(?s)private endHold.*?this\.sendUp\(id, c, holdId\)')
+    Assert-Case 'stream deck: the key up never depends on the key down result' ($pttTs -match '(?s)async onKeyUp.*?this\.endHold\(id, l\)')
+    Assert-Case 'stream deck: a key that disappears while held releases the talk, up retries back off to 2 s for 30 s' ($pttTs -match '(?s)disappeared\(id: string\).*?this\.endHold\(id, l\)' -and $pttTs.Contains('UP_RETRY_MAX_MS = 2000') -and $pttTs.Contains('UP_RETRY_TOTAL_MS = 30000'))
+}
 # ------------------------------------------------------------------ device list parsing
 $newStyle = @'
 [dshow @ 000001] "Integrated Camera" (video)

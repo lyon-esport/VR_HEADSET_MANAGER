@@ -1427,6 +1427,7 @@
         ListenAlreadyStarting = 'L''ecoute de ce casque est deja en cours de demarrage.'
         EmergencyStopped    = 'Arrete par un arret d''urgence.'
         ListenBridgeFailed  = 'Le relais audio n''a pas pu demarrer.'
+        RemoteOperatorRequired = 'Un nom d''operateur est requis.'
         Talk = @{
             PageTitle           = 'Parler aux joueurs'
             NoMicTitle          = 'Le microphone n''est pas disponible dans ce navigateur.'
@@ -1503,6 +1504,8 @@
             Help                = 'Maintenez un bouton Parler (ou la touche {0}) pour parler, relachez pour arreter. En mode verrouille, appuyez une fois pour demarrer et encore une fois pour arreter. Glissez une tuile de casque sur un autre groupe pour la deplacer ; maintenez Ctrl en relachant (ou appui long sur un ecran tactile, puis glissez) pour la copier, afin qu''un casque puisse etre dans plusieurs groupes. Deposez-la sur Non affectes pour la retirer du groupe. La touche {0} parle a la derniere cible utilisee et est ignoree pendant que vous tapez.'
             OnlineYes           = 'en ligne'
             OnlineNo            = 'hors ligne'
+            RemoteReleased = 'Prise de parole a distance coupee automatiquement (aucun relachement de touche recu).'
+            RemoteDuplicate = 'Une autre page Talk utilise ce nom d''operateur. Seule la plus ancienne repond au Stream Deck : une page par nom d''operateur.'
         }
     }
 }

@@ -245,3 +245,37 @@ Invoke-RegressionTest -Name 'voice state: round trip, stale operator cleanup, he
         Remove-TempDatabaseRoot -Sandbox $s.Sandbox | Out-Null
     }
 }
+
+Invoke-RegressionTest -Name 'voice remote ptt: lease queue, heartbeat, pages and the app_kv counter on a real database' -Test {
+    $s = New-VoiceSandbox -Name 'vgremote'
+    try {
+        $holdA = 'hold-dbtest-0001'
+        $v0 = Get-DbTableVersion -Name 'app_kv'
+        $d = Send-VoiceRemotePtt -Operator 'Manu' -Action down -HoldId $holdA -TargetType headset -TargetId $s.Ids.A
+        Assert-True $d.Ok 'a key down is queued'
+        Assert-True ((Get-DbTableVersion -Name 'app_kv') -gt $v0) 'the app_kv counter moved (the SSE nudge the Talk page waits for)'
+        $h1 = Send-VoiceRemotePtt -Operator 'Manu' -Action hold -HoldId $holdA
+        $h2 = Send-VoiceRemotePtt -Operator 'Manu' -Action hold -HoldId $holdA
+        Assert-True ($h1.Ok -and $h2.Ok -and $h2.Seq -gt $h1.Seq) 'heartbeats are queued with growing sequences'
+        $u = Send-VoiceRemotePtt -Operator 'Manu' -Action up -HoldId $holdA
+        Assert-True ($u.Ok -and $u.Seq -gt $h2.Seq) 'a key up follows with a higher sequence'
+        $q = Get-VoiceRemotePtt -Operator 'manu'
+        Assert-True $q.Ok 'the queue is readable'
+        Assert-Equal 3 @($q.Commands).Count 'down, one heartbeat (the first was replaced) and up survive the JSON round trip'
+        Assert-Equal 'down' $q.Commands[0].Action 'oldest first'
+        Assert-Equal $holdA $q.Commands[0].HoldId 'the holdId is kept'
+        Assert-Equal $s.Ids.A $q.Commands[0].TargetId 'the target id is kept'
+        Assert-Equal 'headset' $q.Commands[0].TargetType 'the target type is kept'
+        Assert-Equal 0 @((Get-VoiceRemotePtt -Operator 'other').Commands).Count 'another operator sees nothing'
+        Assert-Equal 1 @((Get-VoiceRemotePtt -Operator 'manu' -AfterSeq $h2.Seq).Commands).Count '-AfterSeq keeps only the newer command'
+        $p1 = Get-VoiceRemotePtt -Operator 'manu' -PageId 'aaa111'
+        $p2 = Get-VoiceRemotePtt -Operator 'manu' -PageId 'bbb222'
+        Assert-Equal 2 @($p2.Pages).Count 'two pages of one operator are listed'
+        Assert-Equal 'aaa111' $p2.Pages[0] 'the oldest page is first (the owner)'
+        Assert-Equal 3 @((Get-VoiceRemotePtt -Operator 'manu').Commands).Count 'registering pages keeps the commands'
+        $st = Get-VoiceState
+        Assert-Equal 0 @($st.Operators).Count 'the remote queue is not part of the talk state'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $s.Sandbox | Out-Null
+    }
+}

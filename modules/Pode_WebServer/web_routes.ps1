@@ -536,6 +536,7 @@ $script:PriorityRoutes = @{
     '/api/stop-scrcpy-all' = $true
     '/api/voice/ptt/start' = $true   # operator push to talk: must not queue behind slow work
     '/api/voice/ptt/stop'  = $true
+    '/api/voice/remote-ptt' = $true  # Stream Deck key down / up for a Talk page (one small kv write)
     '/api/voice/stop-all'  = $true   # emergency stop of every voice session
 }
 
@@ -883,6 +884,8 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/groups/member',               'Invoke-RouteVoiceGroupsMember')
     ,@('POST',  '/api/voice/ptt/start',                   'Invoke-RouteVoicePttStart')
     ,@('POST',  '/api/voice/ptt/stop',                    'Invoke-RouteVoicePttStop')
+    ,@('POST',  '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttPost')
+    ,@('GET',   '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttGet')
     ,@('POST',  '/api/voice/stop-all',                    'Invoke-RouteVoiceStopAll')
     ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')

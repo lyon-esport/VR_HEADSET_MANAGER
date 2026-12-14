@@ -1427,6 +1427,7 @@
         ListenAlreadyStarting = 'Listening to this headset is already starting.'
         EmergencyStopped    = 'Stopped by an emergency stop.'
         ListenBridgeFailed  = 'The audio relay could not start.'
+        RemoteOperatorRequired = 'An operator name is required.'
         Talk = @{
             PageTitle           = 'Talk to players'
             NoMicTitle          = 'The microphone is not available in this browser.'
@@ -1503,6 +1504,8 @@
             Help                = 'Hold a talk button (or the {0} key) to talk, release to stop. In latch mode press once to start and again to stop. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. The {0} key talks to the last target you used and is ignored while you type.'
             OnlineYes           = 'online'
             OnlineNo            = 'offline'
+            RemoteReleased = 'Remote talk released automatically (no key release received).'
+            RemoteDuplicate = 'Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.'
         }
     }
 }
