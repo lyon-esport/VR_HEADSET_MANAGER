@@ -56,6 +56,8 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/groups/member` | fast | `{groupId, headsetId, action: 'add'\|'remove'}` (drag and drop). |
 | `POST /api/voice/ptt/start` | priority | `{operator, target:{type:'headset'\|'group'\|'all', id}}` -> `{ok, path, error, results:[{headsetId,name,ok,error,ms}]}`. 409 when disabled. |
 | `POST /api/voice/ptt/stop` | priority | `{operator, target?:{type,id}}` (idempotent; with no recorded session the stop is still sent to the target, else to all headsets). |
+| `POST /api/voice/remote-ptt` | priority | `{operator, action:'down'\|'hold'\|'up', holdId, target:{type,id}}` (target required for `down`; holdId 8-64 letters, digits, dashes) -> `{ok, seq, path, error}`. Remote key (Stream Deck): queues the command for the Talk page of that operator, see *Stream Deck*. 409 when disabled (`down` only). |
+| `GET /api/voice/remote-ptt?operator=&after=&pageId=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}]}`: the queued remote commands of that operator and the live Talk pages (read by the Talk page); 500 when the queue cannot be read. |
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
 | `GET /api/voice/state` | fast | Active operators, listens, pushes. |
@@ -93,6 +95,18 @@ Bad input answers 400, an unknown group 404, push to talk disabled 409.
   * This flag only affects the origins listed; do not add other sites. iOS/iPadOS browsers have no such flag and need HTTPS (not available in v1).
 * Browsers hide the local network addresses in WebRTC candidates until the microphone is granted; the page asks for it before connecting, so the LAN address is offered to MediaMTX.
 
+## Stream Deck
+
+The Stream Deck plugin has a **Push to talk** key (see `docs\streamdeck.md`). The voice always comes from the browser microphone of the PC where the Talk page is open, so the key does not talk by itself. A remote talk is a **lease**:
+
+* Each key press creates a random `holdId`. `POST /api/voice/remote-ptt {operator, action, holdId, target}` queues `down` (start, needs the target), then `hold` (heartbeat, every 1.5 s while the key is held) and finally `up`, all with the same `holdId`.
+* The queue is the `voice_remote_ptt` value of `app_kv`: per operator path at most 32 commands, none older than 30 s, each with a strictly increasing `seq`; a heartbeat replaces the previous one of its `holdId`; when the cap is hit heartbeats are evicted first, then key downs, an `up` only as a last resort. Writing moves the `app_kv` change counter, which the SSE channel (`/api/events`, `live_events.js`) already broadcasts as a nudge.
+* The Talk page whose operator name matches (same `ptt/op-<name>` normalisation) reads `GET /api/voice/remote-ptt?operator=&after=&pageId=` (nudge reads limited to 4 per second; without the push channel it polls every 1.5 s, every 1 s while a remote talk is held) and runs the same press / release code as its own buttons (`startTalk` / `stopTalk`, ordered requests, stop on failure). It stops **only the talk whose `holdId` matches** the `up`, so a second key, a settings edit or an operator rename during a hold cannot release or hijack another talk.
+* **Release rules** of a remote talk: the matching `up`; no heartbeat of its `holdId` for 5 s (`REMOTE_LEASE_MS`: a lost `up`, a plugin crash or an unplugged deck ends within seconds); the PTT maximum duration (`maxTalkSec`, 10 min); no successful read of the queue for 7 s (`REMOTE_LINK_LOST_MS`). The lease check runs from a Worker timer, so a hidden tab with throttled timers cannot delay it (without Worker support a talk is released when the tab has been hidden longer than the lease). A key down older than 5 s when read is ignored; the first read after a page load only replays commands from the last 2 s. A queue that cannot be read answers 500 (never an empty queue).
+* The plugin sends the `up` with the cfg and `holdId` the press started with and retries in the background (backoff up to 2 s, 30 s at most); a key that leaves the deck screen while held also sends it.
+* The Talk page must be open with the **microphone enabled** and the **operator name** typed (the field is locked while talking). It may be in a background tab or an unfocused window (focus loss and a hidden tab do not release a remote talk). A page not open, or without a microphone, never starts: the plugin checks `GET /api/voice/state` about 1 s after the key down and shows an alert key when the operator is not talking within 4.5 s.
+* A local press on the page (button or hotkey) is never overridden by a remote key down.
+* **Two pages, one operator name:** each page sends a random `pageId` with every read; the server keeps the live pages (seen within 10 s) per operator path in the same `app_kv` value and returns them oldest first (`pages`). Only the first page (the owner) answers key downs; the others show the banner *Another Talk page uses this operator name*.
 ## Console
 
 Main screen, key `T` (Talk): list groups with members, create / rename / recolour / delete a group, set members (headset ids), listen to a headset on/off, send a test tone (1 kHz, Opus, to `ptt/op-console`), talk from this PC microphone (DirectShow device chosen from `ffmpeg -list_devices`, any key to stop), show the state, stop everything.
