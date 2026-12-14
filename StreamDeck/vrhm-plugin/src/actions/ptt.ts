@@ -297,7 +297,7 @@ export class PttAction extends VrhmAction<Settings> {
 	override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, Settings>): Promise<void> {
 		const p = ev.payload as any;
 		if (p && typeof p === "object" && p.event === "getPttTargets") {
-			const s = await ev.action.getSettings<Settings>();
+			const s = (await ev.action.getSettings()) as Settings;
 			await this.sendTargets(s.targetType);
 			return;
 		}
