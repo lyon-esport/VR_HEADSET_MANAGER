@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Talk - VR Headset Manager</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="assets/topbar.css">
+  <script src="assets/vrhm_common.js"></script>
+  <script src="assets/topbar.js"></script>
+  <script src="assets/offline_guard.js" data-no-reload></script>
+  <style>
+    :root {
+      --bg:      #1a1a1a;
+      --bg2:     #242424;
+      --bg3:     #2e2e2e;
+      --bg4:     #383838;
+      --border:  #3a3a3a;
+      --text:    #e8e8e8;
+      --text2:   #9a9a9a;
+      --accent:  #3b82f6;
+      --success: #22c55e;
+      --danger:  #ef4444;
+      --warn:    #f59e0b;
+      --talk:    #ef4444;
+    }
+    [data-theme="light"] {
+      --bg:      #f0f0f0;
+      --bg2:     #ffffff;
+      --bg3:     #f5f5f5;
+      --bg4:     #e8e8e8;
+      --border:  #d0d0d0;
+      --text:    #111111;
+      --text2:   #5f5f5f;
+      --accent:  #2563eb;
+      --success: #16a34a;
+      --danger:  #dc2626;
+      --warn:    #b45309;
+      --talk:    #dc2626;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    [hidden] { display: none !important; }
+
+    .content { max-width: 1400px; margin: 0 auto; padding: 12px 14px 40px; display: flex; flex-direction: column; gap: 12px; }
+
+    /* ---- banners ---- */
+    .banner { border: 1px solid var(--warn); background: rgba(245,158,11,0.12); border-radius: 8px; padding: 10px 14px; line-height: 1.5; }
+    .banner.error { border-color: var(--danger); background: rgba(239,68,68,0.12); }
+    .banner strong { display: block; margin-bottom: 2px; }
+
+    /* ---- control panel ---- */
+    .panel { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
+    .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .field > label, .field > .lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text2); }
+    .field input[type=text] { background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; min-width: 200px; min-height: 44px; }
+    .field input[type=text]:disabled { opacity: 0.6; }
+    .field input.invalid { border-color: var(--danger); }
+    .hint { font-size: 12px; color: var(--text2); }
+    .hint code { font-family: Consolas, monospace; color: var(--text); }
+    .check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; user-select: none; cursor: pointer; }
+    .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg3); font-weight: 600; transition: background .12s, border-color .12s; }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .btn.small { min-height: 36px; padding: 4px 10px; font-size: 13px; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg3); font-size: 12px; font-weight: 700; }
+    .pill .dot { width: 10px; height: 10px; border-radius: 50%; background: #777; }
+    .pill.live .dot { background: var(--success); }
+    .pill.wait .dot { background: var(--warn); }
+    .pill.bad .dot { background: var(--danger); }
+    .panel .spacer { flex: 1; }
+
+    /* ---- status strip ---- */
+    .status { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; min-height: 40px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+    .status .none { color: var(--text2); }
+    .status .op { display: inline-flex; gap: 6px; align-items: center; }
+    .status .op .rec { width: 10px; height: 10px; border-radius: 50%; background: var(--talk); animation: pulse 1s infinite; }
+    .status .op.me { font-weight: 700; }
+    .status .net { color: var(--danger); font-weight: 700; }
+    @keyframes pulse { 50% { opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) { .status .op .rec, .ptt.talking { animation: none; } }
+
+    /* ---- PTT buttons ---- */
+    .ptt {
+      display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 56px; padding: 8px 12px;
+      border-radius: 10px; border: 2px solid var(--border); background: var(--bg3); font-weight: 800; font-size: 15px;
+      touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    .ptt:hover:not(:disabled) { border-color: var(--accent); }
+    .ptt.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+    .ptt.talking { background: var(--talk); border-color: var(--talk); color: #fff; animation: pulse 1.2s infinite; }
+    .ptt.talking-remote { border-color: var(--talk); }
+    .ptt:disabled { opacity: 0.45; cursor: not-allowed; }
+    .ptt.mini { min-height: 44px; font-size: 13px; }
+    .ptt-all { max-width: 520px; min-height: 72px; font-size: 18px; }
+
+    /* ---- blocks ---- */
+    .section-title { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text2); margin: 4px 2px 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; align-items: start; }
+    .block { background: var(--bg2); border: 1px solid var(--border); border-top: 6px solid var(--gcolor, var(--accent)); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 10px; min-height: 120px; }
+    .block.selected { box-shadow: 0 0 0 2px var(--accent); }
+    .block.drop-over, .pool.drop-over { outline: 3px dashed var(--accent); outline-offset: -3px; background: rgba(59,130,246,0.08); }
+    .block-head { display: flex; align-items: center; gap: 6px; }
+    .block-head .gname { flex: 1; min-width: 0; font-weight: 800; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 6px; text-align: left; min-height: 36px; }
+    .block-head .gname:hover { border-color: var(--border); }
+    .block-head input.gname-edit { flex: 1; min-width: 0; background: var(--bg3); border: 1px solid var(--accent); border-radius: 6px; padding: 6px 8px; min-height: 36px; font-weight: 800; }
+    .block-head input[type=color] { width: 36px; height: 36px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+    .icon-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg3); padding: 0 6px; }
+    .icon-btn:hover { border-color: var(--accent); }
+    .icon-btn.del:hover { border-color: var(--danger); color: var(--danger); }
+    .tiles { display: flex; flex-direction: column; gap: 8px; min-height: 44px; }
+    .tiles .empty { color: var(--text2); font-size: 12px; padding: 10px 4px; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
+
+    .pool { background: var(--bg2); border: 1px dashed var(--border); border-radius: 10px; padding: 10px; }
+    .pool .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+
+    /* ---- headset tile ---- */
+    .tile { background: var(--bg3); border: 1px solid var(--border); border-left: 5px solid var(--tcolor, var(--border)); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 6px; position: relative; }
+    .tile.talking-remote { border-color: var(--talk); }
+    .tile.dragging-src { opacity: 0.35; }
+    .tile-top { display: flex; align-items: center; gap: 6px; }
+    .grip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 0; border-radius: 6px; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    .grip:active { cursor: grabbing; }
+    .grip .gh { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; touch-action: none; }
+    .grip .gicon { color: var(--text2); flex-shrink: 0; }
+    .grip .hname { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .grip.copy-armed { background: rgba(34,197,94,0.25); outline: 2px solid var(--success); }
+    .odot { width: 9px; height: 9px; border-radius: 50%; background: #666; flex-shrink: 0; }
+    .odot.on { background: var(--success); }
+    .tile-actions { display: flex; gap: 6px; align-items: stretch; }
+    .tile-actions .ptt { flex: 1; }
+    .listen { min-width: 92px; min-height: 44px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg2); font-weight: 700; font-size: 12px; padding: 4px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+    .listen:hover:not(:disabled) { border-color: var(--accent); }
+    .listen.on { border-color: var(--success); background: rgba(34,197,94,0.15); }
+    .listen.remote { border-color: var(--warn); }
+    .listen.busy { opacity: 0.7; }
+    .meter { width: 100%; height: 5px; background: var(--bg4); border-radius: 3px; overflow: hidden; }
+    .meter > i { display: block; height: 100%; width: 0; background: var(--success); transition: width 0.08s linear; }
+    .ghost { position: fixed; z-index: 1000; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; box-shadow: 0 6px 20px rgba(0,0,0,0.4); opacity: 0.92; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ghost.copy::before { content: '+ '; }
+
+    .menu { position: absolute; z-index: 60; right: 4px; top: 44px; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 6px; min-width: 200px; box-shadow: 0 6px 20px rgba(0,0,0,0.4); display: flex; flex-direction: column; gap: 2px; }
+    .menu label { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+    .menu label:hover { background: var(--bg3); }
+    .menu input { width: 18px; height: 18px; accent-color: var(--accent); }
+    .menu .sw { width: 12px; height: 12px; border-radius: 3px; }
+    .menu .mt { font-size: 11px; color: var(--text2); padding: 2px 8px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+    /* ---- toast ---- */
+    .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #222; color: #eee; border: 1px solid #555; border-radius: 8px; padding: 10px 18px; z-index: 900; max-width: 90vw; box-shadow: 0 6px 20px rgba(0,0,0,0.4); }
+    .toast.error { border-color: var(--danger); }
+    .help { color: var(--text2); font-size: 12px; line-height: 1.6; }
+    .help kbd { background: var(--bg3); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-family: Consolas, monospace; }
+
+    @media (max-width: 700px) {
+      .content { padding: 8px 8px 40px; }
+      .field input[type=text] { min-width: 0; width: 100%; }
+      .field { flex: 1 1 100%; }
+      .ptt-all { max-width: none; }
+    }
+  </style>
+</head>
+<body>
+<div class="page-wrap">
+
+  <header class="topbar">
+    <script>document.write(TopBar.brandHTML)</script>
+    <div class="v-sep"></div>
+    <div style="flex:1; padding:0 12px; font-size:13px; color:var(--topbar-muted,#888); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="page-title">
+      Talk to players
+    </div>
+    <div class="topbar-right">
+      <script>document.write(TopBar.monitoringBtnHTML)</script>
+      <script>document.write(TopBar.configMenuHTML)</script>
+    </div>
+  </header>
+
+  <main class="content">
+
+    <div class="banner error" id="ban-nomic" hidden role="alert">
+      <strong data-t="NoMicTitle">The microphone is not available in this browser.</strong>
+      <span data-t="NoMicBody">Browsers only allow the microphone on HTTPS pages or on localhost. This page was opened over plain HTTP on the network, so it cannot publish your voice. Open it on the VRHM PC itself (http://localhost) or ask the administrator to set up HTTPS. You can still control groups, listen to players and use the buttons, but no voice is sent.</span>
+    </div>
+    <div class="banner" id="ban-disabled" hidden role="alert">
+      <strong data-t="DisabledTitle">Push to talk is disabled.</strong>
+      <span data-t="DisabledBody">Enable it in the application configuration (Push to talk section).</span>
+    </div>
+    <div class="banner" id="ban-mediamtx" hidden role="alert">
+      <strong data-t="NoMediaMtxTitle">Streaming server not available.</strong>
+      <span data-t="NoMediaMtxBody">MediaMTX is disabled in the configuration, so voice cannot be sent or received.</span>
+    </div>
+
+    <section class="panel" aria-labelledby="op-label">
+      <div class="field">
+        <label for="op-name" id="op-label" data-t="OperatorLabel">Operator name</label>
+        <input type="text" id="op-name" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="op-hint">
+        <span class="hint" id="op-hint"><span data-t="OperatorPath">Voice path</span>: <code id="op-path">ptt/op-operator</code></span>
+      </div>
+      <div class="field">
+        <span class="lbl" data-t="MicLabel">Microphone</span>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <button class="btn primary" id="btn-mic" type="button" data-t="MicEnable">Enable microphone</button>
+          <span class="pill" id="mic-pill" role="status" aria-live="polite"><span class="dot"></span><span id="mic-pill-text" data-t="MicOff">Microphone off</span></span>
+        </div>
+      </div>
+      <div class="field">
+        <span class="lbl" data-t="OptionsLabel">Options</span>
+        <div style="display:flex; gap:14px; flex-wrap:wrap;">
+          <label class="check"><input type="checkbox" id="chk-latch"><span data-t="LatchLabel">Latch mode (press once to talk, again to stop)</span></label>
+          <label class="check"><input type="checkbox" id="chk-halfduplex" checked><span data-t="HalfDuplexLabel">Mute players' voices while I talk</span></label>
+        </div>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn danger" id="btn-stopall" type="button" data-t="StopAll">STOP ALL</button>
+    </section>
+
+    <section class="status" id="status" aria-live="polite" aria-label="Status">
+      <span class="none" data-t="StatusNobody">Nobody is talking.</span>
+    </section>
+
+    <button class="ptt ptt-all" id="ptt-all" type="button" data-target="all" aria-pressed="false" data-t="PttAll">Talk to ALL headsets</button>
+
+    <div class="section-title">
+      <span data-t="GroupsTitle">Groups</span>
+      <button class="btn small" id="btn-newgroup" type="button" data-t="NewGroup">+ New group</button>
+    </div>
+    <div class="blocks" id="blocks"></div>
+
+    <div class="section-title"><span data-t="PoolTitle">Unassigned headsets</span></div>
+    <div class="pool" id="pool" data-drop="pool"><div class="tiles" id="pool-tiles"></div></div>
+
+    <p class="help" id="help-text"></p>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="assets/vrhm_talk.js"></script>
+</body>
+</html>
