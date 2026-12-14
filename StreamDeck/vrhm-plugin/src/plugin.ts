@@ -6,6 +6,7 @@ import streamDeck from "@elgato/streamdeck";
 import { setServerUrl } from "./api";
 import { CommandAction } from "./actions/command";
 import { HeadsetStatusAction } from "./actions/headset-status";
+import { PttAction } from "./actions/ptt";
 import { SettingAction } from "./actions/settings";
 import { AppSlotAction, KioskSlotAction } from "./actions/slots";
 import { TimerAction } from "./actions/timer";
@@ -23,6 +24,7 @@ streamDeck.actions.registerAction(new AppSlotAction());
 streamDeck.actions.registerAction(new KioskSlotAction());
 streamDeck.actions.registerAction(new ViewSlotAction());
 streamDeck.actions.registerAction(new SettingAction());
+streamDeck.actions.registerAction(new PttAction());
 
 streamDeck.settings.onDidReceiveGlobalSettings<GlobalSettings>((ev) => {
 	setServerUrl(ev.settings.serverUrl);
