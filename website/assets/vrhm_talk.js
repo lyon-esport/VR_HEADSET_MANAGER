@@ -6,9 +6,10 @@
  * - Headset microphones: POST /api/voice/listen, then WHEP play of mic/<name> in an <audio>.
  * - Groups: blocks editor with Pointer Events drag and drop (mouse, touch, pen), persisted
  *   through /api/voice/groups*.
+ * - Remote key: a Stream Deck key down / up (POST /api/voice/remote-ptt) makes this page talk, see the remote section.
  * - Texts: English defaults below, overridden by the Voice.Talk translation group served by
  *   GET /api/voice/config (texts).
- * Plain script, no dependency except vrhm_common.js (VRHM.poll, VRHM.esc). ASCII only.
+ * Plain script, no dependency except vrhm_common.js (VRHM.poll, VRHM.esc); live_events.js is used when present. ASCII only.
  */
 (function () {
   'use strict';
@@ -88,6 +89,8 @@
     Saved: 'Saved.',
     ErrGeneric: 'The request failed.',
     Help: 'Hold a talk button (or the {0} key) to talk, release to stop. In latch mode press once to start and again to stop. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. The {0} key talks to the last target you used and is ignored while you type.',
+    RemoteReleased: 'Remote talk released automatically (no key release received).',
+    RemoteDuplicate: 'Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.',
     OnlineYes: 'online',
     OnlineNo: 'offline'
   };
@@ -525,12 +528,12 @@
     if (pendingRender) { pendingRender = false; renderAll(); }
   }
   window.addEventListener('blur', function () {
-    if (talk && talk.source !== 'latch') stopTalk();
+    if (talk && talk.source !== 'latch' && talk.source !== 'remote') stopTalk();   // a remote (Stream Deck) talk keeps going: the operator is at the deck, not in this window
     resetHeld();
   });
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) return;
-    if (talk) stopTalk();
+    if (talk && talk.source !== 'remote') stopTalk();   // remote talk: guarded by remoteGuard (key up, max duration, lost link)
     resetHeld();
   });
   window.addEventListener('pagehide', function () {
@@ -545,6 +548,149 @@
     deleteSession(mic.location);
     Object.keys(listens).forEach(function (k) { deleteSession(listens[k].location); });
   });
+
+  // ---- remote push to talk (Stream Deck key) -------------------------------------------------------
+  // The Stream Deck plugin posts commands to /api/voice/remote-ptt for the operator name of THIS page, so the
+  // browser microphone of this PC is the one that talks. A remote talk is a LEASE: the key down carries a holdId,
+  // the plugin repeats a 'hold' heartbeat with it while the key is held and ends with an 'up' with the same holdId.
+  // This page stops only the remote talk whose holdId matches, and drops it when no heartbeat arrives within
+  // REMOTE_LEASE_MS (lost key up, plugin crash, deck unplugged). The server queues the commands in app_kv; the SSE
+  // app_kv counter nudges this page (LiveEvents, shared stream, nudge reads limited to 4 per second), which then reads
+  // GET /api/voice/remote-ptt. Without the push channel the page polls every 1.5 s, and every 1 s while a remote talk is
+  // held. A remote talk runs through the same startTalk / stopTalk chain as the buttons (ordered requests, stop on
+  // failure, late-start undo). A local press (button or key) is never overridden. It is released by: the key up,
+  // the lease, the PTT maximum duration, or no successful read of the queue for REMOTE_LINK_LOST_MS. The lease guard
+  // runs from a Worker timer so a hidden tab (throttled timers) cannot delay a release.
+  // Several pages with the same operator name: each registers its pageId on every read, the server lists the live
+  // pages oldest first and only the first one (the owner) answers key downs; the others show a warning banner.
+  var REMOTE_MAX_AGE_MS = 5000;      // a key down older than this was not meant for now
+  var REMOTE_FIRST_READ_MS = 2000;   // first read after load: nothing older than this is replayed
+  var REMOTE_LEASE_MS = 5000;        // held, and no heartbeat of the holdId for this long: release
+  var REMOTE_LINK_LOST_MS = 7000;    // held, and every read failed for this long: release
+  var REMOTE_NUDGE_MIN_MS = 250;     // at most 4 nudge-triggered reads per second
+  var maxTalkSec = 600;              // PTT maximum duration, refreshed from /api/voice/state
+  var pageId = ('000000000' + Date.now().toString(36)).slice(-9) + Math.random().toString(36).slice(2, 8);
+  var remote = { seq: null, busy: false, again: false, timer: 0, holdId: '', beatAt: 0, deadline: 0, failSince: 0,
+                 pages: [], lastStart: 0, nudgeTimer: 0, worker: null, hiddenSince: 0 };
+
+  function remoteHeld() { return !!(talk && talk.source === 'remote'); }
+  function remoteIsOwner() { return !remote.pages.length || remote.pages[0] === pageId; }
+
+  function remoteRelease() {
+    if (!remoteHeld()) return;
+    toast(t('RemoteReleased'), true);
+    remote.holdId = '';
+    stopTalk();
+  }
+
+  function remoteApply(cmd, firstRead) {
+    if (firstRead && cmd.ageMs > REMOTE_FIRST_READ_MS) return;
+    var mine = remoteHeld() && cmd.holdId === remote.holdId;
+    if (cmd.action === 'hold') {
+      if (mine) remote.beatAt = Date.now();
+      return;
+    }
+    if (cmd.action === 'up') {
+      if (mine) { remote.holdId = ''; stopTalk(); }
+      return;
+    }
+    if (cmd.action !== 'down' || cmd.ageMs > REMOTE_MAX_AGE_MS) return;
+    if (!remoteIsOwner()) return;                     // another page with this operator name answers
+    var tg = cmd.target || {};
+    if (tg.type !== 'all' && tg.type !== 'group' && tg.type !== 'headset') return;
+    if (talk && talk.source !== 'remote') return;     // a local press wins
+    startTalk({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0) }, 'remote');
+    if (remoteHeld()) {
+      remote.holdId = cmd.holdId;
+      remote.beatAt = Date.now();
+      remote.deadline = Date.now() + maxTalkSec * 1000;
+      remoteSchedule();
+    }
+  }
+
+  function remoteBanner() {
+    var el = $('ban-dup');
+    if (el) el.hidden = remote.pages.length <= 1;
+  }
+
+  function remoteFetch() {
+    if (!opName) return Promise.resolve();
+    if (remote.busy) { remote.again = true; return Promise.resolve(); }
+    remote.busy = true;
+    remote.lastStart = Date.now();
+    var first = remote.seq === null;
+    var q = '/api/voice/remote-ptt?operator=' + encodeURIComponent(opName) + '&pageId=' + pageId + (first ? '' : '&after=' + remote.seq);
+    return api('GET', q, undefined, 3000).then(function (r) {
+      var d = r.data || {};
+      if (!r.ok || d.ok === false) throw new Error('remote');
+      remote.failSince = 0;
+      remote.pages = d.pages || [];
+      remoteBanner();
+      // First successful read: adopt the current sequence and only replay what happened in the last 2 s.
+      (d.commands || []).forEach(function (c) {
+        if (first || c.seq > remote.seq) remoteApply(c, first);
+      });
+      var top = first ? (d.seq || 0) : remote.seq;
+      (d.commands || []).forEach(function (c) { if (c.seq > top) top = c.seq; });
+      remote.seq = top;
+    }).catch(function () {
+      if (!remote.failSince) remote.failSince = Date.now();
+    }).then(function () {
+      remote.busy = false;
+      if (remote.again) { remote.again = false; remoteFetch(); }
+    });
+  }
+
+  // SSE nudge: read at once, but never more than REMOTE_NUDGE_MIN_MS apart (trailing read).
+  function remoteNudge() {
+    var wait = remote.lastStart + REMOTE_NUDGE_MIN_MS - Date.now();
+    if (wait <= 0) { remoteFetch(); return; }
+    if (remote.nudgeTimer) return;
+    remote.nudgeTimer = setTimeout(function () { remote.nudgeTimer = 0; remoteFetch(); }, wait);
+  }
+
+  function remoteSchedule() {
+    clearTimeout(remote.timer);
+    var pushUp = !!(window.LiveEvents && window.LiveEvents.isConnected());
+    remote.timer = setTimeout(function () { remoteFetch().then(remoteSchedule); }, remoteHeld() ? 1000 : (pushUp ? 8000 : 1500));
+  }
+
+  function remoteGuard() {
+    if (!remoteHeld()) return;
+    var now = Date.now();
+    if (now > remote.deadline) { remoteRelease(); return; }
+    if (now - remote.beatAt > REMOTE_LEASE_MS) { remoteRelease(); return; }
+    if (remote.failSince && now - remote.failSince > REMOTE_LINK_LOST_MS) { remoteRelease(); return; }
+    // No Worker (blocked): timers of a hidden tab are throttled, so do not keep a talk going unseen.
+    if (!remote.worker && document.hidden && remote.hiddenSince && now - remote.hiddenSince > REMOTE_LEASE_MS) remoteRelease();
+  }
+
+  // 1 s tick while a remote talk is held: lease check and queue read. Driven by a Worker, whose timers are not
+  // throttled in a background tab; plain setInterval when a Worker cannot be created.
+  function remoteTick() {
+    remoteGuard();
+    if (remoteHeld() && !remote.busy) remoteFetch();
+  }
+  function remoteStartTicker() {
+    try {
+      var url = URL.createObjectURL(new Blob(['setInterval(function () { postMessage(1); }, 1000);'], { type: 'text/javascript' }));
+      var w = new Worker(url);
+      w.onmessage = remoteTick;
+      w.onerror = function () { if (remote.worker) { remote.worker = null; setInterval(remoteTick, 1000); } };
+      remote.worker = w;
+      URL.revokeObjectURL(url);
+      return;
+    } catch (e) { remote.worker = null; }
+    setInterval(remoteTick, 1000);
+  }
+
+  function remoteStart() {
+    if (window.LiveEvents) window.LiveEvents.subscribe('app_kv', remoteNudge);
+    document.addEventListener('visibilitychange', function () { remote.hiddenSince = document.hidden ? Date.now() : 0; });
+    remote.hiddenSince = document.hidden ? Date.now() : 0;
+    remoteStartTicker();
+    remoteFetch().then(remoteSchedule);
+  }
 
   // ---- listen (WHEP) --------------------------------------------------------------------------
   var listens = {};   // headsetId -> {want, status:'starting'|'on', micPath, audio, pc, ctxSrc, analyser, buf, retryN, retryTimer, seq, missing, blocked}
@@ -872,6 +1018,10 @@
   function remoteOps() { return (serverState.operators || []).filter(function (o) { return o.operator !== opName; }); }
 
   function updateDynamic() {
+    // The operator name cannot change while talking or while the microphone is published.
+    var nameLock = !!(mic.wantLive || talk);
+    var nameEl = $('op-name');
+    if (nameEl.disabled !== nameLock) nameEl.disabled = nameLock;
     var talkKey = talk ? talk.key : '';
     var selKey = targetKey(selected);
     var ops = serverState.operators || [];
@@ -985,6 +1135,7 @@
       if (!r.ok || !r.data || r.data.ok === false) throw new Error('state');
       netError = false;
       serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [] };
+      if (r.data.maxTalkSec > 0) maxTalkSec = r.data.maxTalkSec;
       // a local listen whose server side ended (headset gone, scrcpy died, other operator stopped it)
       Object.keys(listens).forEach(function (k) {
         var l = listens[k];
@@ -1252,6 +1403,7 @@
       return Promise.all([loadHeadsets(), loadGroups()].map(function (p) { return p.catch(function () {}); }));
     }).then(function () {
       renderAll();
+      remoteStart();
       var poll = window.VRHM && window.VRHM.poll;
       if (poll) {
         poll(pollState, { intervalMs: 1000, hiddenIntervalMs: 5000, maxBackoffMs: 8000 });

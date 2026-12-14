@@ -9,6 +9,7 @@
   <script src="assets/vrhm_common.js"></script>
   <script src="assets/topbar.js"></script>
   <script src="assets/offline_guard.js" data-no-reload></script>
+  <script src="assets/live_events.js"></script>
   <style>
     :root {
       --bg:      #1a1a1a;
@@ -194,6 +195,9 @@
     <div class="banner" id="ban-disabled" hidden role="alert">
       <strong data-t="DisabledTitle">Push to talk is disabled.</strong>
       <span data-t="DisabledBody">Enable it in the application configuration (Push to talk section).</span>
+    </div>
+    <div class="banner" id="ban-dup" hidden role="alert">
+      <span data-t="RemoteDuplicate">Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.</span>
     </div>
     <div class="banner" id="ban-mediamtx" hidden role="alert">
       <strong data-t="NoMediaMtxTitle">Streaming server not available.</strong>
