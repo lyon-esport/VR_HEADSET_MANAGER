@@ -6,6 +6,7 @@
 # Responsibilities:
 #   - Invoke-AsAdmin              : run a script block elevated (UAC prompt if needed)
 #   - Invoke-BatchAsAdmin         : run multiple tasks in a single elevated console
+#   - Get-VrhmFirewallBlocks / Remove-VrhmFirewallBlocks : find and remove the Windows Block rules that override ours
 #   - Unblock-ADBFirewallRule      : ensure adb.exe is allowed through Windows Firewall
 #   - Unblock-MediaMtxFirewallRule : ensure mediamtx RTSP/HLS/WebRTC ports are open
 #   - Initialize-ComputerSetup     : orchestrate all setup tasks; called at startup
@@ -22,7 +23,7 @@ function Invoke-AsAdmin {
     )
 
     # Check if we are already running as administrator
-    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $isAdmin = Test-IsElevatedAdmin
 
     if ($isAdmin) {
         $namedParams = @{}
@@ -76,7 +77,7 @@ function Invoke-BatchAsAdmin {
     param([array]$Tasks)
     if (-not $Tasks -or $Tasks.Count -eq 0) { return @() }
 
-    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $isAdmin = Test-IsElevatedAdmin
 
     # Serialize tasks to a temp JSON file to avoid Base64/quoting limits
     $tasksFile   = Join-Path $env:TEMP ("vrm_fw_tasks_"   + [System.Guid]::NewGuid().ToString("N") + ".json")
@@ -84,18 +85,24 @@ function Invoke-BatchAsAdmin {
     $json = $Tasks | ConvertTo-Json -Depth 3
     [System.IO.File]::WriteAllText($tasksFile, $json, [System.Text.UTF8Encoding]::new($false))
 
-    if ($isAdmin) {
-        & $script:fwBatchBlock -TasksFile $tasksFile -ResultsFile $resultsFile
-    } else {
-        $scriptBlockString = $script:fwBatchBlock.ToString()
-        $tasksFileEsc   = $tasksFile -replace "'", "''"
-        $resultsFileEsc = $resultsFile -replace "'", "''"
-        $command = "& { $scriptBlockString } -TasksFile '$tasksFileEsc' -ResultsFile '$resultsFileEsc'"
-        $encodedCommand = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($command))
-        Start-Process -FilePath "powershell.exe" `
-                      -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encodedCommand `
-                      -Verb RunAs `
-                      -Wait
+    # The elevated block deletes the task file itself; when the UAC prompt is cancelled (Start-Process
+    # throws) or anything else fails, it would stay in %TEMP%, so it is always removed here.
+    try {
+        if ($isAdmin) {
+            & $script:fwBatchBlock -TasksFile $tasksFile -ResultsFile $resultsFile
+        } else {
+            $scriptBlockString = $script:fwBatchBlock.ToString()
+            $tasksFileEsc   = $tasksFile -replace "'", "''"
+            $resultsFileEsc = $resultsFile -replace "'", "''"
+            $command = "& { $scriptBlockString } -TasksFile '$tasksFileEsc' -ResultsFile '$resultsFileEsc'"
+            $encodedCommand = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($command))
+            Start-Process -FilePath "powershell.exe" `
+                          -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encodedCommand `
+                          -Verb RunAs `
+                          -Wait
+        }
+    } finally {
+        Remove-Item -LiteralPath $tasksFile -Force -ErrorAction SilentlyContinue
     }
 
     $results = @()
@@ -596,25 +603,17 @@ function Get-PowerShellHostPath {
 # when someone answers Cancel to its own "allow this app?" popup. A Deny rule takes
 # precedence over every Allow rule, so one of these silently defeats the companion
 # discovery rule below. Returns @() when there is none (or on any read failure -
-# this is advisory only and must never fail startup).
+# this is advisory only and must never fail startup). Reads through the shared,
+# cached Get-FirewallInboundBlockTable (see the "Blocking firewall rules" section below).
 function Get-HostExeBlockRule {
     param([string]$HostExe)
     if ([string]::IsNullOrWhiteSpace($HostExe)) { return @() }
     try {
-        # Two bulk reads joined on the rule id, NOT one Get-NetFirewallApplicationFilter
-        # per block rule: that was one CIM round trip each (measured 11.1 s for 80
-        # block rules, the largest single cost of Initialize-ComputerSetup) against
-        # about 0.8 s for the bulk form. An application filter's InstanceID is the
-        # Name of the rule it belongs to.
-        $blocks = @(Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction Stop)
-        if ($blocks.Count -eq 0) { return @() }
-        $progByRule = @{}
-        foreach ($f in @(Get-NetFirewallApplicationFilter -ErrorAction Stop)) {
-            $progByRule[[string]$f.InstanceID] = [string]$f.Program
-        }
-        return @($blocks | Where-Object {
-                     $prog = $progByRule[[string]$_.Name]
-                     $prog -and ($prog -ieq $HostExe)
+        $table = Get-FirewallInboundBlockTable
+        if (-not $table.Ok) { return @() }
+        $hostKey = ConvertTo-FirewallPathKey -Path $HostExe
+        return @($table.Rows | Where-Object {
+                     $_.Program -and ((ConvertTo-FirewallPathKey -Path $_.Program) -ceq $hostKey)
                  })
     } catch {
         return @()
@@ -633,6 +632,597 @@ function Write-HostExeBlockRuleWarning {
                         $HostExe, (($blockers | ForEach-Object { $_.DisplayName }) -join ', '), $blockers[0].DisplayName) -Level WARNING
         }
     } catch { }
+}
+
+
+# ---------------------------------------------------------------------------
+# Blocking firewall rules
+#
+# Windows writes an inbound BLOCK rule ("Query User{GUID}<program path>", TCP and UDP,
+# Private and Public) when someone answers Cancel to its "allow this app?" popup. A Block
+# rule overrides every Allow rule, so VRHM's own rules cannot help: headsets then cannot
+# reach MediaMTX (restream, push to talk) or adb over WiFi. This section detects those
+# rules (this install only, plus - on request - VRHM-looking programs elsewhere) and
+# removes them. Consumers: GET/POST /api/firewall/blocks (routes_system.ps1), the topbar
+# banner (website\assets\topbar.js) and the console (cockpit line + Services menu).
+#   Get-VrhmFirewallBlocks            detection, cached 60 s
+#   Get-VrhmFirewallBlockStatus       detection + texts + elevation, the one object the UIs use
+#   Remove-VrhmFirewallBlocks         removal in THIS process (admin only)
+#   Invoke-VrhmFirewallBlockRemoval   removal for the console (elevates through Invoke-BatchAsAdmin)
+# Pure matching (testable with fake rows): ConvertTo-FirewallPathKey, Test-FirewallPortSpecMatch,
+# Test-FirewallProtocolMatch, Select-VrhmFirewallBlock.
+# ---------------------------------------------------------------------------
+
+# UDP port the VRHM Companion DiscoveryServer listens on (fixed by the app protocol, not a
+# config key). Shared with Unblock-CompanionDiscoveryFirewallRule so there is one literal.
+$script:FwCompanionDiscoveryPort = 5556
+# How long one read of the inbound Block rules stays valid. The table is polled (web banner
+# every 60 s, console cockpit), and one bulk read costs 1-2 s of CIM.
+$script:FwBlockCacheTtlSec = 60
+$script:FwBlockTableCache  = $null
+
+# $true when this process runs elevated. Invoke-AsAdmin / Invoke-BatchAsAdmin and the
+# firewall block removal all ask the same question.
+function Test-IsElevatedAdmin {
+    try {
+        return ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        return $false
+    }
+}
+
+# Operator text from $msg.Firewall.<Key> with an English fallback (same shape as Get-VoiceText).
+function Get-FirewallText {
+    param([Parameter(Mandatory)][string]$Key, [string]$Fallback = '')
+    if (-not (Get-Command Get-MessageString -ErrorAction SilentlyContinue)) { return $Fallback }
+    return [string](Get-MessageString -Key ("Firewall.{0}" -f $Key) -Fallback $Fallback)
+}
+
+# Comparable form of a path as written in a firewall rule: environment variables expanded,
+# quotes dropped, full path, Unicode composed (an accent can be stored as one character or as
+# letter + combining mark), lower case (rules store the program lower-cased; Windows paths are
+# case-insensitive) and no trailing backslash. '' for a blank or 'Any'.
+# Example: ConvertTo-FirewallPathKey -Path 'L:\Drive Partag<e acute>s\X\'  -> 'l:\drive partag<e acute>s\x'
+function ConvertTo-FirewallPathKey {
+    param([AllowNull()][string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $p = $Path.Trim().Trim('"')
+    if ($p -ieq 'Any') { return '' }
+    $p = [Environment]::ExpandEnvironmentVariables($p)
+    try { $p = [System.IO.Path]::GetFullPath($p) } catch { }
+    try { $p = $p.Normalize([System.Text.NormalizationForm]::FormC) } catch { }
+    return $p.TrimEnd('\', '/').ToLowerInvariant()
+}
+
+# $true when -Spec (a rule's LocalPort text: '8554', '8000-9000', '80,443', 'Any', 'RPC') covers
+# -Port. 'Any' and blank return $false: a rule on every port is not "a rule on our port".
+function Test-FirewallPortSpecMatch {
+    param([AllowNull()][string]$Spec, [int]$Port)
+    if ([string]::IsNullOrWhiteSpace($Spec) -or $Spec -ieq 'Any') { return $false }
+    foreach ($part in ($Spec -split '[,\s]+')) {
+        if ($part -match '^\d+$') {
+            if ([int]$part -eq $Port) { return $true }
+        } elseif ($part -match '^(\d+)-(\d+)$') {
+            if ($Port -ge [int]$Matches[1] -and $Port -le [int]$Matches[2]) { return $true }
+        }
+    }
+    return $false
+}
+
+# $true when a rule's Protocol ('TCP', 'UDP', 'Any', '6', '17', blank) covers -Wanted ('TCP'/'UDP').
+function Test-FirewallProtocolMatch {
+    param([AllowNull()][string]$RuleProtocol, [string]$Wanted)
+    if ([string]::IsNullOrWhiteSpace($RuleProtocol) -or $RuleProtocol -ieq 'Any') { return $true }
+    switch ($RuleProtocol.Trim()) {
+        '6'  { return ($Wanted -ieq 'TCP') }
+        '17' { return ($Wanted -ieq 'UDP') }
+        default { return ($RuleProtocol.Trim() -ieq $Wanted) }
+    }
+}
+
+# UNCACHED bulk read of the enabled inbound Block rules, joined with their program and port
+# filters. Bulk reads joined on the rule id, NOT one Get-NetFirewallApplicationFilter per rule
+# (see Get-HostExeBlockRule history: 11 s against 0.8 s). A filter's InstanceID is the Name of
+# its rule. Returns @{ Ok; Rows; Error; PortDataIncomplete }; a row is [PSCustomObject]@{ Name;
+# DisplayName; Program; Protocol; LocalPort; Profile; PortKnown } with Program '' when the rule has
+# no program filter and Protocol/LocalPort '' (PortKnown $false) when its port filter could not be
+# read. PortDataIncomplete is $true when such a gap hits a rule without program (a port rule that
+# could not be judged). Read-only: never changes a rule. A read failure is Ok = $false.
+function Read-FirewallInboundBlockRaw {
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $blocks = @(Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction Stop)
+        if ($blocks.Count -eq 0) { return @{ Ok = $true; Rows = @(); Error = ''; PortDataIncomplete = $false } }
+        $progByRule = @{}
+        foreach ($f in @(Get-NetFirewallApplicationFilter -All -ErrorAction Stop)) {
+            $progByRule[[string]$f.InstanceID] = [string]$f.Program
+        }
+        # Not -ErrorAction Stop: run without administrator rights, the bulk port-filter read hits
+        # one filter it may not read ("Access denied") and the enumeration ends there (measured:
+        # 620 of 904 filters, 11 of 79 Block rules without one). The missing ones are completed
+        # per rule below, only when they matter.
+        $portByRule = @{}
+        foreach ($f in @(Get-NetFirewallPortFilter -All -ErrorAction SilentlyContinue)) {
+            $portByRule[[string]$f.InstanceID] = @{ Protocol = [string]$f.Protocol; LocalPort = (@($f.LocalPort) -join ',') }
+        }
+        $missing = @($blocks | Where-Object { -not $portByRule.ContainsKey([string]$_.Name) })
+        if ($missing.Count -gt 0) {
+            # Per-rule association costs ~0.14 s, so only for the rules whose ports decide a match (no
+            # program filter) or that are VRHM programs (the protocol is shown), at most 40.
+            $targets = $null
+            try { $targets = Get-VrhmFirewallTargets } catch { }
+            $need = @($missing | Where-Object {
+                    $pk = ConvertTo-FirewallPathKey -Path ([string]$progByRule[[string]$_.Name])
+                    (-not $pk) -or ($targets -and (Resolve-FirewallProgramMatch -ProgKey $pk -Targets $targets).Matched)
+                } | Select-Object -First 40)
+            foreach ($r in $need) {
+                $pf = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue) | Select-Object -First 1
+                if ($pf) { $portByRule[[string]$r.Name] = @{ Protocol = [string]$pf.Protocol; LocalPort = (@($pf.LocalPort) -join ',') } }
+            }
+        }
+        $rows = New-Object System.Collections.Generic.List[object]
+        $incomplete = $false
+        foreach ($r in $blocks) {
+            $key  = [string]$r.Name
+            $prog = [string]$progByRule[$key]
+            if ($prog -ieq 'Any') { $prog = '' }
+            $pf = $portByRule[$key]
+            if (-not $pf -and -not $prog) { $incomplete = $true }
+            $rows.Add([PSCustomObject]@{
+                Name        = $key
+                DisplayName = [string]$r.DisplayName
+                Program     = $prog
+                Protocol    = $(if ($pf) { [string]$pf.Protocol } else { '' })
+                LocalPort   = $(if ($pf) { [string]$pf.LocalPort } else { '' })
+                Profile     = [string]$r.Profile
+                PortKnown   = [bool]$pf
+            })
+        }
+        return @{ Ok = $true; Rows = $rows.ToArray(); Error = ''; PortDataIncomplete = $incomplete }
+    } catch {
+        return @{ Ok = $false; Rows = @(); Error = $_.Exception.Message; PortDataIncomplete = $false }
+    } finally {
+        $ProgressPreference = $prevProgress
+    }
+}
+
+# Cached view of Read-FirewallInboundBlockRaw: valid -CacheSec (default 60 s), refreshed by the
+# first caller after it. -Force re-reads now; -CacheOnly never reads (Ok = $false, Error
+# 'no cache' when nothing was read yet) - for a screen that must not block, e.g. the cockpit.
+# Failures are cached too, so a machine without the NetSecurity module is not retried every poll.
+# The cache is per runspace/process: after a removal the web runspace drops its own copy
+# (Clear-FirewallInboundBlockCache); another process (the console) sees the change within
+# 60 s at most, or at once with -Force (the Services menu always forces).
+# Returns @{ Ok; Rows; Error; At; FromCache; PortDataIncomplete }.
+function Get-FirewallInboundBlockTable {
+    param([switch]$Force, [switch]$CacheOnly, [int]$CacheSec = $script:FwBlockCacheTtlSec)
+    $cache = $script:FwBlockTableCache
+    if ($cache -and -not $Force) {
+        if ($CacheOnly -or (((Get-Date) - $cache.At).TotalSeconds -lt $CacheSec)) {
+            return @{ Ok = $cache.Ok; Rows = @($cache.Rows); Error = $cache.Error; At = $cache.At; FromCache = $true; PortDataIncomplete = $cache.PortDataIncomplete }
+        }
+    }
+    if ($CacheOnly) { return @{ Ok = $false; Rows = @(); Error = 'no cache'; At = $null; FromCache = $true; PortDataIncomplete = $false } }
+    $raw = Read-FirewallInboundBlockRaw
+    $script:FwBlockTableCache = @{ Ok = [bool]$raw.Ok; Rows = @($raw.Rows); Error = [string]$raw.Error; At = (Get-Date); PortDataIncomplete = [bool]$raw.PortDataIncomplete }
+    return @{ Ok = [bool]$raw.Ok; Rows = @($raw.Rows); Error = [string]$raw.Error; At = $script:FwBlockTableCache.At; FromCache = $false; PortDataIncomplete = [bool]$raw.PortDataIncomplete }
+}
+
+# Drops the cached table (after a removal, so the next read sees the real state).
+function Clear-FirewallInboundBlockCache {
+    $script:FwBlockTableCache = $null
+}
+
+# UNC target of a mapped network drive ('L:' -> '\\server\share'), '' for a local drive or when it
+# cannot be read. One cheap CIM query; callers cache it (Get-FirewallPathAliasKeys).
+function Get-FirewallDriveProviderName {
+    param([string]$DriveLetter)
+    try {
+        $d = Get-CimInstance -ClassName Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $DriveLetter) -ErrorAction Stop
+        if ($d -and [int]$d.DriveType -eq 4 -and $d.ProviderName) { return [string]$d.ProviderName }
+    } catch { }
+    return ''
+}
+
+# Comparable keys of one path: its own key, plus the UNC spelling when its drive is a mapped network
+# drive (a rule may have been written with either). The drive lookup is cached per drive letter
+# for the life of the process.
+function Get-FirewallPathAliasKeys {
+    param([string]$Path)
+    $key = ConvertTo-FirewallPathKey -Path $Path
+    if (-not $key) { return @() }
+    $keys = @($key)
+    if ($key -match '^([a-z]:)(\\.*)?$') {
+        $drive = $Matches[1].ToUpperInvariant()
+        $rest  = [string]$Matches[2]
+        if (-not $script:FwDriveUncCache.ContainsKey($drive)) { $script:FwDriveUncCache[$drive] = (Get-FirewallDriveProviderName -DriveLetter $drive) }
+        $unc = [string]$script:FwDriveUncCache[$drive]
+        if ($unc) { $keys += (ConvertTo-FirewallPathKey -Path ($unc.TrimEnd('\') + $rest)) }
+    }
+    return $keys
+}
+$script:FwDriveUncCache = @{}
+
+# What a Block rule must match to matter to THIS install, read from the loaded configuration
+# (never hard-coded ports): the install root (and its UNC alias on a mapped drive), the exact
+# configured binaries (they can live outside the root), the PowerShell host, the VRHM binary file
+# names, and the inbound ports with their protocols. Returns @{ Root; Roots; ExactPaths (key ->
+# role); Names (name -> role); Ports }.
+function Get-VrhmFirewallTargets {
+    $exact = @{}
+    $add = {
+        param($p, $role)
+        foreach ($k in @(Get-FirewallPathAliasKeys -Path $p)) {
+            if ($k -and -not $exact.ContainsKey($k)) { $exact[$k] = $role }
+        }
+    }
+    & $add $global:mediamtxFilePath 'mediamtx'
+    & $add $global:adbPath          'adb'
+    & $add $global:scrcpyFilePath   'scrcpy'
+    & $add $global:ffmpegFilePath   'ffmpeg'
+    & $add (Get-PowerShellHostPath) 'host'
+
+    $ports = New-Object System.Collections.Generic.List[object]
+    $webPort = if ($global:WebServer_port) { [int]$global:WebServer_port } else { 8080 }
+    $ports.Add(@{ Port = $webPort; Protocols = @('TCP'); Role = 'web-port'; Label = 'web server' })
+    if ($global:mediamtxEnabled) {
+        $rtsp   = if ($global:mediamtxRtspPort)   { [int]$global:mediamtxRtspPort   } else { 8554 }
+        $hls    = if ($global:mediamtxHlsPort)    { [int]$global:mediamtxHlsPort    } else { 8888 }
+        $webrtc = if ($global:mediamtxWebrtcPort) { [int]$global:mediamtxWebrtcPort } else { 8889 }
+        $api    = if ($global:mediamtxApiPort)    { [int]$global:mediamtxApiPort    } else { 9997 }
+        $ports.Add(@{ Port = $rtsp;   Protocols = @('TCP', 'UDP'); Role = 'mediamtx-port'; Label = 'MediaMTX RTSP' })
+        $ports.Add(@{ Port = $hls;    Protocols = @('TCP');        Role = 'mediamtx-port'; Label = 'MediaMTX HLS' })
+        $ports.Add(@{ Port = $webrtc; Protocols = @('TCP', 'UDP'); Role = 'mediamtx-port'; Label = 'MediaMTX WebRTC' })
+        $ports.Add(@{ Port = $api;    Protocols = @('TCP');        Role = 'mediamtx-port'; Label = 'MediaMTX API' })
+    }
+    $ports.Add(@{ Port = [int]$script:FwCompanionDiscoveryPort; Protocols = @('UDP'); Role = 'companion-port'; Label = 'Companion discovery' })
+
+    $roots = @(Get-FirewallPathAliasKeys -Path $global:ScriptPath)
+    return @{
+        Root       = $(if ($roots.Count) { [string]$roots[0] } else { '' })
+        Roots      = $roots
+        ExactPaths = $exact
+        Names      = @{ 'mediamtx.exe' = 'mediamtx'; 'adb.exe' = 'adb'; 'scrcpy.exe' = 'scrcpy'; 'ffmpeg.exe' = 'ffmpeg'; 'scrcpy-server' = 'scrcpy' }
+        Ports      = $ports.ToArray()
+    }
+}
+
+# PURE: does a program path (already a ConvertTo-FirewallPathKey key) concern this install?
+#   exact configured binary or under the install root -> Matched, Mine, Role (the binary kind, or 'install')
+#   a VRHM binary NAME at some other path (another copy) -> Matched, NOT Mine
+# Returns @{ Matched; Mine; Role }.
+function Resolve-FirewallProgramMatch {
+    param([string]$ProgKey, [Parameter(Mandatory)][hashtable]$Targets)
+    $none = @{ Matched = $false; Mine = $false; Role = '' }
+    if (-not $ProgKey) { return $none }
+    $roots = @(if ($Targets.Roots) { $Targets.Roots } else { $Targets.Root }) | Where-Object { $_ }
+    $leaf = $ProgKey.Substring($ProgKey.LastIndexOf('\') + 1)
+    if ($Targets.ExactPaths.ContainsKey($ProgKey)) {
+        return @{ Matched = $true; Mine = $true; Role = [string]$Targets.ExactPaths[$ProgKey] }
+    }
+    foreach ($root in $roots) {
+        if ($ProgKey -ceq $root -or $ProgKey.StartsWith($root + '\', [System.StringComparison]::Ordinal)) {
+            $role = if ($Targets.Names.ContainsKey($leaf)) { [string]$Targets.Names[$leaf] } else { 'install' }
+            return @{ Matched = $true; Mine = $true; Role = $role }
+        }
+    }
+    if ($Targets.Names.ContainsKey($leaf)) {
+        return @{ Matched = $true; Mine = $false; Role = [string]$Targets.Names[$leaf] }
+    }
+    return $none
+}
+
+# PURE: may VRHM remove this block? Only a rule that (1) points at a VRHM program of this install
+# (binary rule of this install, not the PowerShell host) AND (2) looks created by the Windows popup
+# (Name 'TCP Query User{...' / 'UDP Query User{...', or DisplayName equal to the exe file name)
+# AND (3) has a name that can be matched exactly (no typographic single quote). Port rules and
+# PowerShell-host rules are informational: an administrator may have set them on purpose.
+function Test-FirewallBlockRemovable {
+    param([string]$Reason, [bool]$Mine, [string]$Role, [string]$Name, [string]$DisplayName, [string]$Program)
+    if ($Reason -ne 'binary' -or -not $Mine -or $Role -eq 'host') { return $false }
+    if ($Name -match '[\u2018-\u201B]') { return $false }
+    $leaf = [System.IO.Path]::GetFileName(($Program.TrimEnd('\', '/')))
+    $popup = ($Name -match '^(?i)(TCP|UDP) Query User\{') -or ($leaf -and ($DisplayName -ieq $leaf))
+    return [bool]$popup
+}
+
+# PURE matching: which of -Rows (see Read-FirewallInboundBlockRaw) hit -Targets (see
+# Get-VrhmFirewallTargets). No firewall access, so tests feed fake rows and targets.
+#   program rule: under the install root, or an exact configured binary  -> Reason 'binary', this install
+#                 a VRHM binary NAME elsewhere (another copy)             -> Reason 'binary', NOT this install
+#                 (returned only with -IncludeOtherInstalls)
+#   rule with no program: on a configured port + protocol                 -> Reason 'port', this install
+# A rule scoped to some unrelated program is ignored even on our port: it does not stop us.
+# Returns objects: Name, DisplayName, Program, Protocol, LocalPort, Profile, Reason, InThisInstall,
+# Role (mediamtx|adb|scrcpy|ffmpeg|host|install|web-port|mediamtx-port|companion-port), Detail,
+# Removable (see Test-FirewallBlockRemovable: only these may ever be removed by VRHM).
+function Select-VrhmFirewallBlock {
+    param([array]$Rows = @(), [Parameter(Mandatory)][hashtable]$Targets, [switch]$IncludeOtherInstalls)
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($row in @($Rows)) {
+        if (-not $row) { continue }
+        $reason = $null; $mine = $false; $role = ''; $detail = ''
+        $progKey = ConvertTo-FirewallPathKey -Path ([string]$row.Program)
+        if ($progKey) {
+            $pm = Resolve-FirewallProgramMatch -ProgKey $progKey -Targets $Targets
+            if ($pm.Matched) { $reason = 'binary'; $mine = [bool]$pm.Mine; $role = [string]$pm.Role; $detail = [string]$row.Program }
+        } else {
+            :ports foreach ($p in @($Targets.Ports)) {
+                if (-not (Test-FirewallPortSpecMatch -Spec ([string]$row.LocalPort) -Port ([int]$p.Port))) { continue }
+                foreach ($proto in @($p.Protocols)) {
+                    if (Test-FirewallProtocolMatch -RuleProtocol ([string]$row.Protocol) -Wanted $proto) {
+                        $reason = 'port'; $mine = $true; $role = [string]$p.Role
+                        $detail = '{0} {1}/{2}' -f $p.Label, $p.Port, $proto
+                        break ports
+                    }
+                }
+            }
+        }
+        if (-not $reason) { continue }
+        if (-not $mine -and -not $IncludeOtherInstalls) { continue }
+        $out.Add([PSCustomObject]@{
+            Name          = [string]$row.Name
+            DisplayName   = [string]$row.DisplayName
+            Program       = [string]$row.Program
+            Protocol      = [string]$row.Protocol
+            LocalPort     = [string]$row.LocalPort
+            Profile       = [string]$row.Profile
+            Reason        = $reason
+            InThisInstall = [bool]$mine
+            Role          = $role
+            Detail        = $detail
+            Removable     = (Test-FirewallBlockRemovable -Reason $reason -Mine $mine -Role $role -Name ([string]$row.Name) -DisplayName ([string]$row.DisplayName) -Program ([string]$row.Program))
+        })
+    }
+    return $out.ToArray()
+}
+
+# The enabled inbound Block rules that stop THIS install (see Select-VrhmFirewallBlock), cached
+# 60 s. -Force re-reads now, -CacheOnly never blocks (returns what the last read found, @() when
+# nothing was read), -CacheSec changes how old a cached read may be, -IncludeOtherInstalls adds
+# VRHM-looking programs of other copies (not a problem for this install; for information).
+# ADVISORY: returns @() on a read failure, so it cannot tell "no rule" from "could not read" -
+# anything that acts on the result (removal, the API) uses Get-VrhmFirewallBlockStatus, which
+# carries Ok / Error.
+# Example: $blocks = @(Get-VrhmFirewallBlocks); if ($blocks.Count) { ... }
+function Get-VrhmFirewallBlocks {
+    param([switch]$Force, [switch]$CacheOnly, [switch]$IncludeOtherInstalls, [int]$CacheSec = $script:FwBlockCacheTtlSec)
+    try {
+        $table = Get-FirewallInboundBlockTable -Force:$Force -CacheOnly:$CacheOnly -CacheSec $CacheSec
+        if (-not $table.Ok) { return @() }
+        return @(Select-VrhmFirewallBlock -Rows $table.Rows -Targets (Get-VrhmFirewallTargets) -IncludeOtherInstalls:$IncludeOtherInstalls)
+    } catch {
+        return @()
+    }
+}
+
+# Command an operator runs in an ADMINISTRATOR PowerShell to remove the REMOVABLE blocks among
+# -Blocks. Exact, case-sensitive match on the rule Name (no wildcard: Remove-NetFirewallRule -Name
+# accepts wildcards, and these names embed a path); ASCII apostrophes are doubled. Informational
+# blocks are never part of it. '' when there is nothing removable.
+function Get-VrhmFirewallBlockRemoveCommand {
+    param([array]$Blocks = @())
+    $names = @($Blocks | Where-Object { $_.Removable -eq $true } | ForEach-Object { "'" + ([string]$_.Name -replace "'", "''") + "'" })
+    if ($names.Count -eq 0) { return '' }
+    return ('Get-NetFirewallRule -Direction Inbound -Action Block | Where-Object {{ @({0}) -ccontains $_.Name }} | Remove-NetFirewallRule' -f ($names -join ','))
+}
+
+# One-line label of a block for lists: the program path (binary rules) or "Label port/proto".
+function Get-VrhmFirewallBlockLabel {
+    param([Parameter(Mandatory)]$Block)
+    if ($Block.Reason -eq 'binary') { return [string]$Block.Program }
+    return [string]$Block.Detail
+}
+
+# Why a blocked role matters, in the server language ($msg.Firewall.Impact*).
+function Get-VrhmFirewallImpactText {
+    param([string]$Role)
+    switch ($Role) {
+        'mediamtx'       { return (Get-FirewallText -Key 'ImpactMediaMtx' -Fallback 'Headsets cannot reach MediaMTX: push to talk and restreaming fail.') }
+        'adb'            { return (Get-FirewallText -Key 'ImpactAdb' -Fallback 'ADB over WiFi cannot connect to the headsets.') }
+        'scrcpy'         { return (Get-FirewallText -Key 'ImpactTools' -Fallback 'Video capture tools cannot receive data from the headsets.') }
+        'ffmpeg'         { return (Get-FirewallText -Key 'ImpactTools' -Fallback 'Video capture tools cannot receive data from the headsets.') }
+        'host'           { return (Get-FirewallText -Key 'ImpactHost' -Fallback 'The PowerShell host is blocked: the web server and companion discovery cannot be reached.') }
+        'install'        { return (Get-FirewallText -Key 'ImpactInstall' -Fallback 'A program of this installation is blocked from receiving connections.') }
+        'web-port'       { return (Get-FirewallText -Key 'ImpactPortWeb' -Fallback 'The web interface cannot be opened from other devices.') }
+        'mediamtx-port'  { return (Get-FirewallText -Key 'ImpactPortMediaMtx' -Fallback 'Headsets cannot reach MediaMTX: push to talk and restreaming fail.') }
+        'companion-port' { return (Get-FirewallText -Key 'ImpactPortCompanion' -Fallback 'Companion discovery replies are blocked.') }
+        default          { return '' }
+    }
+}
+
+# Groups blocks for display: one entry per program or port and per removable/informational class
+# (Windows writes one rule per protocol and profile, so 4 rules for one Cancel click). Each entry:
+# @{ Kind (binary|port); Target; Role; Impact; Removable; Count; Names }. Impact of an
+# informational entry is the "set by an administrator - review manually" text plus the role impact.
+function Group-VrhmFirewallBlocks {
+    param([array]$Blocks = @())
+    $groups = [ordered]@{}
+    foreach ($b in @($Blocks)) {
+        $label = Get-VrhmFirewallBlockLabel -Block $b
+        $rem = ($b.Removable -eq $true)
+        $key = ('{0}|{1}|{2}' -f $b.Reason, $label, $rem).ToLowerInvariant()
+        if (-not $groups.Contains($key)) {
+            $impact = Get-VrhmFirewallImpactText -Role ([string]$b.Role)
+            if (-not $rem) {
+                $impact = ((Get-FirewallText -Key 'InfoManual' -Fallback 'Blocking rule on {0}, set by an administrator - review manually (VRHM does not remove it).') -f $label) + ' ' + $impact
+            }
+            $groups[$key] = @{ Kind = [string]$b.Reason; Target = $label; Role = [string]$b.Role
+                               Impact = $impact; Removable = $rem; Count = 0; Names = @() }
+        }
+        $groups[$key].Count++
+        $groups[$key].Names += [string]$b.Name
+    }
+    return @($groups.Values)
+}
+
+# Everything a UI needs in one object: @{ Ok; Error; CheckedAt (UTC text or ''); Elevated; Count (all
+# blocks of this install); RemovableCount; InformationalCount; PortDataIncomplete; Blocks (rows, each with
+# Removable); Groups; Title; Why; Command (removable only); CommandIntro; NeedsAdminText; IncompleteText }.
+# -Force / -CacheOnly as Get-VrhmFirewallBlocks. Ok is $false when the firewall could not be read
+# (Error says why): callers must not read that as "no blocking rule".
+function Get-VrhmFirewallBlockStatus {
+    param([switch]$Force, [switch]$CacheOnly)
+    $table = Get-FirewallInboundBlockTable -Force:$Force -CacheOnly:$CacheOnly
+    $blocks = @()
+    if ($table.Ok) {
+        try { $blocks = @(Select-VrhmFirewallBlock -Rows $table.Rows -Targets (Get-VrhmFirewallTargets)) } catch { $blocks = @(); $table.Ok = $false; $table.Error = $_.Exception.Message }
+    }
+    $count = $blocks.Count
+    $removable = @($blocks | Where-Object { $_.Removable -eq $true })
+    return @{
+        Ok                 = [bool]$table.Ok
+        Error              = [string]$table.Error
+        CheckedAt          = $(if ($table.At) { ([datetime]$table.At).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' })
+        Elevated           = (Test-IsElevatedAdmin)
+        Count              = $count
+        RemovableCount     = $removable.Count
+        InformationalCount = ($count - $removable.Count)
+        PortDataIncomplete = [bool]$table.PortDataIncomplete
+        Blocks             = $blocks
+        Groups             = @(Group-VrhmFirewallBlocks -Blocks $blocks)
+        Title              = ((Get-FirewallText -Key 'BannerTitle' -Fallback 'Windows Firewall is blocking VR Headset Manager ({0} rule(s))') -f $count)
+        Why                = (Get-FirewallText -Key 'BannerWhy' -Fallback 'A Block rule overrides every Allow rule, so headsets cannot reach this PC. It is created when Cancel is chosen in the Windows firewall popup.')
+        Command            = (Get-VrhmFirewallBlockRemoveCommand -Blocks $blocks)
+        CommandIntro       = (Get-FirewallText -Key 'FixCommandIntro' -Fallback 'Open PowerShell as administrator and run:')
+        NeedsAdminText     = (Get-FirewallText -Key 'NeedsAdmin' -Fallback 'This process is not running as administrator, so it cannot remove the rules itself.')
+        IncompleteText     = (Get-FirewallText -Key 'PortDataIncomplete' -Fallback 'Some port rules could not be read without administrator rights: the list may be incomplete.')
+    }
+}
+
+# Removes blocking rules IN THIS PROCESS (administrator only). Only REMOVABLE rules that the
+# detection finds right now (fresh read) are removed - VRHM programs of this install with a
+# Windows-popup rule; port rules and PowerShell-host rules are never touched. -Name narrows the
+# set (a name that is not removable or not detected goes to Skipped); no -Name = all removable.
+# The match is exact and case-sensitive (-ceq on Name) and the rule object is passed to
+# Remove-NetFirewallRule -InputObject, never a -Name pattern. A firewall that cannot be read is
+# an error (Ok = $false, Error), not "nothing to remove". Not elevated: nothing is touched,
+# NeedsElevation is $true and Command holds the text for the operator. Returns @{ Ok;
+# NeedsElevation; Elevated; Removed; Failed (@{Name;Error}); Skipped; Command; Message; Error }.
+# Example: $r = Remove-VrhmFirewallBlocks
+function Remove-VrhmFirewallBlocks {
+    param([string[]]$Name = @())
+    $elevated = Test-IsElevatedAdmin
+    $result = @{ Ok = $true; NeedsElevation = $false; Elevated = $elevated; Removed = @(); Failed = @(); Skipped = @(); Command = ''; Message = ''; Error = '' }
+    $status = Get-VrhmFirewallBlockStatus -Force
+    if (-not $status.Ok) {
+        $result.Ok = $false
+        $result.Error = [string]$status.Error
+        $result.Message = ((Get-FirewallText -Key 'CliCheckFailed' -Fallback 'The firewall could not be read: {0}') -f $status.Error)
+        return $result
+    }
+    $current = @($status.Blocks | Where-Object { $_.Removable -eq $true })
+    $wanted = @($Name | Where-Object { $_ })
+    $targets = $current
+    if ($wanted.Count -gt 0) {
+        $known = @($current | ForEach-Object { [string]$_.Name })
+        $targets = @($current | Where-Object { $wanted -ccontains [string]$_.Name })
+        $result.Skipped = @($wanted | Where-Object { $known -cnotcontains $_ })
+    }
+    $result.Command = Get-VrhmFirewallBlockRemoveCommand -Blocks $targets
+    if ($targets.Count -eq 0) {
+        $result.Message = (Get-FirewallText -Key 'NothingToRemove' -Fallback 'No blocking rule to remove.')
+        return $result
+    }
+    if (-not $elevated) {
+        $result.Ok = $false
+        $result.NeedsElevation = $true
+        $result.Message = (Get-FirewallText -Key 'NeedsAdmin' -Fallback 'This process is not running as administrator, so it cannot remove the rules itself.')
+        return $result
+    }
+    $all = $null
+    try { $all = @(Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction Stop) }
+    catch {
+        $result.Ok = $false
+        $result.Error = $_.Exception.Message
+        $result.Message = ((Get-FirewallText -Key 'CliCheckFailed' -Fallback 'The firewall could not be read: {0}') -f $_.Exception.Message)
+        return $result
+    }
+    $removed = @(); $failed = @()
+    foreach ($t in $targets) {
+        $n = [string]$t.Name
+        $hit = @($all | Where-Object { [string]$_.Name -ceq $n })
+        if ($hit.Count -ne 1) { $failed += @{ Name = $n; Error = ('{0} exact match(es)' -f $hit.Count) }; continue }
+        try {
+            Remove-NetFirewallRule -InputObject $hit[0] -ErrorAction Stop
+            $removed += $n
+        } catch {
+            $failed += @{ Name = $n; Error = $_.Exception.Message }
+        }
+    }
+    Clear-FirewallInboundBlockCache
+    $result.Removed = $removed
+    $result.Failed = $failed
+    $result.Ok = ($failed.Count -eq 0)
+    $result.Message = ((Get-FirewallText -Key 'Removed' -Fallback '{0} rule(s) removed.') -f $removed.Count)
+    return $result
+}
+
+# Task for Invoke-BatchAsAdmin that removes the removable -Blocks (the console path: one UAC prompt,
+# the elevated console shows the list and asks for confirmation). The names travel in the JSON task
+# file (property Names); Script and VerifyScript are FIXED text, run in the elevated process, that
+# match each rule with -ceq on Name and pass the rule object to Remove-NetFirewallRule -InputObject.
+# No generated text is ever evaluated.
+function New-VrhmFirewallBlockRemoveTask {
+    param([Parameter(Mandatory)][array]$Blocks)
+    $rem = @($Blocks | Where-Object { $_.Removable -eq $true })
+    $lines = @($rem | ForEach-Object { '  ' + (Get-VrhmFirewallBlockLabel -Block $_) + '  [' + $_.Protocol + ' ' + $_.Profile + ']' })
+    $details = ((Get-FirewallText -Key 'TaskDetails' -Fallback 'Deleting these inbound Block rules (they override every Allow rule):') + "`n" + ($lines -join "`n"))
+    return @{
+        Title        = (Get-FirewallText -Key 'TaskTitle' -Fallback 'REMOVE BLOCKING FIREWALL RULES')
+        Details      = $details
+        ActionLabel  = (Get-FirewallText -Key 'TaskAction' -Fallback 'Remove rules')
+        Names        = @($rem | ForEach-Object { [string]$_.Name })
+        Script       = '$fwAll = @(Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction Stop); foreach ($fwName in @($task.Names)) { $fwHit = @($fwAll | Where-Object { $_.Name -ceq $fwName }); if ($fwHit.Count -eq 1) { Remove-NetFirewallRule -InputObject $fwHit[0] -ErrorAction Stop } }'
+        VerifyScript = '@(Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction SilentlyContinue | Where-Object { @($task.Names) -ccontains $_.Name }).Count -eq 0'
+    }
+}
+
+# Console removal: in this process when already elevated, else through Invoke-BatchAsAdmin (the
+# existing UAC pattern; a cancelled UAC prompt or any failure there is a "declined" result, never an
+# exception). Re-reads the firewall afterwards and reports what is left. Same result shape as
+# Remove-VrhmFirewallBlocks. Example: $r = Invoke-VrhmFirewallBlockRemoval
+function Invoke-VrhmFirewallBlockRemoval {
+    if (Test-IsElevatedAdmin) { return (Remove-VrhmFirewallBlocks) }
+    $result = @{ Ok = $true; NeedsElevation = $false; Elevated = $false; Removed = @(); Failed = @(); Skipped = @(); Command = ''; Message = ''; Error = '' }
+    $status = Get-VrhmFirewallBlockStatus -Force
+    if (-not $status.Ok) {
+        $result.Ok = $false
+        $result.Error = [string]$status.Error
+        $result.Message = ((Get-FirewallText -Key 'CliCheckFailed' -Fallback 'The firewall could not be read: {0}') -f $status.Error)
+        return $result
+    }
+    $before = @($status.Blocks | Where-Object { $_.Removable -eq $true })
+    $result.Command = Get-VrhmFirewallBlockRemoveCommand -Blocks $before
+    if ($before.Count -eq 0) {
+        $result.Message = (Get-FirewallText -Key 'NothingToRemove' -Fallback 'No blocking rule to remove.')
+        return $result
+    }
+    $declined = $false
+    $batch = @()
+    try {
+        $batch = @(Invoke-BatchAsAdmin -Tasks @(New-VrhmFirewallBlockRemoveTask -Blocks $before))
+    } catch {
+        $declined = $true
+        $result.Error = $_.Exception.Message
+        Write-Log ("Firewall block removal: the administrator window could not be opened ({0})" -f $_.Exception.Message) -Level WARNING
+    }
+    if (-not $declined) { $declined = ($batch.Count -eq 0) -or (@($batch | Where-Object { -not $_.Approved }).Count -gt 0) }
+    $after = Get-VrhmFirewallBlockStatus -Force
+    if (-not $after.Ok) {
+        $result.Ok = $false
+        $result.Error = [string]$after.Error
+        $result.Message = ((Get-FirewallText -Key 'CliCheckFailed' -Fallback 'The firewall could not be read: {0}') -f $after.Error)
+        return $result
+    }
+    $left = @($after.Blocks | ForEach-Object { [string]$_.Name })
+    $result.Removed = @($before | ForEach-Object { [string]$_.Name } | Where-Object { $left -cnotcontains $_ })
+    $result.Failed = @($before | Where-Object { $left -ccontains [string]$_.Name } | ForEach-Object { @{ Name = [string]$_.Name; Error = 'still present' } })
+    $result.Ok = ($result.Failed.Count -eq 0)
+    $result.Message = if ($declined -and $result.Removed.Count -eq 0) { (Get-FirewallText -Key 'CliDeclined' -Fallback 'Nothing was removed (declined or cancelled).') }
+                      else { ((Get-FirewallText -Key 'Removed' -Fallback '{0} rule(s) removed.') -f $result.Removed.Count) }
+    return $result
 }
 
 # Returns $true if an enabled companion-discovery rule exists whose Program filter
@@ -822,7 +1412,7 @@ function Unblock-CompanionDiscoveryFirewallRule {
     # 5556 is fixed by the VRHM Companion protocol (the Android app's DiscoveryServer
     # listens on it), exactly as 5353 is fixed by mDNS - same reason neither is a
     # config key. It is the default of Invoke-CompanionDiscovery -UdpPort.
-    $port     = 5556
+    $port     = [int]$script:FwCompanionDiscoveryPort
     $ruleName = "_[VR_HEADSET_MANAGER]Companion_Discovery"
     try {
         $hostExe = Get-PowerShellHostPath

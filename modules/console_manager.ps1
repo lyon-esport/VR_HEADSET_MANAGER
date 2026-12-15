@@ -564,7 +564,10 @@ function Write-CockpitDynamic {
     #>
     param([int]$Width, [switch]$Pad)
     $c = $msg.Console
-    $lines = Write-UiBanner -Rows (Get-CockpitHeaderRows -Width $Width) -Fg 'White' -Bg 'DarkBlue' -Width $Width
+    $bannerRows = @(Get-CockpitHeaderRows -Width $Width)
+    $fwRow = Get-CockpitFirewallRow -Width $Width
+    if ($fwRow) { $bannerRows += , $fwRow }
+    $lines = Write-UiBanner -Rows $bannerRows -Fg 'White' -Bg 'DarkBlue' -Width $Width
 
     # Column widths; PROFILE then AUTO are dropped on a narrow console.
     $wId = 4; $wName = 14; $wLink = 12; $wBat = 6; $wCast = 7; $wAuto = 5; $wRec = 4
@@ -1310,6 +1313,8 @@ function Show-MainMenu {
         # Draw and read until a real command arrives (Enter on an empty line, a resize, a log
         # line or the help screen only redraw).
         $state  = @{ Top = 0; Lines = 0; Width = 0 }
+        # Prime the firewall block cache so the first draw already shows the warning row.
+        try { [void](Get-VrhmFirewallBlocks) } catch { }
         $keymap = @(Get-CockpitKeymap)
         $redraw = $true
         $line   = $null
@@ -2947,6 +2952,10 @@ function Show-SubMenu-Services {
         $wsStatus  = if ($wsProc) { $msg.ServicesRunning -f $wsProc.Id } else { $msg.ServicesStopped }
         $mtxProc   = Get-MediaMtxProcess
         $mtxStatus = if ($mtxProc) { $msg.ServicesRunning -f $mtxProc.Id } else { $msg.ServicesStopped }
+        # Cached read (60 s): the number of blocking firewall rules next to the F entry.
+        $fwCount = @(Get-VrhmFirewallBlocks).Count
+        $fwValue = if ($fwCount -gt 0) { '[!!] {0}' -f $fwCount } else { '' }
+        $fwColor = 'Yellow'
         $items = @(
             @{ Separator = $true; Label = ('{0}: {1}' -f $c.SvcStatusWeb, $wsStatus) },
             @{ Key = '1'; Label = $c.SvcWebRestart },
@@ -2957,7 +2966,8 @@ function Show-SubMenu-Services {
             @{ Key = '4'; Label = $c.SvcMtxStop },
             @{ Separator = $true },
             @{ Key = 'V'; Label = $c.SvcRecast },
-            @{ Key = 'B'; Label = $c.SvcBenchmark }
+            @{ Key = 'B'; Label = $c.SvcBenchmark },
+            @{ Key = 'F'; Label = $c.SvcFirewall; Value = $fwValue; ValueColor = $fwColor }
         )
         Write-UiMenu -Title $c.ServicesTitle -Subtitle 'VRHM > Services' -Items $items -Footer $c.Back -Bg 'DarkGray'
 
@@ -2967,6 +2977,7 @@ function Show-SubMenu-Services {
         switch ($choice) {
             'V' { Show-SubMenu-VideoRecast }
             'B' { Show-SubMenu-Benchmark }
+            'F' { Show-SubMenu-FirewallBlocks }
             '1' {
                 Start-WebServer -Restart
                 Write-Log $msg.ServicesWebServerRestarted -Level SUCCESS
@@ -2993,6 +3004,72 @@ function Show-SubMenu-Services {
     } while ($choice -ne '0')
 }
 
+
+function Show-SubMenu-FirewallBlocks {
+    <#
+    .SYNOPSIS
+    Services > F: lists the Windows Firewall inbound Block rules that stop this installation
+    (Get-VrhmFirewallBlocks: Windows writes one when Cancel is chosen in its firewall popup, and
+    it overrides every Allow rule) and removes them on request. Removal asks Y/N here, then
+    Invoke-VrhmFirewallBlockRemoval runs it (through the usual administrator window when this
+    console is not elevated). Only the listed rules are ever removed.
+    #>
+    $c = $msg.Console
+    $f = $msg.Firewall
+    $notice = ''; $noticeKind = 'info'
+    do {
+        $status = Get-VrhmFirewallBlockStatus -Force
+        $items = @()
+        if (-not $status.Ok) {
+            $items += @{ Separator = $true; Label = ($f.CliCheckFailed -f $status.Error) }
+        } elseif ($status.Count -eq 0) {
+            $items += @{ Separator = $true; Label = $f.CliNone }
+        } else {
+            $items += @{ Separator = $true; Label = $f.CliIntro }
+            foreach ($g in $status.Groups) {
+                $items += @{ Separator = $true; Label = ('  {0}  ({1})' -f $g.Target, $g.Count) }
+                $items += @{ Separator = $true; Label = ('      ' + $g.Impact) }
+            }
+            if ($status.PortDataIncomplete) { $items += @{ Separator = $true; Label = $status.IncompleteText } }
+            $items += @{ Separator = $true }
+            if ($status.RemovableCount -gt 0) { $items += @{ Key = 'R'; Label = $f.CliRemoveKey } }
+        }
+        # Other copies of VRHM (other install folders) with a blocked binary: information only.
+        $others = @(Get-VrhmFirewallBlocks -IncludeOtherInstalls | Where-Object { -not $_.InThisInstall } |
+                    ForEach-Object { [string]$_.Program } | Select-Object -Unique)
+        if ($others.Count -gt 0) {
+            $items += @{ Separator = $true }
+            $items += @{ Separator = $true; Label = ($f.CliOthers -f ($others -join ', ')) }
+        }
+        Write-UiMenu -Title $f.CliTitle -Subtitle 'VRHM > Services > Firewall' -Items $items -Footer $c.Back -Bg 'DarkGray'
+        if ($notice) { Write-UiMessage -Text $notice -Kind $noticeKind; $notice = '' }
+
+        $choice = Read-UiKey
+        if ($choice -eq 'ESC') { $choice = '0' }
+        if ($choice -eq 'R' -and $status.Ok -and $status.RemovableCount -gt 0) {
+            Write-Host ''
+            $ans = (Read-Host ('  ' + ($f.CliConfirmRemove -f $status.RemovableCount))).Trim().ToUpper()
+            if ($ans -in @('Y', 'O')) {
+                $r = Invoke-VrhmFirewallBlockRemoval
+                if ($r.Ok -and $r.Removed.Count -gt 0) { $notice = ($f.CliRemoved -f $r.Removed.Count); $noticeKind = 'ok' }
+                elseif ($r.Ok) { $notice = [string]$r.Message; $noticeKind = 'info' }
+                elseif ($r.Error -and -not $r.Failed.Count) { $notice = [string]$r.Message; $noticeKind = 'err' }
+                else { $notice = ($f.CliRemoveFailed -f $r.Command); $noticeKind = 'err' }
+            }
+        }
+    } while ($choice -ne '0')
+}
+
+function Get-CockpitFirewallRow {
+    # One extra banner row of the main screen: the blocking firewall rules found by the last read
+    # (Get-VrhmFirewallBlocks -CacheOnly, so drawing never waits on the firewall; the cache is refreshed
+    # when the cockpit starts and whenever the Services menu is visited). $null when there is none.
+    param([int]$Width)
+    $blocks = @(Get-VrhmFirewallBlocks -CacheOnly)
+    if ($blocks.Count -eq 0) { return $null }
+    $names = @($blocks | ForEach-Object { if ($_.Reason -eq 'binary') { [System.IO.Path]::GetFileName([string]$_.Program) } else { [string]$_.Detail } } | Select-Object -Unique)
+    return @((New-UiSegment ($msg.Firewall.CliCockpit -f $blocks.Count, ($names -join ', ')) 'Yellow'))
+}
 
 function Read-BenchmarkIndexList {
     <#
