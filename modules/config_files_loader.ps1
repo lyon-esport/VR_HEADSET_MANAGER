@@ -302,6 +302,33 @@ function Get-Config {
     $global:Companion_full_resend_min = $compFullMin
     $global:Companion_probe_overrides = if ($null -ne $configContent.companion.probe_overrides) { $configContent.companion.probe_overrides } else { $null }
 
+    # Push to talk (modules\voice_ptt.ps1, docs\voice-ptt.md). Every value has a default so a
+    # config.json written before the "PTT" section existed still loads. duck_level is only a
+    # request (percent): the Companion app decides the real ducking depth on the headset.
+    $pttCfg = $configContent.PTT
+    $global:PTT_enabled  = if ($pttCfg -and $null -ne $pttCfg.enabled) { [bool]$pttCfg.enabled } else { $true }
+    $global:PTT_chime    = if ($pttCfg -and $null -ne $pttCfg.chime) { [bool]$pttCfg.chime } else { $true }
+    $global:PTT_duck     = if ($pttCfg -and $null -ne $pttCfg.duck) { [bool]$pttCfg.duck } else { $true }
+    $pttDuckLevel = if ($pttCfg -and $null -ne $pttCfg.duck_level) { try { [int]$pttCfg.duck_level } catch { 30 } } else { 30 }
+    $global:PTT_duck_level = [Math]::Min(100, [Math]::Max(0, $pttDuckLevel))
+    $global:PTT_operator_voice_in_stream = if ($pttCfg -and $null -ne $pttCfg.operator_voice_in_stream) { [bool]$pttCfg.operator_voice_in_stream } else { $false }
+    $global:PTT_record_player_answers    = if ($pttCfg -and $null -ne $pttCfg.record_player_answers) { [bool]$pttCfg.record_player_answers } else { $false }
+    $global:PTT_latch_mode = if ($pttCfg -and $null -ne $pttCfg.latch_mode) { [bool]$pttCfg.latch_mode } else { $false }
+    $pttHotkey = if ($pttCfg -and $null -ne $pttCfg.hotkey) { ([string]$pttCfg.hotkey).Trim() } else { 'Space' }
+    $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
+    $pttTransport = if ($pttCfg -and $null -ne $pttCfg.transport) { ([string]$pttCfg.transport).Trim().ToLowerInvariant() } else { 'tcp' }
+    if ($pttTransport -notin @('tcp', 'udp')) { $pttTransport = 'tcp' }
+    $global:PTT_transport = $pttTransport
+    $pttJitter = if ($pttCfg -and $null -ne $pttCfg.jitter_ms) { try { [int]$pttCfg.jitter_ms } catch { 40 } } else { 40 }
+    $global:PTT_jitter_ms = [Math]::Min(300, [Math]::Max(20, $pttJitter))
+    $pttTimeout = if ($pttCfg -and $null -ne $pttCfg.companion_timeout_ms) { try { [int]$pttCfg.companion_timeout_ms } catch { 1500 } } else { 1500 }
+    $global:PTT_companion_timeout_ms = [Math]::Min(5000, [Math]::Max(300, $pttTimeout))
+    # The Talk page over HTTPS, in parallel of the HTTP web server (https_talk.ps1, ADR-0052).
+    $global:PTT_https_enabled = if ($pttCfg -and $null -ne $pttCfg.https_enabled) { [bool]$pttCfg.https_enabled } else { $true }
+    $pttHttpsPort = if ($pttCfg -and $null -ne $pttCfg.https_port) { try { [int]$pttCfg.https_port } catch { 8443 } } else { 8443 }
+    if ($pttHttpsPort -lt 1024 -or $pttHttpsPort -gt 65535) { $pttHttpsPort = 8443 }
+    $global:PTT_https_port = $pttHttpsPort
+
     $global:VRMonitor_refresh_timer = $configContent.VRMonitor.refresh_timer
 
     # Background LAN discovery of headsets (VRMonitor.networkDiscovery).

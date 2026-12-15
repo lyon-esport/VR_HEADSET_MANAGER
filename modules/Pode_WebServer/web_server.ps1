@@ -269,6 +269,10 @@ if ($PidFile) {
 
 Write-Log ($msg.WebServerListening -f $port) -Level SUCCESS
 
+# The Talk page over HTTPS, in parallel on its own port (https_talk.ps1, ADR-0052). Its own threads;
+# a failure is logged and never affects this HTTP server.
+Sync-TalkHttpsServer -HttpPort $port | Out-Null
+
 # Tracks active install background jobs by jobId
 $script:installJobs = @{}
 
@@ -1024,6 +1028,8 @@ function Invoke-WebHousekeeping {
         # 3. recording playback sessions and finished downloads
         try { Remove-IdleRecordingPlayback | Out-Null } catch { }
         if ($script:AsyncSends.Count -gt 0) { Complete-PendingBodySends }
+        # 4. Talk page over HTTPS: follow the settings, the PC addresses and the certificate end date
+        Sync-TalkHttpsServer -HttpPort $port | Out-Null
     } catch {
         Write-Log ("Web server: housekeeping failed: " + $_.Exception.Message) -Level DEBUG
     }
@@ -1402,6 +1408,7 @@ try {
 } finally {
     # Before the listener goes: the pump's finally closes every held event stream, and the
     # slow lane answers whatever is still queued with a 503.
+    try { Stop-TalkHttpsServer } catch {}
     Stop-SsePumpRunspace
     Stop-SlowLaneWorker
     try { Stop-RecordingPlayback -All | Out-Null } catch {}

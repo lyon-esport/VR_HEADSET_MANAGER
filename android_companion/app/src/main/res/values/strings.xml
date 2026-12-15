@@ -9,16 +9,22 @@
     <string name="notification_title">VRHM Companion Active</string>
     <string name="label_auto_adb">Auto-enable ADB WiFi on boot</string>
     <string name="label_keep_awake">Keep headset awake</string>
-    <string name="label_adb_status">ADB WiFi status</string>
+    <string name="label_adb_status">ADB over WiFi</string>
+    <string name="label_server">VRHM server</string>
     <string name="btn_enable_adb">Enable ADB WiFi</string>
     <string name="btn_disable_adb">Disable ADB WiFi</string>
     <string name="btn_grant_settings">Grant WRITE_SETTINGS</string>
     <string name="btn_grant_settings_ok">WRITE_SETTINGS: Granted</string>
     <string name="hint_grant_adb">Grant WRITE_SECURE_SETTINGS via ADB once:\nadb shell pm grant com.vrheadsetmanager.companion android.permission.WRITE_SECURE_SETTINGS</string>
-    <string name="label_boot_mode">ADB WiFi mode at boot</string>
+    <string name="label_boot_mode">Boot behaviour</string>
     <string name="label_classic_port">Classic ADB port</string>
-    <string name="btn_apply_connect">Apply and connect now</string>
     <string name="mode_tls">ADB over TLS (wireless debugging)</string>
     <string name="mode_classic">ADB classic (custom port)</string>
     <string name="mode_none">Disabled</string>
+    <string name="mode_tls_short">ADB over TLS</string>
+    <string name="mode_classic_short">Classic port</string>
+    <string name="ohb_name">OpenHaptic Bridge</string>
+    <string name="btn_open_ohb">Open OpenHaptic Bridge</string>
+    <string name="ohb_installed_body">Haptic accessories (ProTube, bHaptics...) are paired and managed in OHB.</string>
+    <string name="ohb_missing_body">Not installed on this headset. Install OpenHaptic Bridge to see haptic accessory battery in VRHM.</string>
 </resources>

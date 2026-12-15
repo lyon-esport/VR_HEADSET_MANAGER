@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Talk - VR Headset Manager</title>
+  <!-- Opened over plain HTTP by a tablet or phone that asked for the Talk page (ADR-0052). Goes
+       straight on when the device already accepts the VRHM certificate, else explains how. -->
+  <style>
+    :root { --bg: #1a1a1a; --bg2: #242424; --bg3: #2e2e2e; --border: #3a3a3a; --text: #e8e8e8; --text2: #b0b0b0; --accent: #3b82f6; --ok: #22c55e; --warn: #f59e0b; }
+    @media (prefers-color-scheme: light) { :root { --bg: #f0f0f0; --bg2: #fff; --bg3: #f5f5f5; --border: #d0d0d0; --text: #111; --text2: #555; --accent: #2563eb; --ok: #15803d; --warn: #b45309; } }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; padding: 20px 16px 40px; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    main { max-width: 640px; margin: 0 auto; }
+    .head { display: flex; align-items: center; gap: 14px; }
+    .head svg { flex: none; color: var(--accent); }
+    h1 { font-size: 22px; line-height: 1.25; margin: 0; }
+    h2 { font-size: 17px; margin: 0 0 6px; }
+    h3 { font-size: 15px; margin: 14px 0 4px; }
+    p { margin: 8px 0; color: var(--text2); }
+    .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 16px; }
+    .btn { display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 10px 16px; margin-top: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg3); color: var(--text); font-weight: 700; text-decoration: none; text-align: center; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    ol { margin: 4px 0 0; padding-left: 22px; }
+    #state { font-weight: 700; color: var(--text2); }
+    #state.ok { color: var(--ok); } #state.bad { color: var(--warn); }
+    code { display: block; font-family: Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; background: var(--bg3); border-radius: 6px; padding: 8px; margin-top: 6px; color: var(--text); }
+    a.plain { color: var(--accent); display: inline-block; padding: 14px 0; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="head">
+    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/><line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/></svg>
+    <h1 data-t="TrustTitle">Use this device as a walkie-talkie</h1>
+  </div>
+  <p data-t="TrustIntro">To use the microphone, the browser needs the secure (HTTPS) copy of the Talk page. Do this once on this device.</p>
+  <p id="state" role="status" aria-live="polite" data-t="TrustChecking">Checking whether this device is ready...</p>
+
+  <div id="steps" hidden>
+    <section class="card">
+      <h2 data-t="TrustQuickTitle">Quick way</h2>
+      <p data-t="TrustQuickBody">The browser shows a warning because the certificate comes from your own VRHM PC, not from a public company. Choose Advanced, then Proceed. It may ask again after some days.</p>
+      <a class="btn primary" id="open" href="#" data-t="TrustQuickButton">Open the secure Talk page</a>
+    </section>
+    <section class="card">
+      <h2 data-t="TrustCaTitle">Lasting way: trust the VRHM certificate</h2>
+      <p data-t="TrustCaBody">No more warnings on this device, also after the VRHM PC changes address.</p>
+      <a class="btn" id="ca" href="/api/voice/ca.crt" data-t="TrustCaButton">Download the certificate</a>
+      <div id="android">
+        <h3 data-t="TrustAndroid">Android</h3>
+        <ol>
+          <li data-t="TrustAndroid1">Tap Download the certificate.</li>
+          <li data-t="TrustAndroid2">Open Settings and search for "CA certificate" (Security, Encryption and credentials, Install a certificate).</li>
+          <li data-t="TrustAndroid3">Choose CA certificate, Install anyway, and pick VRHM-Talk-CA.crt.</li>
+          <li data-t="TrustAndroid4">Come back to this page: the Talk page opens by itself.</li>
+        </ol>
+      </div>
+      <div id="ios">
+        <h3 data-t="TrustIos">iPad and iPhone (Safari)</h3>
+        <ol>
+          <li data-t="TrustIos1">Tap Download the certificate and allow the profile.</li>
+          <li data-t="TrustIos2">Settings, General, VPN and Device Management: install the VRHM Talk CA profile.</li>
+          <li data-t="TrustIos3">Settings, General, About, Certificate Trust Settings: switch on VRHM Talk CA.</li>
+          <li data-t="TrustIos4">Come back to this page: the Talk page opens by itself.</li>
+        </ol>
+      </div>
+      <p data-t="TrustLimits">This certificate can only vouch for addresses of a private network, never for public web sites.</p>
+      <p data-t="TrustFingerprint">Certificate fingerprint (SHA-256). It must match the one shown on the VRHM PC, console menu Voice, key H:</p>
+      <code id="fp">-</code>
+    </section>
+  </div>
+  <a class="plain" href="/vrhm_talk.html?http=1" data-t="TrustNoMic">Continue without microphone (listen only)</a>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var texts = {}, port = 0, busy = false, done = false;
+  function t(k, fallback) { return texts[k] || fallback; }
+  function setState(cls, key, fallback) { $('state').className = cls; $('state').textContent = t(key, fallback); }
+  // Through the host of the address bar: the certificate carries every name and address of the PC.
+  function secure(path) { return 'https://' + location.hostname + ':' + port + path; }
+
+  // Succeeds only when this browser accepts the certificate (installed CA or accepted warning).
+  function probe() {
+    if (busy || done || !port) return;
+    busy = true;
+    var ac = window.AbortController ? new AbortController() : null;
+    var to = ac ? setTimeout(function () { ac.abort(); }, 4000) : 0;
+    fetch(secure('/api/version'), { cache: 'no-store', signal: ac ? ac.signal : undefined })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || d.app !== 'VRHM') throw new Error('other server');
+        done = true;
+        setState('ok', 'TrustReady', 'This device is ready. Opening the Talk page...');
+        $('steps').hidden = true;
+        location.replace(secure('/vrhm_talk.html'));
+      })
+      .catch(function () { $('state').textContent = ''; $('steps').hidden = false; })
+      .then(function () { clearTimeout(to); busy = false; });
+  }
+
+  var ua = navigator.userAgent;
+  var ios = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  if (ios) { $('android').hidden = true; $('ca').href = '/api/voice/ca.crt?inline=1'; }
+  else if (/Android/.test(ua)) $('ios').hidden = true;
+
+  fetch('/api/voice/config', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (c) {
+    texts = c.texts || {};
+    var els = document.querySelectorAll('[data-t]');
+    for (var i = 0; i < els.length; i++) { var x = texts[els[i].getAttribute('data-t')]; if (x) els[i].textContent = x; }
+    var h = c.https || {};
+    if (!h.running) { setState('bad', 'TrustOff', 'The secure Talk page is not running on the VRHM PC. Restart VRHM on that PC and approve the firewall prompt, then reload this page.'); return; }
+    port = h.port;
+    $('open').href = secure('/vrhm_talk.html');
+    $('fp').textContent = h.caFingerprint || '-';
+    probe();
+    setInterval(function () { if (!document.hidden) probe(); }, 5000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) probe(); });
+  }).catch(function () { setState('bad', 'TrustOff', 'The VRHM server does not answer.'); });
+}());
+</script>
+</body>
+</html>

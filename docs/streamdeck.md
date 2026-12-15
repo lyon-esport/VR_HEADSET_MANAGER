@@ -70,6 +70,28 @@ Opened by a status key; every key acts on that headset.
 - **Reboot** and **Shutdown** need a long press, to avoid an accident.
 - Volume and brightness change by 10 % per press (setting *Step*).
 
+## Push to talk
+
+The **Push to talk** action (UUID `com.lyonesport.vrhm.ptt`, in the *VR Headset Manager* category) talks to all headsets, a group or one headset. It does not use the Stream Deck PC microphone: the key makes the **VRHM Talk page** (menu Config > Talk) of an operator station talk, so the voice is the browser microphone of the PC where that page is open. Details of the mechanism: `docs\voice-ptt.md`, *Stream Deck*.
+
+Key settings:
+
+| Setting | Meaning |
+|---|---|
+| Talk to | *All headsets*, *A group* or *One headset*. |
+| Target | Group (from the Talk page groups, `GET /api/voice/groups`) or headset (the VRHM list). Filled from the server. |
+| Operator station | The **Operator name** typed in the Talk page that must talk (the page publishes to `ptt/op-<name>`; the match ignores case, accents and punctuation like the path does). |
+| Mode | **Hold**: key down = talk, key up = stop. **Latch**: each press toggles. *Default* follows the VRHM *Latch mode* setting (`PTT.latch_mode`). |
+
+On the operator station: open the Talk page, type the operator name, press *Enable microphone* and allow it. The page can stay in the background (a remote talk is not cut by a focus change or a hidden tab). Use one page per operator name.
+
+Key colours: **grey** idle (HOLD or LATCH), **amber** waiting for the Talk page (or this operator talks to another target), **red with white frame** talking, **purple** another operator talks to this target (its name is shown), dark *SET UP* (operator or target missing), *DISABLED* (push to talk off in the configuration), *OFFLINE* (server unreachable).
+
+Feedback: after a key down the plugin checks `GET /api/voice/state`; when this operator shows as talking within about 1 s (up to 4.5 s) the key shows the OK mark, otherwise an **alert** (no Talk page with that operator name is connected, microphone not enabled, push to talk disabled, no headset reached, server unreachable). The key up is **always** sent, even when the key down failed. In latch mode a failed start is cancelled at once.
+
+Lease and safety: every key press is a *lease* with its own id. While the key is held the plugin sends a heartbeat every 1.5 s and the Talk page drops the talk about 5 s after the last one, so a lost key release, a plugin crash or an unplugged deck ends the talk within seconds (not after the 10 min maximum). The key release carries the id of its own press: another key, a settings change in the inspector or a key that leaves the screen cannot stop or hijack a different talk (a key that leaves the screen while held releases its talk). The release is retried in the background for up to 30 s. The Talk page also releases at the PTT maximum duration (10 min) or when it cannot reach the server for 7 s.
+
+Two Talk pages open with the same operator name: only the oldest answers the deck and the other shows a warning. The operator name field of the Talk page is locked while a talk is active.
 ## Snapshot
 
 The *Snapshot* command saves one picture of the stream (what viewers see) as a PNG in the

@@ -21,6 +21,21 @@
                       "full_resend_min":  5,
                       "probe_overrides":  {}
                   },
+    "PTT":  {
+                "enabled":  true,
+                "chime":  true,
+                "duck":  true,
+                "duck_level":  30,
+                "operator_voice_in_stream":  false,
+                "record_player_answers":  false,
+                "latch_mode":  false,
+                "hotkey":  "Space",
+                "transport":  "tcp",
+                "jitter_ms":  40,
+                "companion_timeout_ms":  1500,
+                "https_enabled":  true,
+                "https_port":  8443
+            },
     "Logging":  {
                     "Comment-possibleValues":  "DEBUG,INFO,SUCCESS,WARNING,ERROR,NONE",
                     "debugLevelToFile":  "SUCCESS",
