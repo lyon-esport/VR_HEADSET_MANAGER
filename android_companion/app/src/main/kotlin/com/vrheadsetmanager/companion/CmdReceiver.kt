@@ -6,6 +6,10 @@ import android.content.Intent
 import android.provider.Settings
 import android.util.Log
 import com.google.gson.Gson
+import com.vrheadsetmanager.companion.voice.PlayOutcome
+import com.vrheadsetmanager.companion.voice.RtspTransport
+import com.vrheadsetmanager.companion.voice.VoiceManager
+import com.vrheadsetmanager.companion.voice.VoicePlayRequest
 
 /**
  * Headless control surface for the ADB engine and the approver. Drives the same actions the
@@ -15,7 +19,9 @@ import com.google.gson.Gson
  * Commands: status | key | setmode NONE|CLASSIC|TLS (--es mode) | setport (--ei port)
  *           forceclassic | forcetls | approve_on | approve_off | trust_add (--es fp) | trust_clear
  *           settoken (--es token) | cleartoken | setserial (--es serial: the adb serial, ro.serialno)
- * Results are logged to tag VRHMCmd.
+ *           voice_play (--es path ptt/op-x, optional --es url rtsp://..., --es transport tcp|udp,
+ *                       --ez chime, --ez duck (default true), --ez capture) | voice_stop (--es path, none = all)
+ * Results are logged to tag VRHMCmd (voice playback itself logs to VRHMVoice).
  *
  * Access: the manifest guards this receiver with android:permission="android.permission.DUMP".
  * DUMP is signature|privileged|development: the adb shell user (uid 2000) holds it, root bypasses
@@ -50,6 +56,12 @@ class CmdReceiver : BroadcastReceiver() {
                 if (DeviceInfo.setProvisionedSerial(ctx, intent.getStringExtra("serial"))) Log.i(TAG, "setserial done")
                 else Log.w(TAG, "setserial refused: missing or invalid serial")
             }
+            "voice_play" -> voicePlay(ctx, intent)
+            "voice_stop" -> {
+                val path = intent.getStringExtra("path")
+                if (path.isNullOrBlank() || path == "*") Log.i(TAG, "voice_stop: stopped ${VoiceManager.stopAll()} session(s)")
+                else Log.i(TAG, "voice_stop $path: " + if (VoiceManager.stop(path)) "stopped" else "no such session")
+            }
             "a11y_on" -> { enableSelfA11y(ctx) }
             "start" -> {
                 // Revive after a force-stop: the broadcast (-f 0x20) restarted the process, this starts the service.
@@ -57,6 +69,28 @@ class CmdReceiver : BroadcastReceiver() {
                 catch (e: Throwable) { Log.w(TAG, "start failed: $e") }
             }
             else -> Log.i(TAG, "unknown cmd $cmd")
+        }
+    }
+
+    private fun voicePlay(ctx: Context, intent: Intent) {
+        val transport = intent.getStringExtra("transport")?.let { RtspTransport.parse(it) }
+        if (intent.hasExtra("transport") && transport == null) { Log.w(TAG, "voice_play refused: transport must be tcp or udp"); return }
+        val request = try {
+            VoicePlayRequest(
+                path = intent.getStringExtra("path").orEmpty(),
+                url = intent.getStringExtra("url")?.takeIf { it.isNotBlank() },
+                transport = transport ?: RtspTransport.TCP,
+                chime = intent.getBooleanExtra("chime", false),
+                duck = intent.getBooleanExtra("duck", true),
+                allowCapture = intent.getBooleanExtra("capture", false),
+            )
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "voice_play refused: ${e.message}")
+            return
+        }
+        when (val outcome = VoiceManager.play(ctx, request)) {
+            is PlayOutcome.Started -> Log.i(TAG, "voice_play ${request.path} " + if (outcome.created) "started" else "updated")
+            is PlayOutcome.Refused -> Log.w(TAG, "voice_play refused: ${outcome.message}")
         }
     }
 
