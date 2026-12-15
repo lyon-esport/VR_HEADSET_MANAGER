@@ -56,6 +56,11 @@ class VoiceSession(
     @Volatile private var capStartedAt = SystemClock.elapsedRealtime()
     @Volatile private var firstAudioAtEpoch = 0L
     @Volatile private var lastPacketAt = 0L
+    /** Peak of the PCM written to the output over the last [LEVEL_WINDOW_MS] (0..32767) and when it was taken. */
+    @Volatile private var levelPeak = 0
+    @Volatile private var levelAt = 0L
+    private var windowPeak = 0
+    private var windowStart = 0L
 
     init {
         applyJitter(request.jitterMs)
@@ -132,12 +137,47 @@ class VoiceSession(
             "startedAt" to startedAtEpoch,
             "firstAudioAt" to firstAudioAtEpoch.takeIf { it != 0L },
             "lastPacketAgoMs" to lastPacketAt.takeIf { it != 0L }?.let { now - it },
+            "levelDb" to levelDb(now),
             "chime" to chime,
             "duck" to duck,
             "allowCapture" to allowCapture,
             "maxSec" to maxSec,
             "lastError" to lastError.ifEmpty { null },
         )
+    }
+
+    /**
+     * Output level in dBFS (-90..0) of the voice played over the last ~LEVEL_WINDOW_MS ms, or null when
+     * nothing was played recently. Lets the server tell "heard" from "connected but silent".
+     */
+    private fun levelDb(now: Long): Double? {
+        val at = levelAt
+        if (at == 0L || now - at > LEVEL_STALE_MS) return null
+        val peak = levelPeak
+        if (peak <= 0) return -90.0
+        val db = 20.0 * Math.log10(peak / 32767.0)
+        return Math.round(maxOf(-90.0, db) * 10) / 10.0
+    }
+
+    /** Tracks the peak of 16-bit little-endian PCM, published once per window (playout thread). */
+    private fun measureLevel(data: ByteArray, length: Int) {
+        var peak = windowPeak
+        var i = 0
+        while (i + 1 < length) {
+            val s = ((data[i].toInt() and 0xFF) or (data[i + 1].toInt() shl 8)).toShort().toInt()
+            val a = if (s < 0) -s else s
+            if (a > peak) peak = a
+            i += 2
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (windowStart == 0L) windowStart = now
+        windowPeak = peak
+        if (now - windowStart >= LEVEL_WINDOW_MS) {
+            levelPeak = minOf(peak, 32767)
+            levelAt = now
+            windowPeak = 0
+            windowStart = now
+        }
     }
 
     private fun applyJitter(targetMs: Int?) {
@@ -227,7 +267,7 @@ class VoiceSession(
             decoder.release()
             throw t
         }
-        val sink = PcmSink { data, length -> output.write(data, length) }
+        val sink = PcmSink { data, length -> measureLevel(data, length); output.write(data, length) }
 
         fun release() {
             decoder.release()
@@ -294,5 +334,7 @@ class VoiceSession(
         const val MAX_SILENCE_FRAMES = 10
         const val TAKE_TIMEOUT_MS = 100L
         const val MEDIA_POLL_MS = 20L
+        const val LEVEL_WINDOW_MS = 200L
+        const val LEVEL_STALE_MS = 1000L
     }
 }
