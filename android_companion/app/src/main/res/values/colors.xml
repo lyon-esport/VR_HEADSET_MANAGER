@@ -29,4 +29,6 @@
     <color name="sp_text">#EEF1F7</color>
     <color name="sp_text_2">#B9C2D6</color>
     <color name="sp_ink">#171B24</color>
+    <color name="sp_switch_off_thumb">#7A839A</color>
+    <color name="sp_switch_off_track">#171B24</color>
 </resources>

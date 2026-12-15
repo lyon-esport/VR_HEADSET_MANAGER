@@ -255,8 +255,8 @@ class MainActivity : Activity() {
         val canWrite = Settings.System.canWrite(this)
         val secure = hasSecureSettings()
         btnGrantSettings.visibility = if (canWrite) View.GONE else View.VISIBLE
-        if (secure && canWrite) tvHint.visibility = View.GONE
-        else if (!secure) { tvHint.visibility = View.VISIBLE; tvHint.text = getString(R.string.hint_grant_adb) }
+        if (secure) tvHint.visibility = View.GONE
+        else { tvHint.visibility = View.VISIBLE; tvHint.text = getString(R.string.hint_grant_adb) }
 
         // OpenHaptic Bridge
         val ohbVersion = try {
