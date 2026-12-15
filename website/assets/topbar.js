@@ -946,4 +946,167 @@
     });
   };
 
+  // ---------------------------------------------------------------------------------------
+  // Firewall block banner. Windows writes an inbound Block rule when someone answers Cancel to
+  // its firewall popup; it overrides every Allow rule, so the headsets cannot reach MediaMTX
+  // (push to talk, restream) or adb. GET /api/firewall/blocks (polled every 60 s, the server
+  // caches it too) lists the rules that hit THIS install; a banner under the topbar says which
+  // program or port is blocked and why it matters, then offers the fix: a button when the
+  // server runs as administrator (POST /api/firewall/blocks/remove), else the command to copy
+  // and run in an administrator PowerShell. Every server string goes in with textContent. Like
+  // the VQA chip it maintains itself on every page that loads topbar.js; pages without a
+  // visible topbar (kiosk wall, overlays) show nothing. Dismiss hides it for this browser
+  // session until the set of blocking rules changes.
+  // ---------------------------------------------------------------------------------------
+  TopBar.firewallBanner = {
+    el: null,
+    lastKey: '',
+
+    _css: function () {
+      if (document.getElementById('vrhm-fw-css')) return;
+      var s = document.createElement('style');
+      s.id = 'vrhm-fw-css';
+      s.textContent = [
+        '#vrhm-fw-banner{display:none;position:relative;z-index:150;box-sizing:border-box;padding:10px 44px 10px 16px;background:#7f1d1d;color:#fee2e2;border-bottom:1px solid #ef4444;font-size:12.5px;line-height:1.5}',
+        '#vrhm-fw-banner .fw-title{font-weight:700;font-size:13px;color:#fff;margin-bottom:2px}',
+        '#vrhm-fw-banner .fw-why{margin-bottom:6px}',
+        '#vrhm-fw-banner ul{margin:0 0 8px 18px;padding:0}',
+        '#vrhm-fw-banner li{margin:1px 0}',
+        '#vrhm-fw-banner code{font-family:Consolas,monospace;background:rgba(0,0,0,.35);padding:1px 5px;border-radius:4px;word-break:break-all}',
+        '#vrhm-fw-banner .fw-cmd{display:block;margin:4px 0 6px;padding:6px 8px;user-select:all}',
+        '#vrhm-fw-banner button{font:inherit;font-weight:600;padding:5px 12px;border-radius:6px;border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.12);color:#fff;cursor:pointer;margin-right:8px}',
+        '#vrhm-fw-banner button:hover{background:rgba(255,255,255,.25)}',
+        '#vrhm-fw-banner button:disabled{opacity:.5;cursor:default}',
+        '#vrhm-fw-banner .fw-close{position:absolute;top:6px;right:10px;margin:0;padding:0 8px;font-size:16px;line-height:22px;border:0;background:transparent}',
+        '#vrhm-fw-banner .fw-msg{margin-left:4px;font-weight:600}'
+      ].join('');
+      document.head.appendChild(s);
+    },
+
+    _mount: function () {
+      var self = TopBar.firewallBanner;
+      if (self.el && self.el.isConnected) return self.el;
+      var bar = document.querySelector('.topbar');
+      if (!bar || bar.offsetParent === null && getComputedStyle(bar).display === 'none') return null;
+      self._css();
+      var el = document.createElement('div');
+      el.id = 'vrhm-fw-banner';
+      el.setAttribute('role', 'alert');
+      bar.parentNode.insertBefore(el, bar.nextSibling);
+      self.el = el;
+      return el;
+    },
+
+    _node: function (tag, text, cls) {
+      var n = document.createElement(tag);
+      if (text != null) n.textContent = text;
+      if (cls) n.className = cls;
+      return n;
+    },
+
+    _copy: function (text, done) {
+      function fallback() {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta); done();
+      }
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback);
+      else fallback();
+    },
+
+    render: function (s) {
+      var self = TopBar.firewallBanner;
+      if (!s || !s.ok || !s.count) {
+        if (self.el) self.el.style.display = 'none';
+        return;
+      }
+      var key = (s.blocks || []).map(function (b) { return b.name; }).sort().join('|');
+      var dismissed = '';
+      try { dismissed = sessionStorage.getItem('vrhm-fw-dismissed') || ''; } catch (e) {}
+      if (dismissed === key) { if (self.el) self.el.style.display = 'none'; return; }
+      var el = self._mount();
+      if (!el) return;
+      self.lastKey = key;
+      var N = self._node;
+      el.textContent = '';
+
+      el.appendChild(N('div', s.title, 'fw-title'));
+      el.appendChild(N('div', s.why, 'fw-why'));
+      var ul = N('ul');
+      (s.groups || []).forEach(function (g) {
+        var li = N('li');
+        li.appendChild(N('code', g.target));
+        li.appendChild(document.createTextNode(' - ' + g.impact + (g.count > 1 ? ' (' + g.count + ')' : '')));
+        ul.appendChild(li);
+      });
+      el.appendChild(ul);
+
+      var t = s.texts || {};
+      var msg = N('span', '', 'fw-msg');
+      if (s.removableCount > 0) {
+        if (s.elevated) {
+          var fix = N('button', t.fixButton || 'Remove these rules');
+          fix.addEventListener('click', function () {
+            if (!window.confirm(String(t.fixConfirm || '{0}').replace('{0}', s.removableCount))) return;
+            fix.disabled = true;
+            // The custom header is the CSRF guard: the server refuses the POST without it.
+            fetch('/api/firewall/blocks/remove', { method: 'POST', headers: { 'X-VRHM-Action': 'firewall-remove' } })
+              .then(function (r) { return r.json(); })
+              .then(function (j) {
+                if (j && !j.ok) { msg.textContent = (j.message || j.error || '') + ' ' + (t.removeFailed || ''); fix.disabled = false; }
+                // Fresh state from the server (force=1), whatever the POST answered.
+                return fetch('/api/firewall/blocks?force=1').then(function (r) { return r.json(); }).then(function (st) { self.render(st); });
+              })
+              .catch(function () { fix.disabled = false; });
+          });
+          el.appendChild(fix);
+        } else {
+          el.appendChild(N('div', (s.commandIntro || '') + ' ' + (s.needsAdminText || '')));
+          el.appendChild(N('code', s.command, 'fw-cmd'));
+          var cp = N('button', t.copyButton || 'Copy command');
+          cp.addEventListener('click', function () {
+            self._copy(s.command, function () { msg.textContent = t.copied || 'Copied'; });
+          });
+          el.appendChild(cp);
+        }
+      }
+      if (s.portDataIncomplete) el.appendChild(N('div', s.incompleteText, 'fw-why'));
+      el.appendChild(msg);
+
+      var x = N('button', '\u00d7', 'fw-close');
+      x.setAttribute('aria-label', 'Dismiss');
+      x.addEventListener('click', function () {
+        try { sessionStorage.setItem('vrhm-fw-dismissed', key); } catch (e) {}
+        el.style.display = 'none';
+      });
+      el.appendChild(x);
+      el.style.display = 'block';
+    },
+
+    update: function () {
+      return fetch('/api/firewall/blocks').then(function (r) { return r.json(); })
+        .then(function (s) { TopBar.firewallBanner.render(s); })
+        .catch(function () { /* server unreachable: leave the banner as it is */ });
+    },
+
+    init: function () {
+      function startPoll() {
+        TopBar._fwPoller = VRHM.poll(function () { return TopBar.firewallBanner.update(); },
+          { intervalMs: 60000, maxBackoffMs: 300000 });
+      }
+      function boot() {
+        if (window.VRHM) { startPoll(); return; }
+        var s = document.createElement('script');
+        s.src = '/assets/vrhm_common.js';
+        s.onload = startPoll;
+        document.head.appendChild(s);
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+      else boot();
+    }
+  };
+  TopBar.firewallBanner.init();
+
 }());

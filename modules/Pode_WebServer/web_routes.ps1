@@ -286,7 +286,9 @@ function Send-JsonResponse {
         $Body = $null,
         [int]$StatusCode = 200,
         [string]$Raw = $null,
-        [int]$Depth = 6
+        [int]$Depth = 6,
+        # Leave Access-Control-Allow-Origin out (the firewall routes: no other site may read them).
+        [switch]$NoCors
     )
     try {
         $json = if ($Raw) { $Raw } else { ConvertTo-Json -InputObject $Body -Compress -Depth $Depth }
@@ -295,7 +297,7 @@ function Send-JsonResponse {
 
         $Response.StatusCode      = $StatusCode
         $Response.ContentType     = 'application/json; charset=utf-8'
-        $Response.Headers.Add('Access-Control-Allow-Origin', '*')
+        if (-not $NoCors) { $Response.Headers.Add('Access-Control-Allow-Origin', '*') }
         $Response.ContentLength64 = $bytes.Length
         Write-HttpBody -Response $Response -Bytes $bytes
     } catch {
@@ -469,6 +471,8 @@ function Get-PublishedUsbSnapshot {
 # thinking about it keeps the pre-lane behaviour instead of queueing behind a download.
 $script:SlowRoutes = @{
     '/api/voice/listen'                  = $true   # starts scrcpy + ffmpeg (about 5 s to first audio)
+    '/api/firewall/blocks'               = $true   # GET: bulk read of the firewall rules through CIM (1-2 s on a cache miss)
+    '/api/firewall/blocks/remove'        = $true   # POST: Remove-NetFirewallRule per rule + a fresh read
     '/api/browse-folder'                 = $true   # FolderBrowserDialog: waits for a human
     '/api/ffmpeg-update'                 = $true   # GitHub download + unzip
     '/api/mediamtx-update'               = $true
@@ -842,6 +846,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/logs/bundle/file',                  'Invoke-RouteLogsBundleFile')
     ,@('GET',   '/api/logs/search',                       'Invoke-RouteLogsSearch')
     ,@('GET',   '/api/logs',                              'Invoke-RouteLogs')
+    ,@('GET',   '/api/firewall/blocks',                   'Invoke-RouteFirewallBlocksGet')
+    ,@('POST',  '/api/firewall/blocks/remove',            'Invoke-RouteFirewallBlocksRemove')
     ,@('GET',   '/api/version',                           'Invoke-RouteVersion')
     ,@('GET',   '/api/appinfo',                           'Invoke-RouteAppinfo')
     ,@('GET',   '/api/appnames',                          'Invoke-RouteAppnames')
@@ -935,9 +941,12 @@ function Invoke-RouteCorsPreflight {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
 
-    $response.Headers.Add('Access-Control-Allow-Origin', '*')
-    $response.Headers.Add('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-    $response.Headers.Add('Access-Control-Allow-Headers', 'Content-Type')
+    # The firewall routes grant no cross-origin access at all: a bare 204, no CORS headers.
+    if ($Context.Request.Url.LocalPath -notlike '/api/firewall/*') {
+        $response.Headers.Add('Access-Control-Allow-Origin', '*')
+        $response.Headers.Add('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        $response.Headers.Add('Access-Control-Allow-Headers', 'Content-Type')
+    }
     $response.StatusCode = 204
     Close-HttpResponse -Response $response
     return

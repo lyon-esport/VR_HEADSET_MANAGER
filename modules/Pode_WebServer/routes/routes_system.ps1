@@ -552,3 +552,157 @@ function Invoke-RouteAppinfo {
     } finally { Close-HttpResponse -Response $response }
     return
 }
+
+# --- Windows Firewall Block rules (computer_setup.ps1, "Blocking firewall rules") --------------
+# Windows writes an inbound Block rule when someone answers Cancel to its firewall popup; it
+# overrides every Allow rule, so headsets cannot reach MediaMTX / adb. The topbar banner
+# (website\assets\topbar.js) polls the GET; the POST removes the REMOVABLE rules (VRHM programs of
+# this install with a Windows-popup rule; port and PowerShell-host rules are informational only)
+# when this process is elevated, else answers 409 with the command for the operator. Both are slow
+# lane (a cache miss reads the firewall through CIM, 1-3 s). Neither route sends
+# Access-Control-Allow-Origin (-NoCors): no other site may read the answer or call the POST.
+
+# One detected rule as the camelCase JSON of the API. Example: ConvertTo-FirewallBlockJson -Block $b
+function ConvertTo-FirewallBlockJson {
+    param([Parameter(Mandatory = $true)] $Block)
+    return [ordered]@{
+        name          = [string]$Block.Name
+        displayName   = [string]$Block.DisplayName
+        program       = [string]$Block.Program
+        protocol      = [string]$Block.Protocol
+        localPort     = [string]$Block.LocalPort
+        profile       = [string]$Block.Profile
+        reason        = [string]$Block.Reason
+        inThisInstall = [bool]$Block.InThisInstall
+        role          = [string]$Block.Role
+        detail        = [string]$Block.Detail
+        removable     = [bool]($Block.Removable -eq $true)
+    }
+}
+
+# The status object of GET /api/firewall/blocks (also embedded in the POST answer): ok is $false
+# (with error) when the firewall could not be read - never "no rules". -Force re-reads.
+# Example: Send-JsonResponse -Response $r -Body (Get-FirewallBlocksResponseBody -Force) -NoCors -Depth 6
+function Get-FirewallBlocksResponseBody {
+    param([switch]$Force, [switch]$IncludeOthers)
+    $s = Get-VrhmFirewallBlockStatus -Force:$Force
+    $body = [ordered]@{
+        ok                 = [bool]$s.Ok
+        readOk             = [bool]$s.Ok
+        error              = [string]$s.Error
+        checkedAt          = [string]$s.CheckedAt
+        elevated           = [bool]$s.Elevated
+        count              = [int]$s.Count
+        removableCount     = [int]$s.RemovableCount
+        informationalCount = [int]$s.InformationalCount
+        portDataIncomplete = [bool]$s.PortDataIncomplete
+        title              = [string]$s.Title
+        why                = [string]$s.Why
+        commandIntro       = [string]$s.CommandIntro
+        needsAdminText     = [string]$s.NeedsAdminText
+        incompleteText     = [string]$s.IncompleteText
+        command            = [string]$s.Command
+        blocks             = @($s.Blocks | ForEach-Object { ConvertTo-FirewallBlockJson -Block $_ })
+        groups             = @($s.Groups | ForEach-Object {
+                [ordered]@{ kind = [string]$_.Kind; target = [string]$_.Target; role = [string]$_.Role
+                            impact = [string]$_.Impact; removable = [bool]$_.Removable; count = [int]$_.Count; names = @($_.Names) } })
+        texts              = [ordered]@{
+            fixButton    = (Get-FirewallText -Key 'FixButton'    -Fallback 'Remove these rules')
+            fixConfirm   = (Get-FirewallText -Key 'FixConfirm'   -Fallback 'Remove {0} blocking firewall rule(s)? Only the rules listed here are deleted.')
+            copyButton   = (Get-FirewallText -Key 'CopyButton'   -Fallback 'Copy command')
+            copied       = (Get-FirewallText -Key 'Copied'       -Fallback 'Copied')
+            removeFailed = (Get-FirewallText -Key 'RemoveFailed' -Fallback 'Some rules could not be removed.')
+        }
+    }
+    if ($IncludeOthers) {
+        $others = @(Get-VrhmFirewallBlocks -IncludeOtherInstalls | Where-Object { -not $_.InThisInstall })
+        $body['others'] = @($others | ForEach-Object { ConvertTo-FirewallBlockJson -Block $_ })
+    }
+    return $body
+}
+
+# CSRF guard of POST /api/firewall/blocks/remove (a page of another site must not be able to make the
+# operator's browser delete firewall rules). Pure: -Headers is the request's header collection,
+# -HostHeader the Host the request was addressed to. Allowed only when ALL of:
+#   - header X-VRHM-Action is exactly 'firewall-remove' (a custom header cannot be sent cross-site
+#     without a CORS preflight, which these routes never grant);
+#   - Sec-Fetch-Site, when present, is 'same-origin' or 'none';
+#   - Origin, when present, is this server's own origin (http://<Host> or https://<Host>).
+# Returns @{ Allowed; Reason }.
+function Test-FirewallRemoveRequestAllowed {
+    param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '')
+    if ([string]$Headers['X-VRHM-Action'] -cne 'firewall-remove') { return @{ Allowed = $false; Reason = 'missing action header' } }
+    $site = [string]$Headers['Sec-Fetch-Site']
+    if ($site -and ($site -ne 'same-origin') -and ($site -ne 'none')) { return @{ Allowed = $false; Reason = 'cross-site request' } }
+    $origin = [string]$Headers['Origin']
+    if ($origin) {
+        $o = $origin.TrimEnd('/').ToLowerInvariant()
+        $h = $HostHeader.Trim().ToLowerInvariant()
+        if (-not $h -or (($o -ne ('http://' + $h)) -and ($o -ne ('https://' + $h)))) { return @{ Allowed = $false; Reason = 'foreign origin' } }
+    }
+    return @{ Allowed = $true; Reason = '' }
+}
+
+# API: GET /api/firewall/blocks[?force=1][&others=1]
+# -> {ok, readOk, error, checkedAt, elevated, count, removableCount, informationalCount, portDataIncomplete,
+#     title, why, commandIntro, needsAdminText, incompleteText, command,
+#     blocks:[{name,displayName,program,protocol,localPort,profile,reason,inThisInstall,role,detail,removable}],
+#     groups:[{kind,target,role,impact,removable,count,names}], texts:{...}, others?:[...]}.
+# ok is false (with error) when the firewall could not be read. Cached 60 s server side; force=1
+# re-reads. others=1 also lists VRHM-looking programs of other copies (information only, never
+# part of count). command only names removable rules. Read-only: never changes the firewall.
+function Invoke-RouteFirewallBlocksGet {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $force  = ([string]$Context.Request.QueryString['force'] -in @('1', 'true'))
+        $others = ([string]$Context.Request.QueryString['others'] -in @('1', 'true'))
+        Send-JsonResponse -Response $response -Body (Get-FirewallBlocksResponseBody -Force:$force -IncludeOthers:$others) -Depth 6 -NoCors
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 -NoCors } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/firewall/blocks/remove (no body; header X-VRHM-Action: firewall-remove required)
+# 403 when the CSRF guard refuses (see Test-FirewallRemoveRequestAllowed). Removes the REMOVABLE rules
+# the detection reports for this install - only when THIS process runs as administrator (this route
+# never elevates). Not elevated: 409 {ok:false, needsElevation:true, command, commandIntro, error} and
+# nothing is touched. Firewall unreadable: 503 {ok:false, error}. Elevated: 200 {ok, removed, failed,
+# message, status:<the GET body after a fresh read>}; some rules failing answers 200 with ok false.
+function Invoke-RouteFirewallBlocksRemove {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $guard = Test-FirewallRemoveRequestAllowed -Headers $Context.Request.Headers -HostHeader ([string]$Context.Request.Headers['Host'])
+        if (-not $guard.Allowed) {
+            Send-JsonResponse -Response $response -StatusCode 403 -NoCors -Body @{ ok = $false; error = ('forbidden: ' + $guard.Reason) }
+        } elseif (-not (Test-IsElevatedAdmin)) {
+            $status = Get-FirewallBlocksResponseBody
+            Send-JsonResponse -Response $response -StatusCode 409 -Depth 6 -NoCors -Body ([ordered]@{
+                ok = $false; needsElevation = $true; error = [string]$status.needsAdminText
+                command = [string]$status.command; commandIntro = [string]$status.commandIntro
+            })
+        } else {
+            $r = Remove-VrhmFirewallBlocks
+            if ($r.Error -and -not $r.Removed.Count -and -not $r.Failed.Count) {
+                Send-JsonResponse -Response $response -StatusCode 503 -NoCors -Body @{ ok = $false; error = [string]$r.Error }
+            } else {
+                Send-JsonResponse -Response $response -Depth 6 -NoCors -Body ([ordered]@{
+                    ok      = [bool]$r.Ok
+                    removed = @($r.Removed)
+                    failed  = @($r.Failed | ForEach-Object { [ordered]@{ name = [string]$_.Name; error = [string]$_.Error } })
+                    message = [string]$r.Message
+                    status  = (Get-FirewallBlocksResponseBody -Force)
+                })
+            }
+        }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 -NoCors } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
