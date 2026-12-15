@@ -80,6 +80,11 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop">
+            <!-- Horizon OS opens 2D panels at 400x640dp by default; ask for a wide panel so the
+                 two-column layout (layout-w700dp) is used. Narrow windows still get one column. -->
+            <layout
+                android:defaultWidth="1024dp"
+                android:defaultHeight="640dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -442,6 +442,10 @@ Assert-Case 'delivery: no answer -> unreachable' ((Get-VoiceDeliveryStatus -Sess
 Assert-Case 'companion error: 404 becomes the update-the-Companion text' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 404; Error = 'HTTP 404' }) -match 'Companion')
 Assert-Case 'companion error: other errors unchanged' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 0; Error = 'timeout' }) -eq 'timeout')
 Assert-Case 'companion error: success gives empty text' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $true; Status = 200; Error = '' }) -eq '')
+$sr = @(@{ headsetId = 1; name = 'A'; ok = $false; error = 'update the Companion' }, @{ headsetId = 2; name = 'B'; ok = $false; error = 'update the Companion' })
+Assert-Case 'start error: one reason for all is shown as it is' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 404 }, @{ Key = 2; Status = 404 })) -eq 'update the Companion')
+Assert-Case 'start error: the headset that answered is named' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 404 }, @{ Key = 2; Status = 0 })) -eq 'A: update the Companion')
+Assert-Case 'start error: nobody answered' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 0 }, @{ Key = 2; Status = 0 })) -eq (Get-VoiceText -Key 'NoHeadsetReached' -Fallback 'No headset answered.'))
 
 # Get-VoiceDelivery over the fake fan-out: headset 1 plays the path, headset 2 does not answer.
 $script:kv.Remove('voice_state')

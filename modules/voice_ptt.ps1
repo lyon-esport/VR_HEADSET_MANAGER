@@ -639,6 +639,24 @@ function ConvertTo-VoiceCompanionError {
     return [string]$Raw.Error
 }
 
+# Operator text of a talk start no headset accepted. Pure. One reason shared by every headset (for
+# example "update the Companion") is shown as it is; different reasons are listed with the headset
+# name, at most 3. A reason that is not an answer of the Companion (timeout, refused) stays
+# "No headset answered.". -Results = the rows of ConvertTo-VoiceResults, -Raw = the same calls as
+# returned by Invoke-CompanionPostMany (HTTP status).
+# Example: Get-VoiceStartError -Results $results -Raw $raw
+function Get-VoiceStartError {
+    param([array]$Results, [array]$Raw)
+    $none = Get-VoiceText -Key 'NoHeadsetReached' -Fallback 'No headset answered.'
+    $answered = @{}
+    foreach ($x in @($Raw)) { if ($x -and [int]$x.Status -gt 0) { $answered[[string]$x.Key] = $true } }
+    $told = @(@($Results) | Where-Object { $_ -and -not $_.ok -and $_.error -and $answered.ContainsKey([string]$_.headsetId) })
+    if ($told.Count -eq 0) { return $none }
+    $reasons = @($told | ForEach-Object { [string]$_.error } | Select-Object -Unique)
+    if ($reasons.Count -eq 1 -and $told.Count -eq @($Results).Count) { return $reasons[0] }
+    return (@($told | Select-Object -First 3 | ForEach-Object { '{0}: {1}' -f $_.name, $_.error }) -join ' ')
+}
+
 # Parallel POST of one body to the Companion of each row (default port of the companion calls,
 # companion_timeout_ms timeout). Internal.
 # Example: Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = 'ptt/op-manu' }
@@ -859,7 +877,7 @@ function Start-VoicePtt {
         $failed = @($results | Where-Object { -not $_.ok })
         Write-Log ("Voice: talk '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count) -Level $(if ($failed.Count) { 'WARNING' } else { 'INFO' })
         $err = ''
-        if ($reached.Count -eq 0) { $err = (Get-VoiceText -Key 'NoHeadsetReached' -Fallback 'No headset answered.') }
+        if ($reached.Count -eq 0) { $err = (Get-VoiceStartError -Results $results -Raw $raw) }
         return @{ Ok = ($reached.Count -gt 0); Disabled = $false; Path = $path; Results = $results; Error = $err }
     } catch {
         Write-Log ("Start-VoicePtt failed: {0}" -f $_.Exception.Message) -Level ERROR
