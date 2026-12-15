@@ -14,7 +14,8 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Special permissions - granted once via ADB:
-         adb shell pm grant com.vrheadsetmanager.companion android.permission.WRITE_SECURE_SETTINGS -->
+         adb shell pm grant com.vrheadsetmanager.companion android.permission.WRITE_SECURE_SETTINGS
+ -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- Foreground-app fallback when accessibility events are silent. Appop GET_USAGE_STATS is granted
          over adb at install (appops set ... GET_USAGE_STATS allow); the app works without it. -->
@@ -80,6 +81,11 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop">
+            <!-- Horizon OS opens 2D panels at 400x640dp by default; ask for a wide panel so the
+                 two-column layout (layout-w700dp) is used. Narrow windows still get one column. -->
+            <layout
+                android:defaultWidth="1024dp"
+                android:defaultHeight="640dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Companion main screen, "Spatial" design (1.6): one page, landscape-first for the Quest 2D window.
-     Row 1: ADB over WiFi + VRHM server status. Row 2: boot behaviour + OpenHaptic Bridge. -->
+<!-- Companion main screen, "Spatial" design (1.6), NARROW window (< 700dp): one column.
+     Row 1: ADB over WiFi + VRHM server status. Row 2: boot behaviour + OpenHaptic Bridge.
+     The wide variant (layout-w700dp/activity_main.xml) puts them side by side: keep ids in sync. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -11,7 +12,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="20dp">
 
         <!-- Header -->
         <LinearLayout
@@ -55,26 +56,29 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:baselineAligned="false"
             android:layout_marginBottom="20dp">
 
             <!-- ADB over WiFi -->
             <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1.35"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
                 android:background="@drawable/sp_bg_panel"
-                android:padding="24dp"
-                android:layout_marginEnd="20dp">
+                android:padding="20dp"
+                android:layout_marginBottom="16dp">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
                 <ImageView
                     android:id="@+id/iv_adb_orb"
-                    android:layout_width="72dp"
-                    android:layout_height="72dp"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
                     android:background="@drawable/sp_orb_ok"
-                    android:padding="18dp"
+                    android:padding="14dp"
                     android:src="@drawable/sp_ic_wifi"
                     android:importantForAccessibility="no" />
                 <LinearLayout
@@ -82,7 +86,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:orientation="vertical"
-                    android:layout_marginHorizontal="18dp">
+                    android:layout_marginStart="16dp">
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -94,7 +98,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:textColor="@color/sp_text"
-                        android:textSize="26sp"
+                        android:textSize="22sp"
                         android:fontFamily="sans-serif-black" />
                     <TextView
                         android:id="@+id/tv_engine"
@@ -104,9 +108,11 @@
                         android:textSize="13sp"
                         android:layout_marginTop="2dp" />
                 </LinearLayout>
+                </LinearLayout>
                 <Button
                     android:id="@+id/btn_enable_adb"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
+                    android:layout_marginTop="14dp"
                     android:layout_height="56dp"
                     android:background="@drawable/sp_btn_ok"
                     android:paddingHorizontal="22dp"
@@ -120,19 +126,18 @@
 
             <!-- VRHM server -->
             <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
                 android:background="@drawable/sp_bg_panel"
-                android:padding="24dp">
+                android:padding="20dp">
                 <ImageView
                     android:id="@+id/iv_server_orb"
-                    android:layout_width="72dp"
-                    android:layout_height="72dp"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
                     android:background="@drawable/sp_orb_warn"
-                    android:padding="18dp"
+                    android:padding="14dp"
                     android:src="@drawable/sp_ic_server"
                     android:importantForAccessibility="no" />
                 <LinearLayout
@@ -152,7 +157,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:textColor="@color/sp_text"
-                        android:textSize="26sp"
+                        android:textSize="22sp"
                         android:fontFamily="sans-serif-black" />
                     <TextView
                         android:id="@+id/tv_server"
@@ -169,18 +174,17 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:baselineAligned="false">
 
             <!-- Boot behaviour -->
             <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:background="@drawable/sp_bg_panel"
-                android:padding="24dp"
-                android:layout_marginEnd="20dp">
+                android:padding="20dp"
+                android:layout_marginBottom="16dp">
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -339,12 +343,11 @@
 
             <!-- OpenHaptic Bridge -->
             <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:background="@drawable/sp_bg_panel_ohb"
-                android:padding="24dp">
+                android:padding="20dp">
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -381,9 +384,7 @@
                 <TextView
                     android:id="@+id/tv_ohb_body"
                     android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:minHeight="48dp"
+                    android:layout_height="wrap_content"
                     android:textColor="@color/sp_text"
                     android:textSize="15sp"
                     android:lineSpacingMultiplier="1.3"
