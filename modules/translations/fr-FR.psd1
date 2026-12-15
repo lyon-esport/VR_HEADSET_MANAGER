@@ -1331,6 +1331,7 @@
         SvcMtxStop        = "Arreter MediaMTX"
         SvcRecast         = "URL de rediffusion video"
         SvcBenchmark      = "Benchmark des flux"
+        SvcFirewall       = "Regles de blocage du pare-feu"
         SvcStatusWeb      = "Serveur web"
         SvcStatusMtx      = "MediaMTX"
         ConfigTitle       = "CONFIGURATION"
@@ -1427,5 +1428,42 @@
         ListenAlreadyStarting = 'L''ecoute de ce casque est deja en cours de demarrage.'
         EmergencyStopped    = 'Arrete par un arret d''urgence.'
         ListenBridgeFailed  = 'Le relais audio n''a pas pu demarrer.'
+    }
+    Firewall = @{
+        BannerTitle         = 'Le pare-feu Windows bloque VR Headset Manager ({0} regle(s))'
+        BannerWhy           = 'Une regle Bloquer du pare-feu l''emporte sur toute regle Autoriser : les casques ne peuvent plus joindre ce PC (push to talk, restreaming, ADB en WiFi). Windows la cree quand on clique sur Annuler dans sa fenetre du pare-feu.'
+        ImpactMediaMtx      = 'Les casques n''atteignent plus MediaMTX : push to talk et restreaming en panne.'
+        ImpactAdb           = 'ADB en WiFi ne peut plus se connecter aux casques.'
+        ImpactTools         = 'Les outils de capture video ne recoivent plus rien des casques.'
+        ImpactHost          = 'L''hote PowerShell est bloque : le serveur web et la decouverte companion sont injoignables.'
+        ImpactInstall       = 'Un programme de cette installation ne peut plus recevoir de connexions.'
+        ImpactPortWeb       = 'L''interface web ne peut pas etre ouverte depuis les autres appareils.'
+        ImpactPortMediaMtx  = 'Les casques n''atteignent plus MediaMTX : push to talk et restreaming en panne.'
+        ImpactPortCompanion = 'Les reponses de decouverte companion sont bloquees.'
+        FixCommandIntro     = 'Ouvrez PowerShell en administrateur et lancez :'
+        NeedsAdmin          = 'Ce processus ne tourne pas en administrateur : il ne peut pas supprimer les regles lui-meme.'
+        FixButton           = 'Supprimer ces regles'
+        FixConfirm          = 'Supprimer {0} regle(s) de blocage du pare-feu ? Seules les regles listees ici sont supprimees.'
+        CopyButton          = 'Copier la commande'
+        Copied              = 'Copie'
+        Removed             = '{0} regle(s) supprimee(s).'
+        NothingToRemove     = 'Aucune regle de blocage a supprimer.'
+        RemoveFailed        = 'Certaines regles n''ont pas pu etre supprimees.'
+        InfoManual          = 'Regle de blocage sur {0}, posee par un administrateur - a verifier a la main (VRHM ne la supprime pas).'
+        PortDataIncomplete  = 'Certaines regles de port n''ont pas pu etre lues sans droits administrateur : cette liste peut etre incomplete.'
+        TaskTitle           = 'SUPPRIMER LES REGLES DE BLOCAGE'
+        TaskDetails         = 'Suppression de ces regles entrantes Bloquer (elles l''emportent sur toute regle Autoriser) :'
+        TaskAction          = 'Supprimer les regles'
+        CliTitle            = 'REGLES DE BLOCAGE DU PARE-FEU'
+        CliNone             = 'Aucune regle de blocage du pare-feu pour cette installation.'
+        CliIntro            = 'Ces regles Bloquer l''emportent sur les regles Autoriser de VR Headset Manager :'
+        CliOthers           = 'Autres programmes ressemblant a VRHM aussi bloques (autres copies, non supprimes ici) : {0}'
+        CliRemoveKey        = 'Supprimer ces regles'
+        CliConfirmRemove    = 'Supprimer {0} regle(s) de blocage ? Une fenetre administrateur peut s''ouvrir. (O/N)'
+        CliRemoved          = '{0} regle(s) supprimee(s).'
+        CliRemoveFailed     = 'Certaines regles sont toujours presentes. En administrateur, lancez : {0}'
+        CliDeclined         = 'Rien n''a ete supprime (refuse ou annule).'
+        CliCheckFailed      = 'Le pare-feu n''a pas pu etre lu : {0}'
+        CliCockpit          = 'PARE-FEU bloque {0} regle(s) : {1} - menu Services, touche F'
     }
 }

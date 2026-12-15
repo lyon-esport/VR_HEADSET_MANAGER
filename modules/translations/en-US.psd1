@@ -1331,6 +1331,7 @@
         SvcMtxStop        = "Stop MediaMTX"
         SvcRecast         = "Video recast URLs"
         SvcBenchmark      = "Stream benchmark"
+        SvcFirewall       = "Firewall block rules"
         SvcStatusWeb      = "Web server"
         SvcStatusMtx      = "MediaMTX"
         ConfigTitle       = "CONFIGURATION"
@@ -1427,5 +1428,42 @@
         ListenAlreadyStarting = 'Listening to this headset is already starting.'
         EmergencyStopped    = 'Stopped by an emergency stop.'
         ListenBridgeFailed  = 'The audio relay could not start.'
+    }
+    Firewall = @{
+        BannerTitle         = 'Windows Firewall is blocking VR Headset Manager ({0} rule(s))'
+        BannerWhy           = 'A firewall Block rule overrides every Allow rule, so the headsets cannot reach this PC (push to talk, restreaming, ADB over WiFi). Windows creates it when Cancel is chosen in its firewall popup.'
+        ImpactMediaMtx      = 'Headsets cannot reach MediaMTX: push to talk and restreaming fail.'
+        ImpactAdb           = 'ADB over WiFi cannot connect to the headsets.'
+        ImpactTools         = 'Video capture tools cannot receive data from the headsets.'
+        ImpactHost          = 'The PowerShell host is blocked: the web server and companion discovery cannot be reached.'
+        ImpactInstall       = 'A program of this installation is blocked from receiving connections.'
+        ImpactPortWeb       = 'The web interface cannot be opened from other devices.'
+        ImpactPortMediaMtx  = 'Headsets cannot reach MediaMTX: push to talk and restreaming fail.'
+        ImpactPortCompanion = 'Companion discovery replies are blocked.'
+        FixCommandIntro     = 'Open PowerShell as administrator and run:'
+        NeedsAdmin          = 'This process is not running as administrator, so it cannot remove the rules itself.'
+        FixButton           = 'Remove these rules'
+        FixConfirm          = 'Remove {0} blocking firewall rule(s)? Only the rules listed here are deleted.'
+        CopyButton          = 'Copy command'
+        Copied              = 'Copied'
+        Removed             = '{0} rule(s) removed.'
+        NothingToRemove     = 'No blocking rule to remove.'
+        RemoveFailed        = 'Some rules could not be removed.'
+        InfoManual          = 'Blocking rule on {0}, set by an administrator - review manually (VRHM does not remove it).'
+        PortDataIncomplete  = 'Some port rules could not be read without administrator rights: this list may be incomplete.'
+        TaskTitle           = 'REMOVE BLOCKING FIREWALL RULES'
+        TaskDetails         = 'Deleting these inbound Block rules (they override every Allow rule):'
+        TaskAction          = 'Remove rules'
+        CliTitle            = 'FIREWALL BLOCK RULES'
+        CliNone             = 'No blocking firewall rule found for this installation.'
+        CliIntro            = 'These Block rules override the Allow rules of VR Headset Manager:'
+        CliOthers           = 'Other VRHM-looking programs also blocked (other copies, not removed here): {0}'
+        CliRemoveKey        = 'Remove these rules'
+        CliConfirmRemove    = 'Remove {0} blocking rule(s)? An administrator window may open. (Y/N)'
+        CliRemoved          = '{0} rule(s) removed.'
+        CliRemoveFailed     = 'Some rules are still present. As administrator, run: {0}'
+        CliDeclined         = 'Nothing was removed (declined or cancelled).'
+        CliCheckFailed      = 'The firewall could not be read: {0}'
+        CliCockpit          = 'FIREWALL blocks {0} rule(s): {1} - Services menu, key F'
     }
 }
