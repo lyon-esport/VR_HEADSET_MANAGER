@@ -464,6 +464,7 @@ function Get-FwStateInputs {
         AdbPath         = $global:adbPath
         WebServerPort   = $global:WebServer_port
         WebServerEnabled = $global:WebServer_enabled
+        TalkHttpsPort   = Get-TalkHttpsFirewallPort
         MediaMtxRtsp    = $global:mediamtxRtspPort
         MediaMtxHls     = $global:mediamtxHlsPort
         MediaMtxWebrtc  = $global:mediamtxWebrtcPort
@@ -485,7 +486,7 @@ function Get-FwStateInputs {
 #   2. the last full verification (FwVerifiedAt) is younger than $script:FwFullVerifyDays;
 #   3. adb.exe still exists;
 #   4. ONE enumeration of the VR_HEADSET_MANAGER rules shows enough enabled rules per
-#      feature (ADB 2, MediaMtx 8, WebServer 1, Companion 1, mDNS 1 - the same minimums
+#      feature (ADB 2, MediaMtx 8, WebServer 1, TalkHttps 1, Companion 1, mDNS 1 - the same minimums
 #      the elevated VerifyScripts use). A deleted or disabled rule fails here.
 # Never throws; any read failure is "not eligible".
 function Test-FwFastPath {
@@ -517,6 +518,7 @@ function Test-FwFastPath {
             @{ Pattern = '*ADB*';       Min = 2; On = $true }
             @{ Pattern = '*MediaMtx*';  Min = 8; On = [bool]$global:mediamtxEnabled }
             @{ Pattern = '*WebServer*'; Min = 1; On = [bool]$global:WebServer_enabled }
+            @{ Pattern = '*TalkHttps*'; Min = 1; On = ((Get-TalkHttpsFirewallPort) -gt 0) }
             @{ Pattern = '*Companion*'; Min = 1; On = $true }
             @{ Pattern = '*mDNS*';      Min = 1; On = [bool]$global:MdnsResponder_enabled }
         )
@@ -550,6 +552,15 @@ function Test-WebServerFirewallCurrent {
     } catch {
         return $false
     }
+}
+
+# TCP port of the HTTPS Talk page (https_talk.ps1), 0 when that feature is off or not loaded.
+# Example: Get-TalkHttpsFirewallPort   # -> 8443
+function Get-TalkHttpsFirewallPort {
+    if (-not (Get-Command Get-TalkHttpsSetting -ErrorAction SilentlyContinue)) { return 0 }
+    $s = Get-TalkHttpsSetting
+    if ($s.Enabled) { return [int]$s.Port }
+    return 0
 }
 
 # Returns $true iff a URL ACL is registered for the current WebServer port.
@@ -866,6 +877,8 @@ function Get-VrhmFirewallTargets {
     $ports = New-Object System.Collections.Generic.List[object]
     $webPort = if ($global:WebServer_port) { [int]$global:WebServer_port } else { 8080 }
     $ports.Add(@{ Port = $webPort; Protocols = @('TCP'); Role = 'web-port'; Label = 'web server' })
+    $talkPort = Get-TalkHttpsFirewallPort
+    if ($talkPort -gt 0) { $ports.Add(@{ Port = $talkPort; Protocols = @('TCP'); Role = 'talk-https-port'; Label = 'Talk page (HTTPS)' }) }
     if ($global:mediamtxEnabled) {
         $rtsp   = if ($global:mediamtxRtspPort)   { [int]$global:mediamtxRtspPort   } else { 8554 }
         $hls    = if ($global:mediamtxHlsPort)    { [int]$global:mediamtxHlsPort    } else { 8888 }
@@ -935,7 +948,7 @@ function Test-FirewallBlockRemovable {
 #   rule with no program: on a configured port + protocol                 -> Reason 'port', this install
 # A rule scoped to some unrelated program is ignored even on our port: it does not stop us.
 # Returns objects: Name, DisplayName, Program, Protocol, LocalPort, Profile, Reason, InThisInstall,
-# Role (mediamtx|adb|scrcpy|ffmpeg|host|install|web-port|mediamtx-port|companion-port), Detail,
+# Role (mediamtx|adb|scrcpy|ffmpeg|host|install|web-port|talk-https-port|mediamtx-port|companion-port), Detail,
 # Removable (see Test-FirewallBlockRemovable: only these may ever be removed by VRHM).
 function Select-VrhmFirewallBlock {
     param([array]$Rows = @(), [Parameter(Mandatory)][hashtable]$Targets, [switch]$IncludeOtherInstalls)
@@ -1026,6 +1039,7 @@ function Get-VrhmFirewallImpactText {
         'host'           { return (Get-FirewallText -Key 'ImpactHost' -Fallback 'The PowerShell host is blocked: the web server and companion discovery cannot be reached.') }
         'install'        { return (Get-FirewallText -Key 'ImpactInstall' -Fallback 'A program of this installation is blocked from receiving connections.') }
         'web-port'       { return (Get-FirewallText -Key 'ImpactPortWeb' -Fallback 'The web interface cannot be opened from other devices.') }
+        'talk-https-port' { return (Get-FirewallText -Key 'ImpactPortTalk' -Fallback 'Tablets and phones cannot open the HTTPS Talk page: no microphone for push to talk.') }
         'mediamtx-port'  { return (Get-FirewallText -Key 'ImpactPortMediaMtx' -Fallback 'Headsets cannot reach MediaMTX: push to talk and restreaming fail.') }
         'companion-port' { return (Get-FirewallText -Key 'ImpactPortCompanion' -Fallback 'Companion discovery replies are blocked.') }
         default          { return '' }
@@ -1399,6 +1413,34 @@ New-NetFirewallRule -DisplayName '_[VR_HEADSET_MANAGER]WebServer_Allowed TCP [IN
         }
     } catch {
         Write-Log ($msg.WebServerFirewallRuleFailed -f $_) -Level ERROR
+    }
+}
+
+# Setup task (hashtable for Invoke-BatchAsAdmin) that opens the port of the HTTPS Talk page, or
+# nothing when the feature is off or its rule already fits. One rule of its own: the WebServer
+# checks require every *WebServer* rule to be on the HTTP port.
+# Example: $t = Unblock-TalkHttpsFirewallRule; if ($t) { Invoke-BatchAsAdmin -Tasks @($t) }
+function Unblock-TalkHttpsFirewallRule {
+    $port = Get-TalkHttpsFirewallPort
+    if ($port -le 0) { return }
+    $ports = @()
+    try {
+        $ports = @(Get-NetFirewallRule -DisplayName '*VR_HEADSET_MANAGER*TalkHttps*' -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Enabled -eq 'True' } |
+                   Get-NetFirewallPortFilter -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.LocalPort })
+    } catch { }
+    if ($ports.Count -eq 1 -and $ports[0] -eq [string]$port) { return }
+    return @{
+        Title        = 'FIREWALL RULE REQUIRED - Talk page HTTPS'
+        Details      = "Tablets and phones need HTTPS to use their microphone (push to talk).`nTCP port : $port (inbound)`nProfile  : All (Domain, Private, Public)"
+        ActionLabel  = 'Create rules'
+        Script       = @"
+Get-NetFirewallRule | Where-Object { `$_.DisplayName -ilike '*VR_HEADSET_MANAGER*TalkHttps*' } | Remove-NetFirewallRule -ErrorAction Continue
+New-NetFirewallRule -DisplayName '_[VR_HEADSET_MANAGER]TalkHttps_Allowed TCP [IN]' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Any -ErrorAction Continue | Out-Null
+"@
+        VerifyScript = @"
+[bool](Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName -ilike '*VR_HEADSET_MANAGER*TalkHttps*' -and `$_.Enabled -eq 'True' } | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue | Where-Object { [string]`$_.LocalPort -eq '$port' })
+"@
     }
 }
 
@@ -1780,6 +1822,9 @@ function Initialize-ComputerSetup {
 
         $wsTask = Unblock-WebServerFirewallRule -ReturnTask
         if ($wsTask -is [hashtable]) { $pendingTasks += $wsTask }
+
+        $talkTask = Unblock-TalkHttpsFirewallRule
+        if ($talkTask -is [hashtable]) { $pendingTasks += $talkTask }
 
         # Must be part of THIS batch, not left to Windows: Invoke-CompanionDiscovery
         # binds UDP 5556 from the VRMonitor slow path seconds after startup, and with

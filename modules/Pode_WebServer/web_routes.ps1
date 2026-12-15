@@ -898,6 +898,7 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
     ,@('GET',   '/api/voice/delivery',                    'Invoke-RouteVoiceDelivery')
     ,@('GET',   '/api/voice/config',                      'Invoke-RouteVoiceConfig')
+    ,@('GET',   '/api/voice/ca.crt',                      'Invoke-RouteVoiceCaCertificate')
 )) { $script:RouteTable[$routeRow[0] + ' ' + $routeRow[1]] = $routeRow[2] }
 
 # Prefix routes, tried in this order after an exact miss. Method '' = any verb. Each entry

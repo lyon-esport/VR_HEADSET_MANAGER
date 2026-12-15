@@ -42,6 +42,8 @@ Player voice
 | `transport` | tcp | RTSP transport used by the headset (`tcp` or `udp`). |
 | `jitter_ms` | 40 | Headset jitter buffer, clamped to 20-300. |
 | `companion_timeout_ms` | 1500 | Per-headset timeout of the talk start/stop requests, clamped to 300-5000. |
+| `https_enabled` | true | Also serve the Talk page over HTTPS, in parallel of the HTTP site (see *HTTPS for tablets and phones*). Followed within about 10 s, no restart. |
+| `https_port` | 8443 | Port of the HTTPS Talk page, 1024-65535. A change needs an application restart: the Windows firewall rule is updated at start (one administrator prompt). |
 
 Globals: `$global:PTT_<key>`. The settings are on the configuration page (accordion "Push to talk").
 
@@ -62,7 +64,8 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
 | `GET /api/voice/state` | fast | Active operators, listens, pushes. |
 | `GET /api/voice/delivery?operator=` | slow | While that operator talks: does each target headset hear it? -> `{ok, active, path, headsets:[{headsetId, name, status, state, packets, lost, underruns, levelDb, lastPacketAgoMs, error}], summary:{heard, silent, waiting, failed, total}}`. `status` is `heard` (playing, fresh packets, output level above -45 dBFS), `silent` (playing but near silence), `waiting` (not playing yet / no recent packet), `error`, `idle` (no session for the path), `novoice` (Companion without the voice feature, HTTP 404) or `unreachable`. One parallel `GET /voice/status` per headset, at most 800 ms; a headset that did not answer is not asked again for 5 s (`Get-VoiceDelivery`). |
-| `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`<scheme>://<host>:<webrtc port>`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
+| `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`http://<host>:<webrtc port>`, or `https://<host>:<https port>/webrtc` for a page opened over HTTPS), `https` (`{enabled, running, port, lastError, caFingerprint}`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
+| `GET /api/voice/ca.crt[?inline=1]` | fast | The public certificate of the local authority, for a device to trust. `inline=1` (iOS) leaves the attachment header out. 404 when there is none. |
 
 Bad input answers 400, an unknown group 404, push to talk disabled 409.
 
@@ -84,19 +87,40 @@ Bad input answers 400, an unknown group 404, push to talk disabled 409.
 ### WebRTC, MediaMTX and HTTPS
 
 * The generated `mediamtx.yml` already enables WebRTC (`webrtc: true`, `webrtcAddress` and the UDP mux on `mediamtx.webrtc_port`), which serves both WHIP (publish) and WHEP (play). Nothing was added to the generator: MediaMTX answers CORS with `*` by default, so the page (served by the VRHM web server) can call the WebRTC port of the same PC directly, and `ptt/*` / `mic/*` are accepted by the `all_others` path (streaming capture modes; `LocalWindow` has no such path and push to talk is refused there anyway).
-* The page reads the base URL from `GET /api/voice/config` (`whipBaseUrl` / `whepBaseUrl`: the host the browser reached the server on plus the configured WebRTC port) and never hardcodes a port. The scheme follows the page (https when the page is https); MediaMTX would then also need a TLS certificate and key on its WebRTC listener (`webrtcEncryption`), which VRHM does not generate yet, so HTTPS is not usable end to end today. The WebRTC port (TCP and UDP) must be reachable from the tablet: the application's firewall step already opens it with the other MediaMTX ports.
-* **The microphone needs a secure context.** Browsers only expose `navigator.mediaDevices` on HTTPS pages and on `localhost`. A tablet that opens `http://<LAN IP>:<port>/vrhm_talk.html` without preparation therefore **cannot publish a voice**: the page shows a banner saying so; groups, buttons and listening still work. HTTPS is not provided in v1 (local, trusted network only). Supported v1 setups:
-  * **On the VRHM PC:** open `http://localhost:<web port>/vrhm_talk.html` (any recent Chrome / Edge / Firefox). Nothing to configure.
-  * **On an Android phone or tablet (Chrome):** mark the VRHM origins as secure once, on that device:
-    1. Find the VRHM PC address and ports: the web server URL you already use on the tablet (`http://<PC IP>:<web port>`), and the WebRTC port shown in the configuration page (MediaMTX section, `webrtc_port`).
-    2. In Chrome on the tablet, open the address `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
-    3. Set the flag **Insecure origins treated as secure** to **Enabled**.
-    4. In its text box, type both origins separated by a comma, with no path and no trailing slash, for example `http://192.168.1.37:<web port>,http://192.168.1.37:<webrtc port>`.
-    5. Tap **Relaunch** at the bottom of the screen.
-    6. Open `http://<PC IP>:<web port>/vrhm_talk.html`, tap **Enable microphone** and allow the microphone when Chrome asks.
-    7. If the PC address changes (DHCP), edit the flag again with the new address. Chrome updates can reset flags: redo the steps if the no-microphone banner comes back.
-  * This flag only affects the origins listed; do not add other sites. iOS/iPadOS browsers have no such flag and need HTTPS (not available in v1).
+* The page reads the base URL from `GET /api/voice/config` (`whipBaseUrl` / `whepBaseUrl`) and never hardcodes a port. Over HTTP it is the WebRTC port of MediaMTX on the host the browser used. Over HTTPS it is `/webrtc` on the HTTPS port: only the WHIP/WHEP calls go through it, the audio itself goes directly between the device and MediaMTX (encrypted by WebRTC in both cases). `webrtcEncryption` of MediaMTX stays **off**: the video pages use the same listener over HTTP. The WebRTC port (TCP and UDP) must be reachable from the tablet: the application's firewall step opens it with the other MediaMTX ports.
+* **The microphone needs a secure context.** Browsers only expose `navigator.mediaDevices` on HTTPS pages and on `localhost`. On the VRHM PC, `http://localhost:<web port>/vrhm_talk.html` works with nothing to do. Every other device goes through HTTPS, below.
 * Browsers hide the local network addresses in WebRTC candidates until the microphone is granted; the page asks for it before connecting, so the LAN address is offered to MediaMTX.
+
+### HTTPS for tablets and phones
+
+The HTTP site is unchanged. The web server process also listens on `PTT.https_port` (module `https_talk.ps1`, ADR-0052) and serves **only the Talk page and what it needs** there. Another page asked on that port is sent back to the HTTP site; any other request is refused.
+
+**What happens on a device**
+
+1. Open the Talk page as usual: menu Config > Talk, or `http://<PC>:<web port>/vrhm_talk.html`. From any device other than the VRHM PC, while the HTTPS port is up, the server answers with a redirect to `/talk_trust.html`. No other page is ever redirected.
+2. That page tries the HTTPS port. If the device already accepts the certificate, the HTTPS Talk page opens by itself.
+3. If not, it shows two ways. Do one of them once per device:
+   * **Quick:** tap *Open the secure Talk page*, then *Advanced* and *Proceed* in the browser warning. The browser may ask again after some days.
+   * **Lasting:** download and trust the VRHM certificate.
+     * **Android:** tap *Download the certificate*; open Settings and search for *CA certificate* (usually Security > Encryption and credentials > Install a certificate > CA certificate); *Install anyway*; pick `VRHM-Talk-CA.crt`. A screen lock may be required by Android.
+     * **iPad / iPhone (Safari):** tap *Download the certificate* and allow the profile; Settings > General > VPN and Device Management > install *VRHM Talk CA*; Settings > General > About > Certificate Trust Settings > switch it on.
+4. On the Talk page, tap **Enable microphone** and allow it.
+
+*Continue without microphone* (`/vrhm_talk.html?http=1`) stays on HTTP. Each browser keeps the operator name per address, so it has to be typed again once on the HTTPS page.
+
+**Certificates.** Made on the VRHM PC when the application starts, if missing, in `data\https` (never shipped):
+
+* a local authority valid **20 years** (`ca.cer` public, `ca.key` private). This is the one a device trusts, once;
+* a server certificate signed by it, valid 800 days (iOS refuses more than 825 days even under a trusted authority). It is replaced silently 30 days before its end and when the PC gets a new address or name. Devices have **nothing to do again**.
+
+The private keys are encrypted for the Windows user who runs VRHM (DPAPI). The authority is limited to private network addresses, `localhost`, `*.local` and the names of this PC (critical name constraints), so it cannot vouch for a public web site. The page and the console (key `T`, then `H`) show its SHA-256 fingerprint, to compare before trusting it. A **new** authority, which every device must trust again, is only made when `data\https` is deleted or copied to another PC, when another Windows user runs VRHM, or when the authority has less than 801 days left.
+
+**Firewall.** At the next start after the update (or after a port change) the usual setup prompt asks to create the rule `TalkHttps_Allowed`. HTTPS stays off until that step has run: listening earlier would make Windows show its own box, whose *Cancel* button blocks PowerShell for good. A Block rule on this port appears in the red firewall banner like the others.
+
+**If it does not work**
+
+* *The secure Talk page is not running on the VRHM PC*: restart VRHM on the PC and accept the firewall prompt. The reason is in the log (`HTTPS`) and in `GET /api/voice/config` (`https.lastError`).
+* The port is used by another program: choose another `PTT.https_port`, then restart.
 
 ## Stream Deck
 
@@ -112,7 +136,7 @@ The Stream Deck plugin has a **Push to talk** key (see `docs\streamdeck.md`). Th
 * **Two pages, one operator name:** each page sends a random `pageId` with every read; the server keeps the live pages (seen within 10 s) per operator path in the same `app_kv` value and returns them oldest first (`pages`). Only the first page (the owner) answers key downs; the others show the banner *Another Talk page uses this operator name*.
 ## Console
 
-Main screen, key `T` (Talk): list groups with members, create / rename / recolour / delete a group, set members (headset ids), listen to a headset on/off, send a test tone (1 kHz, Opus, to `ptt/op-console`), talk from this PC microphone (DirectShow device chosen from `ffmpeg -list_devices`, any key to stop; while talking a line shows which headsets hear you, refreshed every 0.7 s, `Format-VoiceDeliveryText`), show the state, stop everything.
+Main screen, key `T` (Talk): list groups with members, create / rename / recolour / delete a group, set members (headset ids), listen to a headset on/off, send a test tone (1 kHz, Opus, to `ptt/op-console`), talk from this PC microphone (DirectShow device chosen from `ffmpeg -list_devices`, any key to stop; while talking a line shows which headsets hear you, refreshed every 0.7 s, `Format-VoiceDeliveryText`), show the state, tablet and phone access over HTTPS (key `H`: running or not, address to open, certificate fingerprint), stop everything.
 
 ## Companion API contract (headset side)
 
@@ -129,5 +153,5 @@ The request does not carry the server address: the Companion uses the address of
 * The talk start needs the Companion app with the voice feature on the headset; an older Companion answers an error and is reported as failed in `results`.
 * Listening needs MediaMTX enabled and a streaming capture mode (not `LocalWindow`). The start takes about 1.3 s (scrcpy pushes and starts its server on the headset). scrcpy is started with `--no-video --no-control --no-playback --audio-source=mic --audio-codec=raw --record-format=wav`: scrcpy writes its recording through a 32 KB buffer, so a 16 KB/s Opus stream reached the pipe in one burst per second (about 1 s of added delay); raw PCM (192 KB/s) fills it every ~170 ms (measured packet gaps 80-100 ms). ffmpeg encodes it to Opus 48 kb/s with 10 ms frames, `-application lowdelay`, no probing and flushed packets; the page asks the browser for the smallest jitter buffer (`jitterBufferTarget` / `playoutDelayHint` = 0). The `.mka` recording (`record_player_answers`) holds the same Opus; `--no-window` must not be added (it crashes scrcpy 5.0.1 with `--no-video`). No `adb reverse` tunnel is used.
 * The Companion is expected to end a talk session by itself after 10 minutes (`maxTalkSec`).
-* The Talk page cannot publish the operator voice from a plain HTTP page opened over the network (see *WebRTC, MediaMTX and HTTPS* above).
+* The Talk page cannot publish the operator voice from a plain HTTP page opened over the network: use HTTPS (see *HTTPS for tablets and phones* above).
 * The test tone and the PC microphone push publish through ffmpeg on the VRHM PC (needs `ffmpeg.exe` and a running MediaMTX); the browser microphone is published by the Talk page itself.

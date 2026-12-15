@@ -466,9 +466,11 @@ function Invoke-RouteVoiceDelivery {
 }
 
 # API: GET /api/voice/config[?operator=<name>] -> {ok, settings:{...}, operatorPath, rtspPort,
-# webrtcPort, whipBaseUrl, whepBaseUrl, micPathPrefix, mediamtxEnabled, texts:{key:text}}.
+# webrtcPort, whipBaseUrl, whepBaseUrl, micPathPrefix, mediamtxEnabled, https:{enabled,running,port,
+# lastError,caFingerprint}, texts:{key:text}}.
 # What the Talk page needs: the PTT settings, the mediamtx path to publish the operator voice to,
-# the RTSP/WebRTC ports, the WHIP/WHEP base URL (http://<host>:<webrtc port>) and its translated
+# the RTSP/WebRTC ports, the WHIP/WHEP base URL (http://<host>:<webrtc port>, or
+# https://<host>:<https port>/webrtc for a page opened over HTTPS) and its translated
 # texts (Voice.Talk group; the page has English fallbacks).
 function Invoke-RouteVoiceConfig {
     param([Parameter(Mandatory = $true)] $Context)
@@ -489,9 +491,14 @@ function Invoke-RouteVoiceConfig {
             if (-not $hostName) { $hostName = 'localhost' }
         }
         $webrtcPort = [int]$global:mediamtxWebrtcPort
-        # https when the page itself is served over https (MediaMTX then needs a TLS certificate on its WebRTC listener, see docs\voice-ptt.md).
-        $scheme = if ([string]$request.Url.Scheme -eq 'https') { 'https' } else { 'http' }
-        $webrtcBase = if ($webrtcPort -gt 0) { "${scheme}://${hostName}:$webrtcPort" } else { '' }
+        # Page served through the HTTPS front (https_talk.ps1): a browser refuses plain HTTP calls from
+        # an HTTPS page, so the WHIP/WHEP calls go through the same port under /webrtc. The header is
+        # only believed from this PC: the front forwards from loopback and drops a client's own copy.
+        $https = Get-TalkHttpsStatus
+        $viaHttps = ([string]$request.Headers['X-Forwarded-Proto'] -eq 'https') -and [System.Net.IPAddress]::IsLoopback($request.RemoteEndPoint.Address)
+        $webrtcBase = if ($webrtcPort -le 0) { '' }
+                      elseif ($viaHttps) { "https://${hostName}:$($https.port)/webrtc" }
+                      else { "http://${hostName}:$webrtcPort" }
         Send-JsonResponse -Response $response -Body @{
             ok = $true
             settings = (Get-VoiceSettings)
@@ -502,8 +509,37 @@ function Invoke-RouteVoiceConfig {
             whepBaseUrl = $webrtcBase
             micPathPrefix = (Get-VoiceMicPathPrefix)
             mediamtxEnabled = [bool]$global:mediamtxEnabled
+            https = $https
             texts = (Get-VoiceTalkTexts)
         } -Depth 4
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/voice/ca.crt[?inline=1] -> the PUBLIC certificate of the local authority behind the
+# HTTPS Talk page, for a tablet to trust (talk_trust.html). inline=1 leaves the attachment header out:
+# iOS then offers to install it as a profile instead of saving a file. 404 when there is none.
+function Invoke-RouteVoiceCaCertificate {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $ca = Get-TalkHttpsAuthorityInfo
+        if (-not $ca) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'no certificate' } -StatusCode 404
+            return
+        }
+        $bytes = [System.IO.File]::ReadAllBytes($ca.Path)
+        $response.StatusCode      = 200
+        $response.ContentType     = 'application/x-x509-ca-cert'
+        $response.ContentLength64 = $bytes.Length
+        $response.Headers.Add('Cache-Control', 'no-store')
+        if ([string]$request.QueryString['inline'] -ne '1') { $response.Headers.Add('Content-Disposition', 'attachment; filename="VRHM-Talk-CA.crt"') }
+        $response.OutputStream.Write($bytes, 0, $bytes.Length)
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

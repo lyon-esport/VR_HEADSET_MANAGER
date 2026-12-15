@@ -32,7 +32,9 @@
                 "hotkey":  "Space",
                 "transport":  "tcp",
                 "jitter_ms":  40,
-                "companion_timeout_ms":  1500
+                "companion_timeout_ms":  1500,
+                "https_enabled":  true,
+                "https_port":  8443
             },
     "Logging":  {
                     "Comment-possibleValues":  "DEBUG,INFO,SUCCESS,WARNING,ERROR,NONE",

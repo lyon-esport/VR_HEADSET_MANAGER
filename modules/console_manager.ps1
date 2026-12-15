@@ -4459,6 +4459,7 @@ function Show-SubMenu-Voice {
             @{ Key = '7'; Label = (Get-VoiceText -Key 'CliTestTone' -Fallback 'Send a test tone') },
             @{ Key = '8'; Label = (Get-VoiceText -Key 'CliPcMic' -Fallback 'Talk from this PC microphone') },
             @{ Key = '9'; Label = (Get-VoiceText -Key 'CliState' -Fallback 'Show the state') },
+            @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
         )
         Write-UiMenu -Title (Get-VoiceText -Key 'CliTitle' -Fallback 'VOICE / PUSH TO TALK') -Subtitle 'VRHM > Voice' -Items $items -Footer $c.Back -Bg 'DarkBlue'
@@ -4588,6 +4589,22 @@ function Show-SubMenu-Voice {
                 Write-Host ('  ' + (Get-VoiceText -Key 'CliStatePushes' -Fallback 'Operator audio on this PC:')) -ForegroundColor White
                 if (@($s.Pushes).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
                 foreach ($u in @($s.Pushes)) { Write-Host ('    {0} {1} ({2})' -f $u.Operator, $u.Path, $u.Source) -ForegroundColor Cyan }
+                Wait-UiKey
+            }
+            'H' {
+                Write-Host ''
+                $hs = Get-TalkHttpsStatus
+                if (-not $hs.enabled) {
+                    Write-UiMessage -Text (Get-VoiceText -Key 'CliHttpsOff' -Fallback 'The HTTPS Talk page is off (PTT.https_enabled in the configuration).') -Kind warn
+                } elseif (-not $hs.running) {
+                    Write-UiMessage -Text ((Get-VoiceText -Key 'CliHttpsDown' -Fallback 'The HTTPS Talk page is not running on port {0}. Restart the application and approve the firewall prompt; see the log for the reason.') -f $hs.port) -Kind warn
+                } else {
+                    Write-UiMessage -Text ((Get-VoiceText -Key 'CliHttpsOn' -Fallback 'The HTTPS Talk page is running on port {0}. On the tablet, open:') -f $hs.port) -Kind ok
+                    $lan = Get-ServerLanUrl
+                    if ($lan) { Write-Host ('    ' + $lan + '/vrhm_talk.html') -ForegroundColor Cyan }
+                    Write-Host ('  ' + (Get-VoiceText -Key 'CliHttpsFingerprint' -Fallback 'Certificate fingerprint (SHA-256), to compare on the tablet:')) -ForegroundColor White
+                    Write-Host ('    ' + $hs.caFingerprint) -ForegroundColor Cyan
+                }
                 Wait-UiKey
             }
             'S' {

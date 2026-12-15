@@ -323,6 +323,11 @@ function Get-Config {
     $global:PTT_jitter_ms = [Math]::Min(300, [Math]::Max(20, $pttJitter))
     $pttTimeout = if ($pttCfg -and $null -ne $pttCfg.companion_timeout_ms) { try { [int]$pttCfg.companion_timeout_ms } catch { 1500 } } else { 1500 }
     $global:PTT_companion_timeout_ms = [Math]::Min(5000, [Math]::Max(300, $pttTimeout))
+    # The Talk page over HTTPS, in parallel of the HTTP web server (https_talk.ps1, ADR-0052).
+    $global:PTT_https_enabled = if ($pttCfg -and $null -ne $pttCfg.https_enabled) { [bool]$pttCfg.https_enabled } else { $true }
+    $pttHttpsPort = if ($pttCfg -and $null -ne $pttCfg.https_port) { try { [int]$pttCfg.https_port } catch { 8443 } } else { 8443 }
+    if ($pttHttpsPort -lt 1024 -or $pttHttpsPort -gt 65535) { $pttHttpsPort = 8443 }
+    $global:PTT_https_port = $pttHttpsPort
 
     $global:VRMonitor_refresh_timer = $configContent.VRMonitor.refresh_timer
 

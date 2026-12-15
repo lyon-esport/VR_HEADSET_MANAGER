@@ -18,7 +18,8 @@
   var EN = {
     PageTitle: 'Talk to players',
     NoMicTitle: 'The microphone is not available in this browser.',
-    NoMicBody: 'Browsers only allow the microphone on HTTPS pages or on localhost. This page was opened over plain HTTP on the network, so it cannot publish your voice. Open it on the VRHM PC itself (http://localhost) or ask the administrator to set up HTTPS. You can still control groups, listen to players and use the buttons, but no voice is sent.',
+    NoMicBody: 'Browsers only allow the microphone on an HTTPS page or on localhost, and this page was opened over plain HTTP. You can still control groups, listen to players and use the buttons, but no voice is sent.',
+    NoMicLink: 'Enable the microphone on this device',
     DisabledTitle: 'Push to talk is disabled.',
     DisabledBody: 'Enable it in the application configuration (Push to talk section).',
     NoMediaMtxTitle: 'Streaming server not available.',
@@ -50,7 +51,7 @@
     StopAllPartial: 'Stopped, but some headsets did not answer.',
     StatusNobody: 'Nobody is talking.',
     StatusTalking: '{0} talks to {1}',
-    StatusYou: 'You',
+    StatusYouTalking: 'You are talking to {0}',
     StatusListening: 'Listening: {0}',
     StatusServerDown: 'Server unreachable',
     TargetAll: 'All headsets',
@@ -395,7 +396,8 @@
     var ctx = ensureAudioCtx();
     if (!ctx || !stream) return;
     try {
-      micMeter.clone = stream.clone();
+      micMeter.clone = stream.clone();   // a copy keeps enabled=false of the idle microphone: switch it on (it only feeds the meter)
+      micMeter.clone.getAudioTracks().forEach(function (tr) { tr.enabled = true; });
       micMeter.src = ctx.createMediaStreamSource(micMeter.clone);
       micMeter.analyser = ctx.createAnalyser();
       micMeter.analyser.fftSize = 1024;
@@ -1289,10 +1291,10 @@
       var me = o.operator === opName;
       if (me) meSeen = true;
       parts.push('<span class="op' + (me ? ' me' : '') + '"><i class="rec" aria-hidden="true"></i>' +
-        esc(t('StatusTalking', me ? t('StatusYou') : o.operator, o.targetName || '?')) + ' (' + fmtElapsed(o.elapsedSec) + ')</span>');
+        esc(me ? t('StatusYouTalking', o.targetName || '?') : t('StatusTalking', o.operator, o.targetName || '?')) + ' (' + fmtElapsed(o.elapsedSec) + ')</span>');
     });
     if (talk && !meSeen) {
-      parts.push('<span class="op me"><i class="rec" aria-hidden="true"></i>' + esc(t('StatusTalking', t('StatusYou'), targetLabel(talk.target))) + '</span>');
+      parts.push('<span class="op me"><i class="rec" aria-hidden="true"></i>' + esc(t('StatusYouTalking', targetLabel(talk.target))) + '</span>');
     }
     var ls = (serverState.listens || []).map(function (x) { return x.name; }).filter(Boolean);
     if (!parts.length) parts.push('<span class="none">' + esc(t('StatusNobody')) + '</span>');
@@ -1305,6 +1307,7 @@
 
   function updateBanners() {
     $('ban-nomic').hidden = micAvailable();
+    $('nomic-link').hidden = !(cfg.https && cfg.https.enabled);
     var disabled = (serverState.enabled === false) || (cfg.settings && cfg.settings.enabled === false);
     $('ban-disabled').hidden = !disabled;
     $('ban-mediamtx').hidden = cfg.mediamtxEnabled !== false;

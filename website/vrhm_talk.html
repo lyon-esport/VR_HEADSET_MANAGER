@@ -24,6 +24,7 @@
       --danger:  #ef4444;
       --warn:    #f59e0b;
       --talk:    #ef4444;
+      --walkie:  url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cline%20x1%3D%229%22%20y1%3D%228%22%20x2%3D%229%22%20y2%3D%222%22%2F%3E%3Cline%20x1%3D%2215%22%20y1%3D%228%22%20x2%3D%2215%22%20y2%3D%225%22%2F%3E%3Crect%20x%3D%226%22%20y%3D%228%22%20width%3D%2212%22%20height%3D%2214%22%20rx%3D%222%22%2F%3E%3Crect%20x%3D%229%22%20y%3D%2211%22%20width%3D%226%22%20height%3D%223%22%2F%3E%3Cline%20x1%3D%229.5%22%20y1%3D%2217%22%20x2%3D%2214.5%22%20y2%3D%2217%22%2F%3E%3Cline%20x1%3D%229.5%22%20y1%3D%2219.5%22%20x2%3D%2214.5%22%20y2%3D%2219.5%22%2F%3E%3C%2Fsvg%3E");
     }
     [data-theme="light"] {
       --bg:      #f0f0f0;
@@ -97,6 +98,8 @@
       border-radius: 10px; border: 2px solid var(--border); background: var(--bg3); font-weight: 800; font-size: 15px;
       touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     }
+    /* walkie-talkie: a mask, so it takes the text colour and survives the label updates */
+    .ptt::before { content: ''; flex: none; width: 1.5em; height: 1.5em; background: currentColor; -webkit-mask: var(--walkie) center / contain no-repeat; mask: var(--walkie) center / contain no-repeat; }
     .ptt:hover:not(:disabled) { border-color: var(--accent); }
     .ptt.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
     .ptt.talking { background: var(--talk); border-color: var(--talk); color: #fff; animation: pulse 1.2s infinite; }
@@ -208,7 +211,8 @@
 
     <div class="banner error" id="ban-nomic" hidden role="alert">
       <strong data-t="NoMicTitle">The microphone is not available in this browser.</strong>
-      <span data-t="NoMicBody">Browsers only allow the microphone on HTTPS pages or on localhost. This page was opened over plain HTTP on the network, so it cannot publish your voice. Open it on the VRHM PC itself (http://localhost) or ask the administrator to set up HTTPS. You can still control groups, listen to players and use the buttons, but no voice is sent.</span>
+      <span data-t="NoMicBody">Browsers only allow the microphone on an HTTPS page or on localhost, and this page was opened over plain HTTP. You can still control groups, listen to players and use the buttons, but no voice is sent.</span>
+      <a id="nomic-link" href="/talk_trust.html" data-t="NoMicLink" hidden>Enable the microphone on this device</a>
     </div>
     <div class="banner" id="ban-disabled" hidden role="alert">
       <strong data-t="DisabledTitle">Push to talk is disabled.</strong>
