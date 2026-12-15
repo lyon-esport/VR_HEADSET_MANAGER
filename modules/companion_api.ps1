@@ -1497,7 +1497,8 @@ function Get-CompanionReportUrl {
 # rssi (telemetry v2, D4) are stored in the row only; no database column and no info-record field.
 # accessories (OpenHaptic Bridge, proto 2): array of accessory objects, [] = OHB running with nothing paired,
 # null = OHB unreachable (known-absent). It reaches the info record's Accessories (headset_accessory table).
-$script:CompanionTelemetryFields = @('battery', 'charging', 'sourceW', 'battW', 'wattage', 'temp', 'cpuTemp', 'gpuTemp', 'skinTemp', 'ctrlLeft', 'ctrlRight', 'foregroundApp', 'thermalStatus', 'rssi', 'ctrlLeftState', 'ctrlRightState', 'plugged', 'battStatus', 'chargeCounterMah', 'refreshHz', 'refreshForcedHz', 'accessories')
+# voiceEnabled (Companion 1.7.1): push to talk on / off on that headset, read by Get-HeadsetVoiceEnabled.
+$script:CompanionTelemetryFields = @('battery', 'charging', 'sourceW', 'battW', 'wattage', 'temp', 'cpuTemp', 'gpuTemp', 'skinTemp', 'ctrlLeft', 'ctrlRight', 'foregroundApp', 'thermalStatus', 'rssi', 'ctrlLeftState', 'ctrlRightState', 'plugged', 'battStatus', 'chargeCounterMah', 'refreshHz', 'refreshForcedHz', 'accessories', 'voiceEnabled')
 
 # Telemetry v2 server-side constants (telemetry-v2.md section 3 and 6).
 $script:CompanionKeepaliveSec = 5

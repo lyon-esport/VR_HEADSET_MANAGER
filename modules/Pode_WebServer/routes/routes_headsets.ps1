@@ -520,6 +520,9 @@ function Invoke-RouteHeadsetSettings {
                 $kaStored = Get-HeadsetKeepAwake -HeadsetId ([int]$headset.ID) -Stored
             }
         } catch {}
+        # Push to talk on / off for this headset (no ADB).
+        $voiceOn = $true
+        if (Get-Command Get-HeadsetVoiceEnabled -ErrorAction SilentlyContinue) { $voiceOn = Get-HeadsetVoiceEnabled -HeadsetId ([int]$headset.ID) -NoMemo }
         # Whether the VRHM Companion app is installed on this headset (installed-apps cache, no ADB).
         $ci = $false
         try {
@@ -600,6 +603,7 @@ function Invoke-RouteHeadsetSettings {
             keepAwake        = $kaWish
             keepAwakeStored  = $kaStored
             keepAwakeApplied = $kaApplied
+            voiceEnabled     = $voiceOn
         }
         } catch {
             # ADB part failed: still return the info source fields (no ADB needed for them).
@@ -609,6 +613,7 @@ function Invoke-RouteHeadsetSettings {
                 companionCap = $compCap; tlsSupported = $tlsOk
                 companionOwner = $compOwner; companionVersionState = $compVerState
                 keepAwake = $kaWish; keepAwakeStored = $kaStored; keepAwakeApplied = $kaApplied
+                voiceEnabled = $voiceOn
             }
         }
     } catch {

@@ -34,6 +34,7 @@ Player voice
 | `enabled` | true | Master switch. When false talk and listen requests are refused (HTTP 409). |
 | `chime` | true | The headset plays a short tone when the operator starts talking. |
 | `duck` | true | Ask the headset to lower the game audio while the operator speaks. |
+| `min_voice_volume_pct` | 50 | The operator voice is never quieter than this percentage of the headset volume range, even when the player turned the sound down (0 = it follows the player volume). Sent as `minVolumePct`. The voice itself is amplified first (up to 6 dB, peaks rounded off): the game does not change. When the player volume is too low for that (under about 40 % for a minimum of 50), the headset volume is raised by the missing part during the talk, game included, then put back; a volume the player changes meanwhile is kept. Companion 1.7.1+. |
 | `duck_level` | 30 | Requested game volume in percent (0-100), sent as `duckLevel`. Only a request: the Companion app decides the real ducking depth. |
 | `operator_voice_in_stream` | false | Sent as `allowCapture`: whether the operator voice may be captured with the headset audio (cast, recordings). |
 | `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
@@ -62,6 +63,7 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `GET /api/voice/remote-ptt?operator=&after=&pageId=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}]}`: the queued remote commands of that operator and the live Talk pages (read by the Talk page); 500 when the queue cannot be read. |
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
+| `POST /api/voice/enabled` | slow | `{headsetId, enabled}`: push to talk on / off for one headset. Answers `{ok, enabled, applied, error}`; `applied` = the headset took it now, otherwise it is sent when the headset reports. |
 | `GET /api/voice/state` | fast | Active operators, listens, pushes. |
 | `GET /api/voice/delivery?operator=` | slow | While that operator talks: does each target headset hear it? -> `{ok, active, path, headsets:[{headsetId, name, status, state, packets, lost, underruns, levelDb, lastPacketAgoMs, error}], summary:{heard, silent, waiting, failed, total}}`. `status` is `heard` (playing, fresh packets, output level above -45 dBFS), `silent` (playing but near silence), `waiting` (not playing yet / no recent packet), `error`, `idle` (no session for the path), `novoice` (Companion without the voice feature, HTTP 404) or `unreachable`. One parallel `GET /voice/status` per headset, at most 800 ms; a headset that did not answer is not asked again for 5 s (`Get-VoiceDelivery`). |
 | `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`http://<host>:<webrtc port>`, or `https://<host>:<https port>/webrtc` for a page opened over HTTPS), `https` (`{enabled, running, port, lastError, caFingerprint}`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
@@ -97,7 +99,7 @@ The HTTP site is unchanged. The web server process also listens on `PTT.https_po
 
 **What happens on a device**
 
-1. Open the Talk page as usual: menu Config > Talk, or `http://<PC>:<web port>/vrhm_talk.html`. From any device other than the VRHM PC, while the HTTPS port is up, the server answers with a redirect to `/talk_trust.html`. No other page is ever redirected.
+1. Open the Talk page as usual: menu Config > Talk, or `http://<PC>:<web port>/vrhm_talk.html`. From any device other than the VRHM PC, the server answers with a redirect to `/talk_trust.html`. No other page is ever redirected.
 2. That page tries the HTTPS port. If the device already accepts the certificate, the HTTPS Talk page opens by itself.
 3. If not, it shows two ways. Do one of them once per device:
    * **Quick:** tap *Open the secure Talk page*, then *Advanced* and *Proceed* in the browser warning. The browser may ask again after some days.
@@ -106,7 +108,7 @@ The HTTP site is unchanged. The web server process also listens on `PTT.https_po
      * **iPad / iPhone (Safari):** tap *Download the certificate* and allow the profile; Settings > General > VPN and Device Management > install *VRHM Talk CA*; Settings > General > About > Certificate Trust Settings > switch it on.
 4. On the Talk page, tap **Enable microphone** and allow it.
 
-*Continue without microphone* (`/vrhm_talk.html?http=1`) stays on HTTP. Each browser keeps the operator name per address, so it has to be typed again once on the HTTPS page.
+The Talk page itself is never served over plain HTTP to another device: while HTTPS is down, the redirect page says so and offers *Try again*. Each browser keeps the operator name per address, so it has to be typed again once on the HTTPS page.
 
 **Certificates.** Made on the VRHM PC when the application starts, if missing, in `data\https` (never shipped):
 
@@ -121,6 +123,25 @@ The private keys are encrypted for the Windows user who runs VRHM (DPAPI). The a
 
 * *The secure Talk page is not running on the VRHM PC*: restart VRHM on the PC and accept the firewall prompt. The reason is in the log (`HTTPS`) and in `GET /api/voice/config` (`https.lastError`).
 * The port is used by another program: choose another `PTT.https_port`, then restart.
+
+## Push to talk on / off per headset
+
+Push to talk can be switched off for one headset: in the VRHM Companion app on the headset (*Push to talk*), on the Talk page (menu of the headset tile), in the headset settings page, or in the console (Voice menu, key `P`). It is on by default. An off headset stops any voice that is playing, shows *Talk off* on the Talk page and is left out of group and *All* talks. Listening to its microphone is not affected.
+
+The headset owns the value and reports it (telemetry field `voiceEnabled`, Companion 1.7.1+). A change made from VRHM is stored in `app_kv` `headset_voice_enabled_<id>` and sent with `POST /voice/enabled`; when the headset does not answer, it is sent again in the answer to its next telemetry push. Between two changes, the most recent one wins. With an older Companion, only VRHM applies the switch.
+
+## Audio loop (howl) protection
+
+With Listen on and loudspeakers on the operator side, the operator voice could go round: headset speaker, headset microphone, Listen, PC speakers, operator microphone. Four layers stop it:
+
+1. The operator microphone is opened with echo cancellation, noise suppression and automatic gain; Listen plays through an `<audio>` element, which the browser echo canceller takes into account. The microphone track is off unless the operator talks.
+2. *Mute Listen while an operator talks* (on by default): every Listen of the page is silent during the talk and 1.2 s after it, the time for the end of the voice to come back. A headset another operator talks to is silent too (their state is read once a second).
+3. The headset itself removes its own speaker sound from its microphone: about 30 dB on a Quest 3 with the `mic` source (`mic-voice-communication` was measured too and is not better).
+4. When the box is unchecked, the page watches Listen during a talk: a steady narrow peak or a saturated sound for 0.6 s checks the box again and shows a warning. This needs the page to be visible.
+
+## Operator name
+
+A browser that never had an operator name draws a random one (*Zeus 42*, *The Architect 17*...) and keeps it. The dice button draws another; a name typed by the operator replaces it and is kept on that device.
 
 ## Stream Deck
 
@@ -142,7 +163,9 @@ Main screen, key `T` (Talk): list groups with members, create / rename / recolou
 
 All requests carry the fleet token in the `X-VRHM-Token` header like the other Companion POST routes. Default Companion port.
 
-* `POST /voice/play` body `{ path, rtspPort, transport, chime, duck, duckLevel, allowCapture, jitterMs }`. The headset opens an RTSP player on `rtsp://<this server>:<rtspPort>/<path>` over `transport`, with a jitter buffer of `jitterMs`. Answer `{ ok: true }` or `{ ok: false, error }`.
+* `POST /voice/play` body `{ path, rtspPort, transport, chime, duck, duckLevel, allowCapture, jitterMs, minVolumePct }`. The headset opens an RTSP player on `rtsp://<this server>:<rtspPort>/<path>` over `transport`, with a jitter buffer of `jitterMs`. Answer `{ ok: true }` or `{ ok: false, error }`.
+* HTTP 403 from `/voice/play`: push to talk is off on this headset.
+* `POST /voice/enabled` body `{ enabled }`: push to talk on / off; answers `{ ok, enabled }`. `GET /voice/status` carries `enabled`, and `minVolumePct` / `boostDb` per session.
 * `POST /voice/stop` body `{ path }` stops that path; no path or `path: "*"` stops whatever is playing (used by the emergency stop). Answer `{ ok: true }`.
 * `GET /voice/status` -> `{ ok, sessions:[{ path, state, packets, lost, underruns, lastPacketAgoMs, levelDb, ... }] }`. `levelDb` (Companion 1.5.1, versionCode 18) is the output peak in dBFS over the last 200 ms window (-90 for silence, null when no audio for 1 s); an older Companion has no `levelDb` and a playing session then counts as heard. A Companion without the voice routes answers HTTP 404: the start reports *update the VRHM Companion app on this headset* instead of `HTTP 404`.
 

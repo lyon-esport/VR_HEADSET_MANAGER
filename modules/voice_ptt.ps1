@@ -61,6 +61,7 @@ $script:VoiceSettingDefaults = @{
     chime                    = $true
     duck                     = $true
     duck_level               = 30
+    min_voice_volume_pct     = 50
     operator_voice_in_stream = $false
     record_player_answers    = $false
     latch_mode               = $false
@@ -128,6 +129,7 @@ function Get-VoiceSettings {
         chime                 = [bool](Get-VoiceSetting -Name 'chime')
         duck                  = [bool](Get-VoiceSetting -Name 'duck')
         duckLevel             = [int](Get-VoiceSetting -Name 'duck_level')
+        minVoiceVolumePct     = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
         operatorVoiceInStream = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
         recordPlayerAnswers   = [bool](Get-VoiceSetting -Name 'record_player_answers')
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
@@ -445,18 +447,147 @@ function Get-VoiceTargetLabel {
 }
 
 
+# ---- per-headset on / off switch -------------------------------------------------------------
+# Push to talk can be switched off for one headset, in its Companion app or from here. The headset
+# owns the value (telemetry field voiceEnabled, Companion 1.7.1+); the app_kv row
+# headset_voice_enabled_<id> = { enabled; at; pending } holds the last change made from VRHM.
+# pending = the headset has not taken it yet: it is then sent again in the answer to its next
+# telemetry push. An off headset is never talked to, whatever its Companion version.
+
+# The last change made from VRHM, @{ Enabled; At; Pending }, or $null when none. Memo 1 s.
+# Example: Get-HeadsetVoiceWish -HeadsetId 3
+function Get-HeadsetVoiceWish {
+    param([Parameter(Mandatory)][int]$HeadsetId, [switch]$NoMemo)
+    if ($HeadsetId -le 0) { return $null }
+    if (-not $script:HeadsetVoiceMemo) { $script:HeadsetVoiceMemo = @{} }
+    $m = $script:HeadsetVoiceMemo[$HeadsetId]
+    if (-not $NoMemo -and $m -and ([datetime]::UtcNow - $m.At).TotalSeconds -lt 1) { return $m.Val }
+    $val = $null
+    try {
+        $raw = Get-DbKeyValue -Key ('headset_voice_enabled_{0}' -f $HeadsetId)
+        if ($raw -and $null -ne $raw.enabled) {
+            $val = @{ Enabled = [bool]$raw.enabled; At = (ConvertTo-CompanionUtc -Text $raw.at); Pending = [bool]$raw.pending }
+        }
+    } catch { $val = $null }
+    $script:HeadsetVoiceMemo[$HeadsetId] = @{ At = [datetime]::UtcNow; Val = $val }
+    return $val
+}
+
+# Pure. The switch in effect from the VRHM change (-Wish, see Get-HeadsetVoiceWish) and the value the
+# headset reported (-Reported, observed at -ReportedAt): a change not delivered yet wins, otherwise
+# the most recent of the two, and on when neither exists.
+# Example: Resolve-HeadsetVoiceEnabled -Wish $null -Reported $false -ReportedAt $utc   # -> $false
+function Resolve-HeadsetVoiceEnabled {
+    param($Wish, $Reported, $ReportedAt)
+    if ($Wish -and $Wish.Pending) { return [bool]$Wish.Enabled }
+    if ($null -eq $Reported) { if ($Wish) { return [bool]$Wish.Enabled } else { return $true } }
+    if ($Wish -and $Wish.At -and $ReportedAt -and $Wish.At -gt $ReportedAt) { return [bool]$Wish.Enabled }
+    return [bool]$Reported
+}
+
+# Whether push to talk is on for one headset (default on). Never throws.
+# Example: if (-not (Get-HeadsetVoiceEnabled -HeadsetId 3)) { ... }
+function Get-HeadsetVoiceEnabled {
+    param([Parameter(Mandatory)][int]$HeadsetId, [switch]$NoMemo)
+    try {
+        $rep = $null; $repAt = $null
+        $doc = Get-CompanionTelemetryDoc -HeadsetId $HeadsetId
+        if ($doc -and $doc.PSObject.Properties['voiceEnabled'] -and $null -ne $doc.voiceEnabled) {
+            $rep = [bool]$doc.voiceEnabled
+            if ($doc.obs) { $repAt = ConvertTo-CompanionUtc -Text $doc.obs.voiceEnabled }
+        }
+        return (Resolve-HeadsetVoiceEnabled -Wish (Get-HeadsetVoiceWish -HeadsetId $HeadsetId -NoMemo:$NoMemo) -Reported $rep -ReportedAt $repAt)
+    } catch { return $true }
+}
+
+# Ids of the registered headsets whose push to talk is off. Wrap in @().
+# Example: @(Get-VoiceOffHeadsetIds) -contains 3
+function Get-VoiceOffHeadsetIds {
+    return @(@(Get-KnownHeadsets) | Where-Object { $_ -and -not (Get-HeadsetVoiceEnabled -HeadsetId ([int]$_.ID)) } | ForEach-Object { [int]$_.ID })
+}
+
+# Writes the app_kv row of the switch. Internal.
+function Save-HeadsetVoiceWish {
+    param([int]$HeadsetId, [bool]$Enabled, [bool]$Pending, [string]$At)
+    Set-DbKeyValue -Key ('headset_voice_enabled_{0}' -f $HeadsetId) -Value ([PSCustomObject]@{ enabled = $Enabled; at = $At; pending = $Pending })
+    if ($script:HeadsetVoiceMemo) { $script:HeadsetVoiceMemo.Remove($HeadsetId) }
+}
+
+# Switches push to talk on or off for one headset (registry row): stored first, then sent to its
+# Companion (POST /voice/enabled), which also stops a voice that is playing. Returns
+# @{ Ok; Applied; Error }: Ok = stored, VRHM follows it from now on; Applied = the headset took it
+# now, otherwise it is sent again when the headset reports. Never throws.
+# Example: Set-HeadsetVoiceEnabled -Headset $row -Enabled $false
+function Set-HeadsetVoiceEnabled {
+    param([Parameter(Mandatory)]$Headset, [Parameter(Mandatory)][bool]$Enabled)
+    $res = @{ Ok = $false; Applied = $false; Error = '' }
+    try {
+        $id = [int]$Headset.ID
+        if ($id -le 0) { $res.Error = (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.'); return $res }
+        $at = [datetime]::UtcNow.ToString('o')
+        Save-HeadsetVoiceWish -HeadsetId $id -Enabled $Enabled -Pending $true -At $at
+        $res.Ok = $true
+        $row = ConvertTo-VoiceTargetRow -Row $Headset
+        if ($row) {
+            $r = @(Send-VoiceCompanion -Rows @($row) -Path '/voice/enabled' -Body @{ enabled = $Enabled }) | Select-Object -First 1
+            if ($r -and [bool]$r.Ok) {
+                Save-HeadsetVoiceWish -HeadsetId $id -Enabled $Enabled -Pending $false -At $at
+                $res.Applied = $true
+            } else {
+                $res.Error = ConvertTo-VoiceCompanionError -Raw $r
+                # An older Companion has no switch: stop what it may be playing, VRHM then leaves it alone.
+                if (-not $Enabled -and $r -and [int]$r.Status -eq 404) { [void](Send-VoiceCompanion -Rows @($row) -Path '/voice/stop' -Body @{}) }
+            }
+        }
+        if (-not $res.Applied -and -not $res.Error) { $res.Error = (Get-VoiceText -Key 'DeliveryUnreachable' -Fallback 'no answer') }
+        Write-Log ("Voice: push to talk {0} for {1}{2}" -f $(if ($Enabled) { 'on' } else { 'off' }), $Headset.Name, $(if ($res.Applied) { '' } else { ' (not taken by the headset yet)' })) -Level INFO
+    } catch {
+        $res.Error = [string]$_.Exception.Message
+    }
+    return $res
+}
+
+# Called for every telemetry push: the value to send back to the headset ($true / $false) while a
+# change made from VRHM is not applied there, else $null. Clears the pending mark once the headset
+# reports the wanted value. Never throws. Example: $v = Sync-HeadsetVoiceWish -HeadsetId 3
+function Sync-HeadsetVoiceWish {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    try {
+        $w = Get-HeadsetVoiceWish -HeadsetId $HeadsetId
+        if (-not $w -or -not $w.Pending) { return $null }
+        $w = Get-HeadsetVoiceWish -HeadsetId $HeadsetId -NoMemo
+        if (-not $w -or -not $w.Pending) { return $null }
+        $doc = Get-CompanionTelemetryDoc -HeadsetId $HeadsetId
+        if ($doc -and $doc.PSObject.Properties['voiceEnabled'] -and $null -ne $doc.voiceEnabled -and [bool]$doc.voiceEnabled -eq $w.Enabled) {
+            $at = if ($w.At) { $w.At.ToString('o') } else { [datetime]::UtcNow.ToString('o') }
+            Save-HeadsetVoiceWish -HeadsetId $HeadsetId -Enabled $w.Enabled -Pending $false -At $at
+            return $null
+        }
+        return [bool]$w.Enabled
+    } catch { return $null }
+}
+
+# Forgets the switch of a removed headset. Called by Remove-Headset. Never throws.
+# Example: Remove-HeadsetVoiceEnabled -HeadsetId 3
+function Remove-HeadsetVoiceEnabled {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    try { Remove-DbKeyValue -Key ('headset_voice_enabled_{0}' -f $HeadsetId) } catch { }
+    if ($script:HeadsetVoiceMemo) { $script:HeadsetVoiceMemo.Remove($HeadsetId) }
+}
+
+
 # ---- cross-process state ---------------------------------------------------------------------
 
 # Reads the voice_state document as @{ epoch; operators; listens; pushes }; the three sections
 # are hashtables of hashtable entries keyed by operator path / headset id / operator path.
 # epoch counts emergency stops (see Stop-VoiceAll). Internal. Example: $s = Get-VoiceStateData; $s.listens.Count
 function Get-VoiceStateData {
-    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{} }
+    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{} }
     $raw = $null
     try { $raw = Get-DbKeyValue -Key $script:VoiceStateKey } catch { $raw = $null }
     if (-not $raw) { return $state }
     if ($raw.PSObject.Properties['epoch'] -and $null -ne $raw.epoch) { $state.epoch = [int]$raw.epoch }
-    foreach ($section in @('operators', 'listens', 'pushes')) {
+    foreach ($section in @('operators', 'listens', 'pushes', 'stops')) {
         $prop = $raw.PSObject.Properties[$section]
         if (-not $prop -or -not $prop.Value) { continue }
         foreach ($p in $prop.Value.PSObject.Properties) {
@@ -628,7 +759,8 @@ function ConvertTo-VoiceResults {
 
 # Operator text of a failed Companion call: an HTTP 404 means the Companion app answers but has
 # no voice API (installed version older than 1.5.0, or a build without it), which deserves a
-# clear "update the Companion" instead of "HTTP 404". Other errors are returned unchanged.
+# clear "update the Companion" instead of "HTTP 404". HTTP 403 = push to talk was switched off in
+# the headset. Other errors are returned unchanged.
 # Example: ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 404; Error = 'HTTP 404' }
 function ConvertTo-VoiceCompanionError {
     param($Raw)
@@ -636,6 +768,7 @@ function ConvertTo-VoiceCompanionError {
     if ([int]$Raw.Status -eq 404) {
         return (Get-VoiceText -Key 'CompanionNoVoice' -Fallback 'The VRHM Companion on this headset has no voice support: update the Companion (headset settings, Install VRHM Companion).')
     }
+    if ([int]$Raw.Status -eq 403) { return (Get-VoiceText -Key 'PttOffHeadset' -Fallback 'Push to talk is off on this headset.') }
     return [string]$Raw.Error
 }
 
@@ -809,8 +942,8 @@ function Format-VoiceDeliveryText {
 # Starts a talk session: every target headset Companion is asked IN PARALLEL to play the
 # operator's path (POST /voice/play). The operator voice itself is published to that path by
 # the browser (web) or by Start-VoicePcMicPush / Send-VoiceTestTone. Returns
-# @{ Ok; Disabled; Path; Error; Results = @(@{ headsetId; name; ok; error; ms }) }; Ok when at
-# least one headset answered. Switching target without a stop first stops the headsets that
+# @{ Ok; Disabled; Path; Error; Results = @(@{ headsetId; name; ok; error; ms }); Skipped = names of
+# the headsets left out because their push to talk is off }; Ok when at least one headset answered. Switching target without a stop first stops the headsets that
 # are no longer targeted. If an emergency stop (Stop-VoiceAll) happened while the requests were
 # in flight, the headsets reached are stopped again and nothing is recorded.
 # Example: Start-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
@@ -821,6 +954,7 @@ function Start-VoicePtt {
         [int]$TargetId = 0
     )
     $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    $startTicks = [datetime]::UtcNow.Ticks
     if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
         return @{ Ok = $false; Disabled = $true; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
     }
@@ -829,6 +963,17 @@ function Start-VoicePtt {
         $rows = @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId)
         if ($rows.Count -eq 0) {
             return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'NoTarget' -Fallback 'No headset with a known address in this target.') }
+        }
+        # Headsets whose push to talk is off are left out of every talk.
+        $skipped = @($rows | Where-Object { -not (Get-HeadsetVoiceEnabled -HeadsetId $_.Id) })
+        if ($skipped.Count -gt 0) {
+            $offIds = @($skipped | ForEach-Object { [int]$_.Id })
+            $rows = @($rows | Where-Object { $offIds -notcontains [int]$_.Id })
+            if ($rows.Count -eq 0) {
+                $offText = if ($skipped.Count -eq 1) { Get-VoiceText -Key 'PttOffHeadset' -Fallback 'Push to talk is off on this headset.' }
+                           else { Get-VoiceText -Key 'PttOffTarget' -Fallback 'Push to talk is off on every headset of this target.' }
+                return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Skipped = @($skipped | ForEach-Object { $_.Name }); Error = $offText }
+            }
         }
         # A previous session of this operator on other headsets must not keep playing.
         $state = Get-VoiceStateData
@@ -849,6 +994,7 @@ function Start-VoicePtt {
             chime        = [bool](Get-VoiceSetting -Name 'chime')
             duck         = [bool](Get-VoiceSetting -Name 'duck')
             duckLevel    = [int](Get-VoiceSetting -Name 'duck_level')
+            minVolumePct = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
             allowCapture = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
             jitterMs     = [int](Get-VoiceSetting -Name 'jitter_ms')
         }
@@ -861,15 +1007,22 @@ function Start-VoicePtt {
                 operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
                 targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); startedAt = (Get-VoiceNowText)
             }
-            $fence = @{ Fenced = $false }
-            $voiceEntry = $entry; $voicePath = $path; $voiceEpoch = $epoch0; $voiceFence = $fence
+            # A stop of this operator that arrived during the start (page closed right after a tap) wins too.
+            $fence = @{ Fenced = $false; Stopped = $false }
+            $voiceEntry = $entry; $voicePath = $path; $voiceEpoch = $epoch0; $voiceFence = $fence; $voiceStart = $startTicks
             Edit-VoiceState -Edit {
                 param($s)
-                if ([int]$s.epoch -ne $voiceEpoch) { $voiceFence.Fenced = $true } else { $s.operators[$voicePath] = $voiceEntry }
+                if ([int]$s.epoch -ne $voiceEpoch) { $voiceFence.Fenced = $true }
+                elseif ($s.stops[$voicePath] -and [long]$s.stops[$voicePath].at -gt $voiceStart) { $voiceFence.Fenced = $true; $voiceFence.Stopped = $true; [void]$s.operators.Remove($voicePath) }
+                else { $s.operators[$voicePath] = $voiceEntry }
             }
             if ($fence.Fenced) {
                 $undo = @($rows)
                 [void](Send-VoiceCompanion -Rows $undo -Path '/voice/stop' -Body @{ path = $path })
+                if ($fence.Stopped) {
+                    Write-Log ("Voice: talk '{0}' undone, it was stopped while it started" -f $Operator) -Level INFO
+                    return @{ Ok = $false; Disabled = $false; Path = $path; Results = $results; Error = (Get-VoiceText -Key 'TalkStopped' -Fallback 'The talk was stopped while it started.') }
+                }
                 Write-Log ("Voice: talk '{0}' undone, an emergency stop happened while it started" -f $Operator) -Level WARNING
                 return @{ Ok = $false; Disabled = $false; Path = $path; Results = $results; Error = (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
             }
@@ -878,7 +1031,7 @@ function Start-VoicePtt {
         Write-Log ("Voice: talk '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count) -Level $(if ($failed.Count) { 'WARNING' } else { 'INFO' })
         $err = ''
         if ($reached.Count -eq 0) { $err = (Get-VoiceStartError -Results $results -Raw $raw) }
-        return @{ Ok = ($reached.Count -gt 0); Disabled = $false; Path = $path; Results = $results; Error = $err }
+        return @{ Ok = ($reached.Count -gt 0); Disabled = $false; Path = $path; Results = $results; Skipped = @($skipped | ForEach-Object { $_.Name }); Error = $err }
     } catch {
         Write-Log ("Start-VoicePtt failed: {0}" -f $_.Exception.Message) -Level ERROR
         return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Error = [string]$_.Exception.Message }
@@ -909,6 +1062,13 @@ function Stop-VoicePtt {
     $path = ConvertTo-VoiceOperatorPath -Operator $Operator
     try {
         [void](Invoke-VoiceStateMaintenance)
+        # Seen by a start of this operator that is still running (kept one minute).
+        $voicePath = $path; $voiceNow = [datetime]::UtcNow.Ticks
+        Edit-VoiceState -Edit {
+            param($s)
+            foreach ($k in @($s.stops.Keys)) { if ($voiceNow - [long]$s.stops[$k].at -gt 600000000) { [void]$s.stops.Remove($k) } }
+            $s.stops[$voicePath] = @{ at = $voiceNow }
+        }
         $state = Get-VoiceStateData
         $entry = $state.operators[$path]
         if (-not $entry) {

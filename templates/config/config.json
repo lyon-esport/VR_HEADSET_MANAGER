@@ -26,6 +26,7 @@
                 "chime":  true,
                 "duck":  true,
                 "duck_level":  30,
+                "min_voice_volume_pct":  50,
                 "operator_voice_in_stream":  false,
                 "record_player_answers":  false,
                 "latch_mode":  false,

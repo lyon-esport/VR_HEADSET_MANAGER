@@ -675,6 +675,10 @@ function Invoke-RouteCompaniontelemetry {
         $kind = 'ok'
         $cfg = Get-CompanionServerConfig -HeadsetId $hid -Hot $hot -RequestFull ([bool]$out.Row.RequestFull) -AppsSig ([string]$out.Row.AppsSig)
         $cfg['apps'] = [int]$out.Apps
+        if (Get-Command Sync-HeadsetVoiceWish -ErrorAction SilentlyContinue) {
+            $voiceWish = Sync-HeadsetVoiceWish -HeadsetId $hid
+            if ($null -ne $voiceWish) { $cfg['voiceEnabled'] = [bool]$voiceWish }
+        }
         Send-JsonResponse -Response $response -Body $cfg
     } catch [System.IO.InvalidDataException] {
         # Read-RequestBody already answered (413 body too large); nothing to send.

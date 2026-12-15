@@ -471,6 +471,7 @@ function Get-PublishedUsbSnapshot {
 # thinking about it keeps the pre-lane behaviour instead of queueing behind a download.
 $script:SlowRoutes = @{
     '/api/voice/listen'                  = $true   # starts scrcpy + ffmpeg (about 5 s to first audio)
+    '/api/voice/enabled'                 = $true   # companion HTTP to the headset
     '/api/voice/delivery'                = $true   # GET /voice/status of each target headset (parallel, <= 800 ms)
     '/api/firewall/blocks'               = $true   # GET: bulk read of the firewall rules through CIM (1-2 s on a cache miss)
     '/api/firewall/blocks/remove'        = $true   # POST: Remove-NetFirewallRule per rule + a fresh read
@@ -896,6 +897,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttPost')
     ,@('GET',   '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttGet')
     ,@('POST',  '/api/voice/stop-all',                    'Invoke-RouteVoiceStopAll')
+    ,@('POST',  '/api/voice/enabled',                     'Invoke-RouteVoiceEnabled')        # push to talk on / off for one headset
     ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
     ,@('GET',   '/api/voice/delivery',                    'Invoke-RouteVoiceDelivery')

@@ -1196,6 +1196,8 @@
           desc: 'Ask the headset to lower the game volume while the operator speaks.' },
         { path: 'PTT.duck_level', label: 'Ducking level', type: 'number', min: 0, max: 100, unit: '%',
           desc: 'Requested game volume while the operator speaks, in percent. This is only a request: the Companion app on the headset decides the real ducking depth.' },
+        { path: 'PTT.min_voice_volume_pct', label: 'Minimum operator volume', type: 'number', min: 0, max: 100, unit: '%',
+          desc: 'The operator voice is never quieter than this on the headset, even when the player turned the sound down. The voice is amplified first; when the player volume is very low, the headset volume is also raised during the talk, then put back. 0 = the voice follows the player volume. Needs Companion 1.7.1.' },
         { path: 'PTT.operator_voice_in_stream', label: 'Operator voice in the headset capture', type: 'boolean',
           desc: 'Allow the operator voice to be captured with the headset audio (cast, recordings). Off by default: the voice stays private to the player.' },
         { path: 'PTT.record_player_answers', label: 'Record player answers', type: 'boolean',

@@ -171,6 +171,10 @@
     .ghost { position: fixed; z-index: 1000; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; box-shadow: 0 6px 20px rgba(0,0,0,0.4); opacity: 0.92; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .ghost.copy::before { content: '+ '; }
 
+    .op-row { display: flex; gap: 6px; align-items: center; }
+    .op-row input { flex: 1; min-width: 0; }
+    #op-dice { width: 44px; height: 44px; flex: none; }
+    #op-dice:disabled { opacity: 0.45; cursor: not-allowed; }
     .menu { position: absolute; z-index: 60; right: 4px; top: 44px; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 6px; min-width: 200px; box-shadow: 0 6px 20px rgba(0,0,0,0.4); display: flex; flex-direction: column; gap: 2px; }
     .menu label { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
     .menu label:hover { background: var(--bg3); }
@@ -212,7 +216,6 @@
     <div class="banner error" id="ban-nomic" hidden role="alert">
       <strong data-t="NoMicTitle">The microphone is not available in this browser.</strong>
       <span data-t="NoMicBody">Browsers only allow the microphone on an HTTPS page or on localhost, and this page was opened over plain HTTP. You can still control groups, listen to players and use the buttons, but no voice is sent.</span>
-      <a id="nomic-link" href="/talk_trust.html" data-t="NoMicLink" hidden>Enable the microphone on this device</a>
     </div>
     <div class="banner" id="ban-disabled" hidden role="alert">
       <strong data-t="DisabledTitle">Push to talk is disabled.</strong>
@@ -229,7 +232,10 @@
     <section class="panel" aria-labelledby="op-label">
       <div class="field">
         <label for="op-name" id="op-label" data-t="OperatorLabel">Operator name</label>
-        <input type="text" id="op-name" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="op-hint">
+        <div class="op-row">
+          <input type="text" id="op-name" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="op-hint">
+          <button type="button" class="icon-btn" id="op-dice" data-t-title="OperatorDice" aria-label="Another random name" title="Another random name"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><g fill="currentColor" stroke="none"><circle cx="8" cy="8" r="1.6"/><circle cx="16" cy="8" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="8" cy="16" r="1.6"/><circle cx="16" cy="16" r="1.6"/></g></svg></button>
+        </div>
         <span class="hint" id="op-hint"><span data-t="OperatorPath">Voice path</span>: <code id="op-path">ptt/op-operator</code></span>
       </div>
       <div class="field">
@@ -250,7 +256,7 @@
         <span class="lbl" data-t="OptionsLabel">Options</span>
         <div style="display:flex; gap:14px; flex-wrap:wrap;">
           <label class="check"><input type="checkbox" id="chk-latch"><span data-t="LatchLabel">Latch mode (press once to talk, again to stop)</span></label>
-          <label class="check"><input type="checkbox" id="chk-halfduplex" checked><span data-t="HalfDuplexLabel">Mute players' voices while I talk</span></label>
+          <label class="check"><input type="checkbox" id="chk-halfduplex" checked><span data-t="HalfDuplexLabel">Mute Listen while an operator talks (prevents the audio loop)</span></label>
         </div>
       </div>
       <div class="spacer"></div>

@@ -72,9 +72,76 @@ function Invoke-CompanionPostMany {
 function Reset-Fakes { $script:calls.Clear(); $script:failIds = @(); $script:kv = @{}; $script:onPlay = $null }
 
 $global:mediamtxRtspPort = 8554
-foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
+foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'min_voice_volume_pct', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
     Remove-Variable -Name ("PTT_{0}" -f $v) -Scope Global -ErrorAction SilentlyContinue
 }
+
+# ------------------------------------------------------------------ stop during a start
+Reset-Fakes
+$realPost = ${function:Send-VoiceCompanion}
+function Send-VoiceCompanion {
+    param($Rows, [string]$Path, $Body)
+    $res = & $realPost -Rows $Rows -Path $Path -Body $Body
+    if ($Path -eq '/voice/play') { Start-Sleep -Milliseconds 20; [void](Stop-VoicePtt -Operator 'manu') }
+    return $res
+}
+$r = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'stop during a start: the start is undone, nothing recorded' (-not $r.Ok -and @((Get-VoiceState).Operators).Count -eq 0 -and $script:calls[$script:calls.Count - 1].Path -eq '/voice/stop')
+Set-Item -Path function:Send-VoiceCompanion -Value $realPost
+$r = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'stop during a start: the next start works' ($r.Ok -and @((Get-VoiceState).Operators).Count -eq 1)
+[void](Stop-VoicePtt -Operator 'manu')
+
+# ------------------------------------------------------------------ per-headset switch
+function Remove-DbKeyValue { param([string]$Key) $script:kv.Remove($Key) }
+function Get-CompanionTelemetryDoc { param([int]$HeadsetId) return (Get-DbKeyValue -Key ('companion_telemetry_{0}' -f $HeadsetId)) }
+function Set-FakeVoiceReport([int]$Id, [bool]$On, [datetime]$At) {
+    Set-DbKeyValue -Key ('companion_telemetry_{0}' -f $Id) -Value @{ voiceEnabled = $On; obs = @{ voiceEnabled = $At.ToString('o') } }
+}
+$rowA = $script:registry[0]; $rowB = $script:registry[1]
+$t0 = [datetime]::UtcNow
+Assert-Case 'switch: on by default' ((Resolve-HeadsetVoiceEnabled -Wish $null -Reported $null -ReportedAt $null) -eq $true)
+Assert-Case 'switch: the headset value is followed' ((Resolve-HeadsetVoiceEnabled -Wish $null -Reported $false -ReportedAt $t0) -eq $false)
+Assert-Case 'switch: a change not delivered yet wins' ((Resolve-HeadsetVoiceEnabled -Wish @{ Enabled = $false; At = $t0.AddMinutes(-5); Pending = $true } -Reported $true -ReportedAt $t0) -eq $false)
+Assert-Case 'switch: a newer change on the headset wins' ((Resolve-HeadsetVoiceEnabled -Wish @{ Enabled = $false; At = $t0.AddMinutes(-5); Pending = $false } -Reported $true -ReportedAt $t0) -eq $true)
+Assert-Case 'switch: a newer change from VRHM wins' ((Resolve-HeadsetVoiceEnabled -Wish @{ Enabled = $false; At = $t0; Pending = $false } -Reported $true -ReportedAt $t0.AddMinutes(-5)) -eq $false)
+
+Reset-Fakes
+$r = Set-HeadsetVoiceEnabled -Headset $rowA -Enabled $false
+Assert-Case 'switch off: stored and applied' ($r.Ok -and $r.Applied -and -not (Get-HeadsetVoiceEnabled -HeadsetId 1 -NoMemo))
+Assert-Case 'switch off: sent to the Companion' ($script:calls.Count -eq 1 -and $script:calls[0].Path -eq '/voice/enabled' -and $script:calls[0].Body.enabled -eq $false)
+Assert-Case 'switch off: listed' (@(Get-VoiceOffHeadsetIds).Count -eq 1 -and @(Get-VoiceOffHeadsetIds)[0] -eq 1)
+$script:calls.Clear()
+[void](Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 2)
+Assert-Case 'play: the minimum operator volume is sent (50 % by default)' (@($script:calls | Where-Object { $_.Path -eq '/voice/play' })[0].Body.minVolumePct -eq 50)
+[void](Stop-VoicePtt -Operator 'manu')
+$script:calls.Clear()
+$r = Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 1
+Assert-Case 'switch off: a talk to it is refused, nothing sent' (-not $r.Ok -and $r.Error -match 'off on this headset' -and $script:calls.Count -eq 0)
+$r = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'switch off: left out of a talk to all' ($r.Ok -and @($script:calls | Where-Object { $_.Path -eq '/voice/play' -and $_.Key -eq 1 }).Count -eq 0 -and @($r.Skipped) -contains 'Quest A')
+Assert-Case 'switch off: the others are reached' (@($r.Results | Where-Object { $_.ok }).Count -eq 2)
+[void](Stop-VoicePtt -Operator 'manu')
+
+Reset-Fakes; $script:HeadsetVoiceMemo = @{}
+$script:failIds = @(2); $script:failStatus = 0
+$r = Set-HeadsetVoiceEnabled -Headset $rowB -Enabled $false
+Assert-Case 'switch, headset away: stored, not applied' ($r.Ok -and -not $r.Applied -and $r.Error -and -not (Get-HeadsetVoiceEnabled -HeadsetId 2 -NoMemo))
+Set-FakeVoiceReport -Id 2 -On $true -At ([datetime]::UtcNow)
+Assert-Case 'switch, headset back: the value is sent in the answer' ((Sync-HeadsetVoiceWish -HeadsetId 2) -eq $false)
+Set-FakeVoiceReport -Id 2 -On $false -At ([datetime]::UtcNow)
+Assert-Case 'switch, headset agrees: nothing more to send' ($null -eq (Sync-HeadsetVoiceWish -HeadsetId 2) -and -not (Get-HeadsetVoiceWish -HeadsetId 2 -NoMemo).Pending)
+Set-FakeVoiceReport -Id 2 -On $true -At ([datetime]::UtcNow.AddSeconds(1))
+Assert-Case 'switch turned on in the headset later: followed' ((Get-HeadsetVoiceEnabled -HeadsetId 2 -NoMemo) -and $null -eq (Sync-HeadsetVoiceWish -HeadsetId 2))
+
+Reset-Fakes; $script:HeadsetVoiceMemo = @{}
+$script:failIds = @(1); $script:failStatus = 404
+$r = Set-HeadsetVoiceEnabled -Headset $rowA -Enabled $false
+Assert-Case 'switch, old Companion: still off for VRHM, voice stopped' ($r.Ok -and -not $r.Applied -and @($script:calls | Where-Object { $_.Path -eq '/voice/stop' }).Count -eq 1 -and -not (Get-HeadsetVoiceEnabled -HeadsetId 1 -NoMemo))
+Remove-HeadsetVoiceEnabled -HeadsetId 1
+Assert-Case 'switch: forgotten with the headset' (Get-HeadsetVoiceEnabled -HeadsetId 1 -NoMemo)
+Assert-Case 'HTTP 403 of a headset = push to talk off there' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 403; Error = 'x' }) -match 'off on this headset')
+Reset-Fakes; $script:failStatus = 0; $script:HeadsetVoiceMemo = @{}
 
 # ------------------------------------------------------------------ operator path
 Assert-Case 'path: plain name' ((ConvertTo-VoiceOperatorPath -Operator 'Manu') -eq 'ptt/op-manu')

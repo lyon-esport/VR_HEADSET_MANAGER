@@ -316,6 +316,9 @@ function Get-Config {
     $global:PTT_latch_mode = if ($pttCfg -and $null -ne $pttCfg.latch_mode) { [bool]$pttCfg.latch_mode } else { $false }
     $pttHotkey = if ($pttCfg -and $null -ne $pttCfg.hotkey) { ([string]$pttCfg.hotkey).Trim() } else { 'Space' }
     $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
+    # The operator voice is never quieter than this on the headset (0 = it follows the game volume).
+    $pttMinVol = if ($pttCfg -and $null -ne $pttCfg.min_voice_volume_pct) { try { [int]$pttCfg.min_voice_volume_pct } catch { 50 } } else { 50 }
+    $global:PTT_min_voice_volume_pct = [Math]::Min(100, [Math]::Max(0, $pttMinVol))
     $pttTransport = if ($pttCfg -and $null -ne $pttCfg.transport) { ([string]$pttCfg.transport).Trim().ToLowerInvariant() } else { 'tcp' }
     if ($pttTransport -notin @('tcp', 'udp')) { $pttTransport = 'tcp' }
     $global:PTT_transport = $pttTransport

@@ -19,7 +19,6 @@
     PageTitle: 'Talk to players',
     NoMicTitle: 'The microphone is not available in this browser.',
     NoMicBody: 'Browsers only allow the microphone on an HTTPS page or on localhost, and this page was opened over plain HTTP. You can still control groups, listen to players and use the buttons, but no voice is sent.',
-    NoMicLink: 'Enable the microphone on this device',
     DisabledTitle: 'Push to talk is disabled.',
     DisabledBody: 'Enable it in the application configuration (Push to talk section).',
     NoMediaMtxTitle: 'Streaming server not available.',
@@ -27,6 +26,7 @@
     OperatorLabel: 'Operator name',
     OperatorPath: 'Voice path',
     OperatorPlaceholder: 'Your name',
+    OperatorDice: 'Another random name',
     OperatorInvalid: 'Enter a name (letters or digits).',
     OperatorNoLetters: 'This name has no usable letter or digit: the voice path will be "operator".',
     MicLabel: 'Microphone',
@@ -45,7 +45,8 @@
     NeedName: 'Enter your operator name first.',
     OptionsLabel: 'Options',
     LatchLabel: 'Latch mode (press once to talk, again to stop)',
-    HalfDuplexLabel: 'Mute players\' voices while I talk',
+    HalfDuplexLabel: 'Mute Listen while an operator talks (prevents the audio loop)',
+    HowlStopped: 'Audio loop detected: Listen is now muted while an operator talks.',
     StopAll: 'STOP ALL',
     StopAllDone: 'Everything stopped.',
     StopAllPartial: 'Stopped, but some headsets did not answer.',
@@ -104,7 +105,12 @@
     HeardWaiting: 'Waiting for audio',
     HeardNo: 'Not receiving',
     HeardNoVoice: 'Companion too old',
-    HeardSummary: '{0}/{1} headsets hear you'
+    HeardSummary: '{0}/{1} headsets hear you',
+    PttOff: 'Talk off',
+    PttOffTitle: 'Push to talk is off on this headset. Open its menu to turn it on.',
+    PttOffGroup: 'Push to talk is off on every headset of this group.',
+    PttSwitch: 'Push to talk on this headset',
+    PttSwitchLater: 'Saved. The headset gets it when it answers.'
   };
   var texts = {};
   function t(key) {
@@ -157,6 +163,17 @@
     if (!s) s = 'operator';
     return 'ptt/op-' + s;
   }
+  // Default operator names of a device that never had one. The number keeps two devices that draw the
+  // same name on different voice paths.
+  var FUN_NAMES = ['God', 'Zeus', 'Odin', 'Thor', 'Athena', 'Apollo', 'Hermes', 'Poseidon', 'Anubis', 'Merlin', 'Gandalf',
+    'The Master', 'The Architect', 'The Oracle', 'The Narrator', 'The Wizard', 'The Boss', 'The Chosen One', 'The Puppet Master', 'The Voice',
+    'Big Boss', 'Game Master', 'Dungeon Master', 'Grand Master', 'Overlord', 'Captain', 'Commander', 'Admiral',
+    'Mission Control', 'Ground Control', 'Control Tower', 'Voice From Above', 'Guardian Angel', 'Deus Ex Machina', 'Final Boss', 'Morpheus'];
+  function funName(not) {
+    var base = String(not || '').replace(/ \d+$/, ''), n;
+    do { n = FUN_NAMES[Math.floor(Math.random() * FUN_NAMES.length)]; } while (n === base);
+    return n + ' ' + (10 + Math.floor(Math.random() * 90));
+  }
   function nameHasUsableChar(name) {
     var s = String(name || '');
     try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
@@ -169,7 +186,7 @@
   var headsets = [];            // [{id, name}]
   var groups = [];              // [{id, name, color, sortOrder, headsetIds:[]}]
   var online = {};              // display name (underscored) -> true
-  var serverState = { operators: [], listens: [], enabled: true };
+  var serverState = { operators: [], listens: [], enabled: true, off: {} };
   var netError = false;
   var selected = { type: 'all', id: 0 };   // last selected target (the hotkey talks to it)
   var talk = null;              // {key, target, source}
@@ -479,8 +496,8 @@
   }
 
   // ---- delivery feedback: which target headsets really hear the operator -----------------------
-  var delivery = { timer: 0, busy: false, byId: {}, summary: null };
-  var DELIVERY_POLL_MS = 500;
+  var delivery = { timer: 0, busy: false, byId: {}, heardAt: {}, summary: null };
+  var DELIVERY_POLL_MS = 500, HEARD_HOLD_MS = 1500;   // a pause between words is not "not heard"
 
   function deliveryTick() {
     delivery.timer = 0;
@@ -493,7 +510,15 @@
         var d = r.data || {};
         if (!r.ok || !d.ok || !d.active) return;
         var by = {};
-        (d.headsets || []).forEach(function (h) { by[h.headsetId] = h; });
+        var now = Date.now();
+        (d.headsets || []).forEach(function (h) {
+          if (h.status === 'heard') delivery.heardAt[h.headsetId] = now;
+          else if (h.status === 'silent' && now - (delivery.heardAt[h.headsetId] || 0) < HEARD_HOLD_MS) {
+            h.status = 'heard';
+            if (d.summary) { d.summary.heard++; d.summary.silent--; }
+          }
+          by[h.headsetId] = h;
+        });
         delivery.byId = by; delivery.summary = d.summary || null;
         renderDelivery();
       }).catch(function () { delivery.busy = false; });
@@ -503,7 +528,7 @@
   function deliveryStart() { if (!delivery.timer) delivery.timer = setTimeout(deliveryTick, 300); }
   function deliveryClear() {
     if (delivery.timer) { clearTimeout(delivery.timer); delivery.timer = 0; }
-    delivery.byId = {}; delivery.summary = null;
+    delivery.byId = {}; delivery.heardAt = {}; delivery.summary = null;
     renderDelivery();
   }
   function heardInfo(status) {
@@ -536,11 +561,73 @@
   }
 
   // ---- talk (PTT) -----------------------------------------------------------------------------
+  // Reason why a target cannot be talked to (push to talk switched off on its headsets), else ''.
+  function targetOff(tg) {
+    if (tg.type === 'headset') return serverState.off[tg.id] ? t('PttOffTitle') : '';
+    var g = tg.type === 'group' ? groupById(tg.id) : null;
+    return (g && g.headsetIds.length && g.headsetIds.every(function (id) { return serverState.off[id]; })) ? t('PttOffGroup') : '';
+  }
+  function setHeadsetPtt(hid, on) {
+    if (on) delete serverState.off[hid]; else serverState.off[hid] = true;
+    updateDynamic();
+    api('POST', '/api/voice/enabled', { headsetId: hid, enabled: on }, 10000).then(function (r) {
+      if (reportApi(r)) { if (r.data.applied) toast(t('Saved')); else toast(t('PttSwitchLater') + (r.data.error ? ' ' + r.data.error : ''), true); }
+      return pollState();
+    }).catch(function () { toast(t('ErrGeneric'), true); });
+  }
+
+  // v2: every browser starts again from the safe default (guard on).
+  var HALF_DUPLEX_KEY = 'vrhm-talk-halfduplex-v2';
   function setTrackEnabled(on) { if (mic.track) mic.track.enabled = !!on; }
 
+  // Audio loop guard. Operator voice -> headset speaker -> headset microphone -> Listen -> PC speakers
+  // -> operator microphone howls, so Listen is silent while an operator talks and until the end of
+  // the voice has come back through the Listen delay: every Listen for this page's own talk, the
+  // headsets talked to for the talk of another operator (that operator may sit in the same room).
+  var LISTEN_TAIL_MS = 1200, OTHER_TALK_HOLD_MS = 2000;   // the state of the others is read once a second
+  var duplex = { talking: false, endedAt: 0, others: {} };
+  function listenMuted(hid) {
+    if (!$('chk-halfduplex').checked) return false;
+    var now = Date.now();
+    return !!talk || now - duplex.endedAt < LISTEN_TAIL_MS || now < (duplex.others[hid] || 0);
+  }
   function applyHalfDuplex() {
-    var mute = !!(talk && $('chk-halfduplex').checked);
-    Object.keys(listens).forEach(function (k) { var l = listens[k]; if (l.audio) l.audio.muted = mute; });
+    if (talk) duplex.talking = true;
+    else if (duplex.talking) {
+      duplex.talking = false; duplex.endedAt = Date.now();
+      setTimeout(applyHalfDuplex, LISTEN_TAIL_MS + 20);
+    }
+    Object.keys(listens).forEach(function (k) { var l = listens[k]; if (l.audio) l.audio.muted = listenMuted(k); });
+  }
+  function noteOtherTalks() {
+    remoteOps().forEach(function (o) { (o.headsetIds || []).forEach(function (id) { duplex.others[id] = Date.now() + OTHER_TALK_HOLD_MS; }); });
+    applyHalfDuplex();
+  }
+
+  // Safety net when the guard is unchecked: a steady narrow peak, or a saturated Listen, while a voice
+  // plays on that headset is a howl. st keeps { since, bin } between two calls; power = linear spectrum.
+  var HOWL_MS = 600, HOWL_SHARE = 0.7, HOWL_MIN_POWER = 1e-5, HOWL_MIN_BIN = 3, HOWL_LOUD_RMS = 0.4;
+  function howlStep(st, power, rms, now) {
+    var total = 0, best = HOWL_MIN_BIN, i;
+    for (i = HOWL_MIN_BIN; i < power.length; i++) { total += power[i]; if (power[i] > power[best]) best = i; }
+    var peak = (power[best - 1] || 0) + power[best] + (power[best + 1] || 0);
+    var narrow = power[best] > HOWL_MIN_POWER && peak / total > HOWL_SHARE;
+    if (!narrow && rms < HOWL_LOUD_RMS) { st.since = 0; return false; }
+    if (!st.since || (narrow && rms < HOWL_LOUD_RMS && Math.abs(best - st.bin) > 1)) { st.since = now; st.bin = best; return false; }
+    return now - st.since >= HOWL_MS;
+  }
+  function howlCheck(hid, l, rms) {
+    if (l.audio.muted || !(talk || Date.now() < (duplex.others[hid] || 0))) { l.howl = null; return; }
+    if (!l.freq) l.freq = new Float32Array(l.analyser.frequencyBinCount);
+    l.analyser.getFloatFrequencyData(l.freq);
+    var power = new Float32Array(l.freq.length);
+    for (var i = 0; i < power.length; i++) power[i] = Math.pow(10, l.freq[i] / 10);
+    if (!l.howl) l.howl = { since: 0, bin: 0 };
+    if (!howlStep(l.howl, power, rms, Date.now())) return;
+    l.howl = null;
+    $('chk-halfduplex').checked = true; lsSet(HALF_DUPLEX_KEY, '1');
+    applyHalfDuplex();
+    toast(t('HowlStopped'), true);
   }
 
   function selectTarget(tg) { selected = { type: tg.type, id: tg.id || 0 }; updateDynamic(); }
@@ -551,6 +638,8 @@
     if (!opName) { toast(t('NeedName'), true); return; }
     var key = targetKey(target);
     if (talk && talk.key === key) return;
+    var offWhy = targetOff(target);
+    if (offWhy) { toast(offWhy, true); return; }
     selectTarget(target);
     var mine = { key: key, target: { type: target.type, id: target.id || 0 }, source: source };
     talk = mine;
@@ -596,9 +685,12 @@
     setTimeout(function () { if (!talk) sendStop(target); }, 2000);
   }
 
+  var stopPending = null;   // a stop not answered yet, for a page that closes meanwhile
   function sendStop(target) {
     var body = { operator: opName, target: target };
-    chain = chain.then(function () { return api('POST', '/api/voice/ptt/stop', body, 8000); }).catch(function () {});
+    stopPending = target;
+    chain = chain.then(function () { return api('POST', '/api/voice/ptt/stop', body, 8000); }).catch(function () {})
+      .then(function () { if (stopPending === target) stopPending = null; });
   }
 
   function stopTalk() {
@@ -713,14 +805,12 @@
     resetHeld();
   });
   window.addEventListener('pagehide', function () {
-    if (talk) {
-      var tg = talk.target;
-      talk = null;
-      setTrackEnabled(false);
-      if (navigator.sendBeacon) {
-        try { navigator.sendBeacon('/api/voice/ptt/stop', new Blob([JSON.stringify({ operator: opName, target: tg })], { type: 'application/json' })); } catch (e) {}
-      }
+    var tg = talk ? talk.target : stopPending;
+    if (tg && navigator.sendBeacon) {
+      try { navigator.sendBeacon('/api/voice/ptt/stop', new Blob([JSON.stringify({ operator: opName, target: tg })], { type: 'application/json' })); } catch (e) {}
     }
+    talk = null;
+    setTrackEnabled(false);
     deleteSession(mic.location);
     Object.keys(listens).forEach(function (k) { deleteSession(listens[k].location); });
   });
@@ -915,7 +1005,7 @@
       var stream = (evt.streams && evt.streams[0]) ? evt.streams[0] : new MediaStream([evt.track]);
       if (!l.audio) { l.audio = new Audio(); l.audio.autoplay = true; l.audio.setAttribute('playsinline', ''); }
       l.audio.srcObject = stream;
-      l.audio.muted = !!(talk && $('chk-halfduplex').checked);
+      l.audio.muted = listenMuted(hid);
       var p = l.audio.play();
       l.blocked = false;
       if (p && p.catch) p.catch(function () { l.blocked = true; updateDynamic(); });
@@ -1015,7 +1105,9 @@
           l.analyser.getByteTimeDomainData(l.buf);
           var sum = 0;
           for (var i = 0; i < l.buf.length; i++) { var v = (l.buf[i] - 128) / 128; sum += v * v; }
-          level = Math.min(1, Math.sqrt(sum / l.buf.length) * 4);
+          var rms = Math.sqrt(sum / l.buf.length);
+          level = Math.min(1, rms * 4);
+          if (l.audio) howlCheck(k, l, rms);
         } else if (l.want) any = true;
         var els = document.querySelectorAll('[data-meter="' + k + '"]');
         for (var j = 0; j < els.length; j++) els[j].style.width = Math.round(level * 100) + '%';
@@ -1203,6 +1295,7 @@
     var nameLock = !!(mic.wantLive || talk);
     var nameEl = $('op-name');
     if (nameEl.disabled !== nameLock) nameEl.disabled = nameLock;
+    $('op-dice').disabled = nameLock;
     var talkKey = talk ? talk.key : '';
     var selKey = targetKey(selected);
     var ops = serverState.operators || [];
@@ -1234,7 +1327,12 @@
       var label;
       if (tg.type === 'all') label = t(mine ? 'PttAllOn' : 'PttAll');
       else if (tg.type === 'group') { var gg = groupById(tg.id); label = gg ? t(mine ? 'PttGroupOn' : 'PttGroup', gg.name) : '?'; }
-      else label = t(mine ? 'PttHeadsetOn' : 'PttHeadset');
+      else label = t(mine ? 'PttHeadsetOn' : (serverState.off[tg.id] ? 'PttOff' : 'PttHeadset'));
+      var why = targetOff(tg);
+      var empty = tg.type === 'group' && !(groupById(tg.id) && groupById(tg.id).headsetIds.length);
+      // Never disable the button of the running talk: its release must still be seen.
+      b.disabled = !mine && (empty || !!why);
+      b.title = empty ? t('PttEmptyGroup') : why;
       if (b.textContent !== label) b.textContent = label;
     }
 
@@ -1307,7 +1405,6 @@
 
   function updateBanners() {
     $('ban-nomic').hidden = micAvailable();
-    $('nomic-link').hidden = !(cfg.https && cfg.https.enabled);
     var disabled = (serverState.enabled === false) || (cfg.settings && cfg.settings.enabled === false);
     $('ban-disabled').hidden = !disabled;
     $('ban-mediamtx').hidden = cfg.mediamtxEnabled !== false;
@@ -1318,7 +1415,9 @@
     return api('GET', '/api/voice/state', undefined, 4000).then(function (r) {
       if (!r.ok || !r.data || r.data.ok === false) throw new Error('state');
       netError = false;
-      serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [] };
+      var off = {};
+      (r.data.offHeadsetIds || []).forEach(function (id) { off[id] = true; });
+      serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [], off: off };
       if (r.data.maxTalkSec > 0) maxTalkSec = r.data.maxTalkSec;
       // a local listen whose server side ended (headset gone, scrcpy died, other operator stopped it)
       Object.keys(listens).forEach(function (k) {
@@ -1332,6 +1431,7 @@
           toast(t('ListenLost', h ? h.name : ('#' + k)), true);
         }
       });
+      noteOtherTalks();
       updateBanners();
       updateDynamic();
     }, function (err) { netError = true; renderStatus(); throw err; });
@@ -1445,6 +1545,7 @@
     groups.forEach(function (g) {
       html += '<label><input type="checkbox" data-mgid="' + g.id + '"' + (g.headsetIds.indexOf(hid) >= 0 ? ' checked' : '') + '><span class="sw" style="background:' + esc(g.color) + '"></span>' + esc(g.name) + '</label>';
     });
+    html += '<label><input type="checkbox" data-mptt' + (serverState.off[hid] ? '' : ' checked') + '>' + esc(t('PttSwitch')) + '</label>';
     m.innerHTML = html;
     tile.appendChild(m);
     btn.setAttribute('aria-expanded', 'true');
@@ -1453,6 +1554,7 @@
     if (first) first.focus();
     m.addEventListener('change', function (e) {
       var cb = e.target;
+      if (cb.hasAttribute('data-mptt')) { setHeadsetPtt(hid, cb.checked); return; }
       var gid = parseInt(cb.getAttribute('data-mgid'), 10);
       var g = groupById(gid);
       if (!g) return;
@@ -1558,8 +1660,15 @@
 
   function init() {
     // banners and texts first, with the English defaults
+    // The name typed (or drawn) on this device is kept; a device without one draws a funny one.
     opName = (lsGet('vrhm-talk-operator') || '').trim();
+    if (!opName) { opName = funName(''); lsSet('vrhm-talk-operator', opName); }
     $('op-name').value = opName;
+    $('op-dice').addEventListener('click', function () {
+      $('op-name').value = funName($('op-name').value);
+      saveOperator();
+      validateOperator();
+    });
     $('op-name').addEventListener('input', function () { this.setAttribute('data-touched', '1'); validateOperator(); opName = this.value.trim(); lsSet('vrhm-talk-operator', opName); });
     validateOperator();
     applyStaticTexts();
@@ -1570,8 +1679,8 @@
     $('mic-device').addEventListener('change', onMicDeviceChange);
     fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
-    $('chk-halfduplex').checked = lsGet('vrhm-talk-halfduplex') !== '0';
-    $('chk-halfduplex').addEventListener('change', function () { lsSet('vrhm-talk-halfduplex', this.checked ? '1' : '0'); applyHalfDuplex(); });
+    $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) !== '0';
+    $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
     $('chk-latch').addEventListener('change', function () {
       if (talk) stopTalk();   // finish the current talk (hold or latched) before the mode changes
       latch = this.checked; lsSet('vrhm-talk-latch', latch ? '1' : '0');

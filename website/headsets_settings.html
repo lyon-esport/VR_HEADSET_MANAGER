@@ -1106,6 +1106,13 @@
               </button>
               <span class="adv-note" id="adv-keepawake-note"></span>
             </div>
+            <div class="adv-field">
+              <label title="Off: operators cannot talk to this headset from the Talk page. Can also be switched in the VRHM Companion app on the headset.">Push to talk</label>
+              <button class="toggle-btn" id="adv-voice-toggle" style="font-size:.8rem;">
+                <span id="adv-voice-label">--</span>
+              </button>
+              <span class="adv-note" id="adv-voice-note"></span>
+            </div>
             <div class="adv-field" id="adv-doubletap-row">
               <label title="The tap on the side of the headset that toggles passthrough. Disabling it is lost when the headset restarts (see the re-apply switch at the top).">Side double tap <span class="adv-note">(session only)</span></label>
               <button class="toggle-btn" id="adv-doubletap-toggle" style="font-size:.8rem;">
@@ -3057,6 +3064,7 @@
           }
           setAdvToggleState('adv-guardian-pause', 'adv-guardian-pause-label', j.guardianPaused, 'Disabled', 'Enabled', true);
           setAdvToggleState('adv-keepawake-toggle', 'adv-keepawake-label', j.keepAwake !== false, 'On', 'Off');
+          setAdvToggleState('adv-voice-toggle', 'adv-voice-label', j.voiceEnabled !== false, 'On', 'Off');
           var kaNote = document.getElementById('adv-keepawake-note');
           if (kaNote) {
             var ka = j.keepAwakeApplied;
@@ -3155,6 +3163,7 @@
       var kaBtn = document.getElementById('adv-keepawake-toggle');
       kaBtn.classList.remove('on');
       kaBtn.disabled = false;
+      document.getElementById('adv-voice-note').textContent = '';
       var updBtn = document.getElementById('adv-updates-toggle');
       if (updBtn) { updBtn.dataset.blocked = ''; updBtn.classList.remove('on'); updBtn.disabled = true; }
       var updLabel = document.getElementById('adv-updates-toggle-label');
@@ -3462,6 +3471,28 @@
               setAdvToggleState('adv-keepawake-toggle', 'adv-keepawake-label', next, 'On', 'Off');
               if (note) note.textContent = j.applied ? ('applied via ' + (j.via === 'companion' ? 'companion app' : 'ADB')) : ('saved, not applied now' + (j.error ? ': ' + j.error : ''));
             } else { btn.disabled = false; alert(j.error || 'The change was not accepted.'); }
+          })
+          .catch(function() { btn.disabled = false; alert('Could not reach the server.'); });
+      });
+    })();
+    (function() {
+      var btn = document.getElementById('adv-voice-toggle');
+      if (!btn) return;
+      btn.addEventListener('click', function() {
+        if (!_advId) return;
+        var next = btn.dataset.state !== 'true';
+        var note = document.getElementById('adv-voice-note');
+        btn.disabled = true;
+        fetch('/api/voice/enabled', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ headsetId: parseInt(_advId, 10), enabled: next })
+        }).then(function(r) { return r.json(); })
+          .then(function(j) {
+            btn.disabled = false;
+            if (!j.ok) { alert(j.error || 'The change was not accepted.'); return; }
+            setAdvToggleState('adv-voice-toggle', 'adv-voice-label', next, 'On', 'Off');
+            if (note) note.textContent = j.applied ? 'applied' : ('saved, the headset gets it when it answers' + (j.error ? ': ' + j.error : ''));
           })
           .catch(function() { btn.disabled = false; alert('Could not reach the server.'); });
       });

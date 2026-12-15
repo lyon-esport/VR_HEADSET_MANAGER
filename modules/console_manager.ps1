@@ -4459,6 +4459,7 @@ function Show-SubMenu-Voice {
             @{ Key = '7'; Label = (Get-VoiceText -Key 'CliTestTone' -Fallback 'Send a test tone') },
             @{ Key = '8'; Label = (Get-VoiceText -Key 'CliPcMic' -Fallback 'Talk from this PC microphone') },
             @{ Key = '9'; Label = (Get-VoiceText -Key 'CliState' -Fallback 'Show the state') },
+            @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
         )
@@ -4589,6 +4590,25 @@ function Show-SubMenu-Voice {
                 Write-Host ('  ' + (Get-VoiceText -Key 'CliStatePushes' -Fallback 'Operator audio on this PC:')) -ForegroundColor White
                 if (@($s.Pushes).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
                 foreach ($u in @($s.Pushes)) { Write-Host ('    {0} {1} ({2})' -f $u.Operator, $u.Path, $u.Source) -ForegroundColor Cyan }
+                Wait-UiKey
+            }
+            'P' {
+                Write-Host ''
+                $known = @(Get-KnownHeadsets)
+                foreach ($h in $known) {
+                    $hOn = Get-HeadsetVoiceEnabled -HeadsetId ([int]$h.ID) -NoMemo
+                    Write-Host ('  {0,3}  {1}  {2}' -f $h.ID, $h.Name, $(if ($hOn) { $c.On } else { $c.Off })) -ForegroundColor $(if ($hOn) { 'Cyan' } else { 'DarkGray' })
+                }
+                $hid = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptHeadsetId' -Fallback 'Headset id')))).Trim(), [ref]$hid) -or $hid -le 0) { continue }
+                $row = $known | Where-Object { [string]$_.ID -eq [string]$hid } | Select-Object -First 1
+                if (-not $row) { Write-UiMessage -Text (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.') -Kind err; Wait-UiKey; continue }
+                $newOn = -not (Get-HeadsetVoiceEnabled -HeadsetId $hid -NoMemo)
+                $r = Set-HeadsetVoiceEnabled -Headset $row -Enabled $newOn
+                $line = '{0}: {1}' -f $row.Name, $(if ($newOn) { $c.On } else { $c.Off })
+                if ($r.Applied) { Write-UiMessage -Text $line -Kind ok }
+                elseif ($r.Ok) { Write-UiMessage -Text ($line + ' - ' + ((Get-VoiceText -Key 'CliPttSwitchLater' -Fallback 'saved, the headset gets it when it answers ({0})') -f $r.Error)) -Kind warn }
+                else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }
             'H' {

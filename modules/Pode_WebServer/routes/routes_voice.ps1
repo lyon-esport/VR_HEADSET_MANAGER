@@ -209,7 +209,8 @@ function Invoke-RouteVoiceGroupsMember {
 
 # API: POST /api/voice/ptt/start  body {operator, target:{type:'headset'|'group'|'all', id}}.
 # Tells every target headset Companion to play the operator path (parallel). 409 when push to
-# talk is disabled, 400 on bad input. Answers {ok, path, error, results:[{headsetId,name,ok,error,ms}]}.
+# talk is disabled, 400 on bad input. Answers {ok, path, error, results:[{headsetId,name,ok,error,ms}],
+# skipped:[name]} (skipped = left out, push to talk off on that headset).
 # Priority lane (operator real time).
 function Invoke-RouteVoicePttStart {
     param([Parameter(Mandatory = $true)] $Context)
@@ -231,7 +232,39 @@ function Invoke-RouteVoicePttStart {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
             return
         }
-        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; path = [string]$r.Path; error = [string]$r.Error; results = @($r.Results) } -Depth 5
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; path = [string]$r.Path; error = [string]$r.Error; results = @($r.Results); skipped = @($r.Skipped | Where-Object { $_ }) } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/enabled  body {headsetId, enabled:true|false}. Push to talk on / off for one
+# headset. Answers {ok, enabled, applied, error}: applied = the headset took it now (otherwise it is
+# sent when the headset reports). 400 on bad input, 404 unknown headset. Slow lane (companion HTTP).
+function Invoke-RouteVoiceEnabled {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $hid = 0
+        [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
+        if ($hid -le 0 -or $null -eq $json.PSObject.Properties['enabled'] -or $json.enabled -isnot [bool]) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId and enabled (true or false) required' } -StatusCode 400
+            return
+        }
+        $row = @(Get-KnownHeadsets) | Where-Object { [string]$_.ID -eq [string]$hid } | Select-Object -First 1
+        if (-not $row) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.') } -StatusCode 404
+            return
+        }
+        $r = Set-HeadsetVoiceEnabled -Headset $row -Enabled ([bool]$json.enabled)
+        $code = if ($r.Ok) { 200 } else { 500 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; enabled = [bool]$json.enabled; applied = [bool]$r.Applied; error = [string]$r.Error } -StatusCode $code
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {
@@ -407,7 +440,8 @@ function Invoke-RouteVoiceListen {
     return
 }
 
-# API: GET /api/voice/state -> {ok, enabled, maxTalkSec, operators:[...], listens:[...], pushes:[...]}.
+# API: GET /api/voice/state -> {ok, enabled, maxTalkSec, operators:[...], listens:[...], pushes:[...],
+# offHeadsetIds:[id]} (offHeadsetIds = headsets whose push to talk is off).
 # Stale entries are cleaned on the way (see Get-VoiceState).
 function Invoke-RouteVoiceState {
     param([Parameter(Mandatory = $true)] $Context)
@@ -427,7 +461,7 @@ function Invoke-RouteVoiceState {
         })
         Send-JsonResponse -Response $response -Body @{
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
-            operators = $ops; listens = $listens; pushes = $pushes
+            operators = $ops; listens = $listens; pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
         } -Depth 6
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
