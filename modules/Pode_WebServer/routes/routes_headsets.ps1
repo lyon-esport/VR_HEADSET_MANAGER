@@ -443,6 +443,7 @@ function Invoke-RouteHeadsetStatus {
         $timeMin    = if ($row.TimeRemainingMin -and $row.TimeRemainingMin -ne '-' -and $row.TimeRemainingMin -ne '') { [int]$row.TimeRemainingMin } else { $null }
 
         $pw = if (Get-Command Get-CompanionPowerDisplay -ErrorAction SilentlyContinue) { Get-CompanionPowerDisplay -HeadsetId ([int]$headsetRow.ID) } else { @{} }
+        $accessories = Get-HeadsetAccessories -HeadsetId ([int]$headsetRow.ID)
         $result = @{
             plugged              = $pw.plugged
             batt_status          = $pw.batt_status
@@ -463,6 +464,7 @@ function Invoke-RouteHeadsetStatus {
             battery              = $battery
             battery_ctrl_left    = $battLeft
             battery_ctrl_right   = $battRight
+            accessories          = $accessories
             charging             = [bool]($row.Charging -eq 'True')
             charging_wattage     = if ($row.ChargingWattage -and $row.ChargingWattage -ne '-') { $row.ChargingWattage } else { '' }
             battery_power        = if ($row.BatteryPower -and $row.BatteryPower -ne '-') { $row.BatteryPower } else { '' }
@@ -977,6 +979,7 @@ function Invoke-RouteHeadsetsStatus {
                 $info = if ($infosCache) { $infosCache[[string]$h.ID] } else { $null }
                 $cs   = if (Get-Command Get-CompanionPushSummary -ErrorAction SilentlyContinue) { Get-CompanionPushSummary -HeadsetId ([int]$h.ID) } else { @{} }
                 $pw = if (Get-Command Get-CompanionPowerDisplay -ErrorAction SilentlyContinue) { Get-CompanionPowerDisplay -HeadsetId ([int]$h.ID) } else { @{} }
+                $accessories = Get-HeadsetAccessories -HeadsetId ([int]$h.ID)
                 @{
                     plugged                      = $pw.plugged
                     batt_status          = $pw.batt_status
@@ -1002,6 +1005,7 @@ function Invoke-RouteHeadsetsStatus {
                     battery               = if ($info.Battery -and $info.Battery -ne '-') { $info.Battery } else { '-' }
                     battery_ctrl_left     = if ($info.BatteryControllerLeft  -and $info.BatteryControllerLeft  -ne '-') { $info.BatteryControllerLeft  } else { '-' }
                     battery_ctrl_right    = if ($info.BatteryControllerRight -and $info.BatteryControllerRight -ne '-') { $info.BatteryControllerRight } else { '-' }
+                    accessories           = $accessories
                     temp                  = if ($info.Temp -and $info.Temp -ne '-') { $info.Temp } else { '-' }
                     cpu_temp              = if ($info.CpuTemp -and $info.CpuTemp -ne '-') { $info.CpuTemp } else { '-' }
                     adb_transport         = if ($info.AdbTransport -and $info.AdbTransport -ne '-') { $info.AdbTransport } else { '' }
@@ -1118,9 +1122,9 @@ function Invoke-RouteMetricHistory {
 
         # Unknown metric falls back rather than 400s, for the same reason a bad
         # window does: a stale or hand-typed link should still draw something.
-        $metricDefs = Get-HeadsetMetricDefinition
         $metricVal  = [string]$request.QueryString['metric']
-        if (-not $metricVal -or -not $metricDefs.Contains($metricVal)) { $metricVal = 'battery' }
+        $metricInfo = if ($metricVal) { Get-HeadsetMetricInfo -HeadsetId $idVal -Metric $metricVal } else { $null }
+        if (-not $metricInfo) { $metricVal = 'battery'; $metricInfo = Get-HeadsetMetricInfo -HeadsetId $idVal -Metric 'battery' }
 
         # The four windows the UI offers, plus 'all'. Anything else silently falls
         # back to 24h - this is a display window, not a command.
@@ -1144,20 +1148,73 @@ function Invoke-RouteMetricHistory {
         # An empty series is a VALID answer, not a 404: samples are only written when
         # the value changes, so a headset that held steady across the whole window
         # genuinely has nothing to return. The page says so in words.
+        # A haptic accessory series ('acc:<id>') follows the device across headsets:
+        # each of its samples also names the headset that reported it (hid, 0 = removed).
         $samples = @(Get-MetricHistory -HeadsetId $idVal -Metric $metricVal -Hours $hoursVal |
-            ForEach-Object { @{ ts = [string]$_.ts; value = [double]$_.value } })
+            ForEach-Object {
+                $s = @{ ts = [string]$_.ts; value = [double]$_.value }
+                if ($_.PSObject.Properties['headset_id']) { $s.hid = $(if ($null -ne $_.headset_id) { [int]$_.headset_id } else { 0 }) }
+                $s
+            })
+
+        # The device record of an accessory series (friendly name, OHB name), $null otherwise.
+        $accRecord = $null
+        $accKey = Test-AccessoryMetricKey -Metric $metricVal
+        if ($accKey) { $accRecord = Get-AccessoryRegistry -AccessoryId $accKey }
 
         Send-JsonResponse -Response $response -Body @{
             ok             = $true
             id             = $idVal
             metric         = $metricVal
-            unit           = [string]$metricDefs[$metricVal].Unit
+            accessory      = $accRecord
+            unit           = [string]$metricInfo.Unit
+            label          = [string]$metricInfo.Label
             hours          = $hoursVal
             window         = $windowName
             retentionHours = $retentionHours
             nowUtc         = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
             samples        = $samples
         }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/accessories  - the haptic accessory device registry (every device ever seen,
+# keyed by hardware id, with its friendly name and the headset it was last connected to).
+# Backend: Get-AccessoryRegistry (callable from the console as is).
+function Invoke-RouteAccessories {
+    # GET /api/accessories
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        Send-JsonResponse -Response $response -Body @{ ok = $true; accessories = (Get-AccessoryRegistry) }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/accessory/rename  body: {"id":"bhaptics:AA:BB:CC:DD:EE:FF","name":"Vest 1"}
+# Friendly name of one haptic accessory, edited in VRHM; an empty name goes back to the OHB name.
+# Kept until OHB reports a different name. Backend: Set-AccessoryName.
+function Invoke-RouteAccessoryRename {
+    # POST /api/accessory/rename
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = (Read-RequestBody -Request $request -Response $response -MaxBytes 4096) | ConvertFrom-Json
+        $accId = [string]$json.id
+        if (-not $accId -or -not $json.PSObject.Properties['name']) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id and name required' }; return }
+        $r = Set-AccessoryName -AccessoryId $accId -Name ([string]$json.name)
+        $code = if ($r.Ok) { 200 } else { 400 }
+        Send-JsonResponse -Response $response -StatusCode $code -Body @{ ok = [bool]$r.Ok; id = $accId; name = [string]$r.Name; error = [string]$r.Error }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
     } finally {

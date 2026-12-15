@@ -13,6 +13,7 @@
     - telemetry row and freshness: merge, withdraw ('unknown'), stale window, keepalive-only document.
     - 401 records (count window, foreign epoch), push counters and token drift, server config.
     - Set-HeadsetInfoFromCompanion string formats, version compare, ownership mapping.
+    - OpenHaptic Bridge accessories: list / [] / null through the push route and the info record, normalisation.
     - Install-VrhmCompanion step list with a fake device (Meta TLS, Pico forced CLASSIC, WiFi target,
       failed install, failed grant, auto-approve, allowlist reset).
     - Auto-approve backend (T4.2): fingerprint parsing, read and change of the allowlist against a
@@ -29,6 +30,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'modules\adb_wifi_modes.ps1')
 . (Join-Path $root 'modules\adb_transport.ps1')
 . (Join-Path $root 'modules\companion_api.ps1')
+. (Join-Path $root 'modules\openhaptic_bridge.ps1')
 . (Join-Path $root 'modules\Pode_WebServer\routes\routes_usb.ps1')
 
 $script:fails = 0
@@ -158,6 +160,65 @@ $script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-
 $before = $script:appsIngest
 $r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 2; appsSig = 'sig1'; apps = @(@{ pkg = 'com.x'; version = '1' }) } -Token $tok -From '192.168.1.239'
 Assert-Case 'route: apps list ingested once, signature returned' ($script:appsIngest -eq $before + 1 -and $r.Body.appsSig -eq 'sig1' -and $r.Body.apps -eq 1)
+
+# OpenHaptic Bridge accessories: a list, [] (OHB running, nothing paired) and null (OHB unreachable) stay distinct.
+$accOne = @(@{ id = 'protube:100000001'; brand = 'protube'; type = 'gun'; name = 'ProVolver'; model = 'ProVolver'; serial = $null; connected = $true; battery = 64; zones = @('gun.right') })
+$script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 3; accessories = $accOne } -Token $tok -From '192.168.1.239'
+$doc = Get-DbKeyValue -Key 'companion_telemetry_4'
+Assert-Case 'accessories: a one-element list is stored as an array' ($r.Code -eq 200 -and @($doc.accessories).Count -eq 1 -and $doc.accessories[0].id -eq 'protube:100000001' -and @($doc.accessories[0].zones).Count -eq 1)
+$ct = Get-CompanionTelemetry -HeadsetId 4
+# Full info shape: the stored document still carries battery = 55 from an earlier push, and a record
+# without Battery makes Set-HeadsetInfoFromCompanion throw (swallowed) before it reaches accessories.
+$info = [PSCustomObject]@{ Battery = '-'; Charging = $false; ChargingWattage = '-'; BatteryPower = '-'; Temp = '-'; CpuTemp = '-'; GpuTemp = '-'; SkinTemp = '-'; BatteryControllerLeft = '-'; BatteryControllerRight = '-'; Accessories = $null; AccessoriesSource = '' }
+Set-HeadsetInfoFromCompanion -Info $info -Telemetry $ct
+Assert-Case 'accessories: record carries the normalised list' (@($info.Accessories).Count -eq 1 -and $info.Accessories[0].type -eq 'gun' -and $info.Accessories[0].battery -eq 64 -and $info.Accessories[0].serial -eq '' -and $info.AccessoriesSource -eq 'companion')
+$script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 4; accessories = @() } -Token $tok -From '192.168.1.239'
+$doc = Get-DbKeyValue -Key 'companion_telemetry_4'
+Assert-Case 'accessories: [] is stored as present and empty, not absent' (@($doc.absent) -notcontains 'accessories' -and $null -ne $doc.accessories -and @($doc.accessories).Count -eq 0)
+$ct = Get-CompanionTelemetry -HeadsetId 4
+Set-HeadsetInfoFromCompanion -Info $info -Telemetry $ct
+Assert-Case 'accessories: [] gives an empty list on the record' ($null -ne $info.Accessories -and @($info.Accessories).Count -eq 0 -and (@($ct._fresh) -contains 'accessories'))
+$script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
+$r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 5; accessories = $null } -Token $tok -From '192.168.1.239'
+$doc = Get-DbKeyValue -Key 'companion_telemetry_4'
+$ct = Get-CompanionTelemetry -HeadsetId 4
+Set-HeadsetInfoFromCompanion -Info $info -Telemetry $ct
+Assert-Case 'accessories: null = known absent, record list is $null' (@($doc.absent) -contains 'accessories' -and $null -eq $info.Accessories)
+
+# Normalisation of OHB devices (fake ids and serials only).
+$norm = ConvertTo-HeadsetAccessoryList -Raw @(
+    [PSCustomObject]@{ id = 'bhaptics:AA:BB:CC:00:00:01'; brand = 'bhaptics'; type = 'vest'; name = 'Vest'; model = 'X40'; serial = 'S1'; address = 'AA'; connected = $true; battery = 130; maxPower = 5; zones = @('vest.front', 'vest.back') },
+    [PSCustomObject]@{ id = 'bhaptics:AA:BB:CC:00:00:02'; brand = 'bhaptics'; type = $null; name = $null; model = 'Tactosy'; serial = $null; connected = $false; battery = $null; zones = $null },
+    [PSCustomObject]@{ id = 'bad id with spaces'; brand = 'x' },
+    $null
+)
+Assert-Case 'accessories: invalid ids and nulls dropped, list sorted' (@($norm).Count -eq 2 -and $norm[0].id -eq 'bhaptics:AA:BB:CC:00:00:01')
+Assert-Case 'accessories: battery clamped, type unknown, zones array' ($norm[0].battery -eq 100 -and $norm[1].type -eq 'unknown' -and $null -eq $norm[1].battery -and @($norm[1].zones).Count -eq 0 -and @($norm[0].zones).Count -eq 2)
+# Real OHB shape: bHaptics ids by body position ('bhaptics:vest', 'bhaptics:arm.left'), two vests sharing one id.
+$pos = ConvertTo-HeadsetAccessoryList -Raw @(
+    [PSCustomObject]@{ id = 'bhaptics:vest'; brand = 'bhaptics'; type = 'vest'; name = 'X40'; address = 'aa:bb:cc:00:00:01'; connected = $true; battery = 95 },
+    [PSCustomObject]@{ id = 'bhaptics:vest'; brand = 'bhaptics'; type = 'vest'; name = 'X16'; address = 'AA:BB:CC:00:00:03'; connected = $false; battery = $null },
+    [PSCustomObject]@{ id = 'bhaptics:arm.left'; brand = 'bhaptics'; type = 'arm'; name = 'Sleeve L'; address = $null; connected = $false; battery = $null }
+)
+Assert-Case 'accessories: two vests with one OHB id are keyed by address, dotted ids kept' (@($pos).Count -eq 3 -and $pos[0].id -eq 'bhaptics:AA:BB:CC:00:00:01' -and $pos[1].id -eq 'bhaptics:AA:BB:CC:00:00:03' -and $pos[2].id -eq 'bhaptics:arm.left')
+Assert-Case 'accessories: a dotted id is a valid metric key' ((Test-AccessoryMetricKey -Metric 'acc:bhaptics:arm.left') -eq 'bhaptics:arm.left')
+# Devices untested on hardware (Tactosy hands/feet/arms, Tactal, OWO): synthetic OHB shapes, type aliases.
+$untested = ConvertTo-HeadsetAccessoryList -Raw @(
+    [PSCustomObject]@{ id = 'bhaptics:hand.left'; brand = 'bhaptics'; type = 'hand'; name = 'Tactosy for Hands L'; address = 'AA:BB:CC:00:00:11'; connected = $true; battery = 77 },
+    [PSCustomObject]@{ id = 'bhaptics:foot.right'; brand = 'bhaptics'; type = 'foot'; name = 'Tactosy for Feet R'; address = 'AA:BB:CC:00:00:12'; connected = $true; battery = 12 },
+    [PSCustomObject]@{ id = 'bhaptics:head'; brand = 'bhaptics'; type = 'face'; name = 'Tactal'; address = 'AA:BB:CC:00:00:14'; connected = $true; battery = 55 },
+    [PSCustomObject]@{ id = 'owo:jacket'; brand = 'owo'; type = 'jacket'; name = 'OWO Skin'; address = $null; connected = $true; battery = $null }
+)
+$byName = @{}; foreach ($a in $untested) { $byName[$a.name] = $a }
+Assert-Case 'accessories: Tactosy hands/feet keep their type and are keyed by address' ($byName['Tactosy for Hands L'].type -eq 'hand' -and $byName['Tactosy for Hands L'].id -eq 'bhaptics:AA:BB:CC:00:00:11' -and $byName['Tactosy for Feet R'].type -eq 'foot')
+Assert-Case 'accessories: Tactal face -> head, OWO jacket -> vest with no battery' ($byName['Tactal'].type -eq 'head' -and $byName['OWO Skin'].type -eq 'vest' -and $byName['OWO Skin'].id -eq 'owo:jacket' -and $null -eq $byName['OWO Skin'].battery -and $byName['OWO Skin'].connected)
+$none = ConvertTo-HeadsetAccessoryList -Raw @()
+Assert-Case 'accessories: an empty list stays an array, not $null' ($null -ne $none -and @($none).Count -eq 0)
+Assert-Case 'accessories: metric key check' ((Test-AccessoryMetricKey -Metric 'acc:protube:100000001') -eq 'protube:100000001' -and -not (Test-AccessoryMetricKey -Metric 'acc:../x') -and -not (Test-AccessoryMetricKey -Metric 'battery'))
+$norm2 = ConvertTo-HeadsetAccessoryList -Raw @([PSCustomObject]@{ id = 'bhaptics:AA:BB:CC:00:00:01'; brand = 'bhaptics'; type = 'vest'; name = 'Vest'; model = 'X40'; serial = 'S1'; connected = $true; battery = 50; zones = @('vest.front', 'vest.back') })
+Assert-Case 'accessories: signature changes with the battery, empty for $null' ((Get-HeadsetAccessorySignature -Accessories $norm) -ne (Get-HeadsetAccessorySignature -Accessories $norm2) -and (Get-HeadsetAccessorySignature -Accessories $null) -eq '')
 $script:CompanionPushStats[4].LastProcessedUtc = [datetime]::UtcNow.AddSeconds(-2)
 $r = Invoke-FakeTelemetryPush -Body @{ serial = 'PA9410MGG2190063W'; proto = 2; run = 'p1'; seq = 3; appsSig = 'sig1'; apps = @(@{ pkg = 'com.x'; version = '1' }) } -Token $tok -From '192.168.1.239'
 Assert-Case 'route: same apps signature -> no second ingest' ($script:appsIngest -eq $before + 1)

@@ -458,6 +458,9 @@ function Get-Config {
     $global:Monitoring_headset_battery_criticalLevel     = if ($null -ne $configContent.Monitoring.thresholds.headset_battery_criticalLevel)     { [int]$configContent.Monitoring.thresholds.headset_battery_criticalLevel     } else { 30 }
     $global:Monitoring_controllers_battery_warningLevel  = if ($null -ne $configContent.Monitoring.thresholds.controllers_battery_warningLevel)  { [int]$configContent.Monitoring.thresholds.controllers_battery_warningLevel  } else { 30 }
     $global:Monitoring_controllers_battery_criticalLevel = if ($null -ne $configContent.Monitoring.thresholds.controllers_battery_criticalLevel) { [int]$configContent.Monitoring.thresholds.controllers_battery_criticalLevel } else { 20 }
+    # Bluetooth haptic accessories (vest, sleeves...) reported by OpenHaptic Bridge.
+    $global:Monitoring_accessories_battery_warningLevel  = if ($null -ne $configContent.Monitoring.thresholds.accessories_battery_warningLevel)  { [int]$configContent.Monitoring.thresholds.accessories_battery_warningLevel  } else { 50 }
+    $global:Monitoring_accessories_battery_criticalLevel = if ($null -ne $configContent.Monitoring.thresholds.accessories_battery_criticalLevel) { [int]$configContent.Monitoring.thresholds.accessories_battery_criticalLevel } else { 20 }
 
     # mediamtx restream server
     if ($configContent.mediamtx) {

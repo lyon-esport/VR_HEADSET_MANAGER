@@ -796,6 +796,8 @@ function Invoke-DbMaintenance {
         # is a plain string compare against an indexed column.
         $cutoff  = [datetime]::UtcNow.AddHours(-$hours).ToString('yyyy-MM-ddTHH:mm:ssZ')
         $removed = Invoke-DbNonQuery -Name 'metric.prune' -Parameters @{ cutoff = $cutoff }
+        # Haptic accessory battery history (migration 013) shares the retention.
+        $removed += Invoke-DbNonQuery -Name 'accessory.history_prune' -Parameters @{ cutoff = $cutoff }
         if ($removed -gt 0) {
             Write-Log ("Database maintenance: removed {0} metric sample(s) older than {1}h." -f $removed, $hours) -Level DEBUG
         }

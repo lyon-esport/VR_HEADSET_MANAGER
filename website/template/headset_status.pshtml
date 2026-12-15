@@ -6,6 +6,7 @@
     <meta name="google" content="notranslate" />
     <title><%= $name  %> VR Headset - Status</title>
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+    <script src="/assets/accessories.js"></script>
 
     <style>
       :root {
@@ -208,6 +209,7 @@
             <strong id="temp-value"><%= $temp %>&nbsp;&#xB0;C</strong>
           </span>
         </div>
+        <div id="accessories" aria-label="Haptic accessories"></div>
       </main>
     </div>
 
@@ -220,6 +222,10 @@
       var _WARN      = <%= $headset_battery_warningLevel %>;
       var _CTRL_CRIT = <%= $controllers_battery_criticalLevel %>;
       var _CTRL_WARN = <%= $controllers_battery_warningLevel %>;
+      // Haptic accessories (OpenHaptic Bridge). parseInt(...) || default keeps the script valid
+      // if the server does not supply the variables (older server).
+      var _ACC_CRIT  = parseInt('<%= $accessories_battery_criticalLevel %>', 10) || 20;
+      var _ACC_WARN  = parseInt('<%= $accessories_battery_warningLevel %>', 10) || 50;
       var _TEMP_HIGH = <%= $temperature_highLevel %>;
       var _FAST_W    = <%= $fast_charge_wattage %>;
 
@@ -332,6 +338,13 @@
           _setIcon(iconL, 'assets/' + _MODEL + '/Ctrl_Left_'  + lc + '.png');
           _setIcon(iconH, 'assets/' + _MODEL + '/Headset_'    + hc + '.png');
           _setIcon(iconR, 'assets/' + _MODEL + '/Ctrl_Right_' + rc + '.png');
+        }
+
+        // Haptic accessories row (nothing when the field is missing, null or empty)
+        var accEl = document.getElementById('accessories');
+        if (accEl && window.Accessories) {
+          var accHtml = Accessories.render(d.accessories, { warn: _ACC_WARN, crit: _ACC_CRIT, link: false, variant: 'overlay' });
+          if (accEl.getAttribute('data-html') !== accHtml) { accEl.setAttribute('data-html', accHtml); accEl.innerHTML = accHtml; }
         }
 
         applyBatteryClass();

@@ -345,6 +345,7 @@ class TelemetryReporter(private val ctx: Context) {
                 is Int -> o.addProperty(key, value)
                 is Long -> o.addProperty(key, value)
                 is Double -> o.addProperty(key, value)
+                is List<*> -> o.add(key, gsonNulls.toJsonTree(value))   // accessories: array of objects, null members kept
                 else -> o.addProperty(key, value.toString())
             }
         }

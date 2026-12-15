@@ -15,6 +15,7 @@
        BatteryChart on the first poll, which can land before a deferred script. -->
   <script src="assets/vendor/uplot/uPlot.iife.min.js"></script>
   <script src="assets/battery_chart.js"></script>
+  <script src="assets/accessories.js"></script>
   <style>
     :root {
       --bg:                 #111;
@@ -102,6 +103,7 @@
       color: inherit; font: inherit; font-weight: 700; text-align: center;
     }
     .mon-name-btn:hover { color: #3b82f6; text-decoration: underline; }
+    .mon-name-btn + .acc-row { margin-top: 4px; }
 
     /* Headset settings overlay (embeds headsets_settings.html?embed=1), same as the capture view */
     #settings-overlay { position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,0.6);
@@ -688,7 +690,8 @@
         var ctrlRTip = r['ctrl_right_state'] ? ('Right controller: ' + r['ctrl_right_state']) : '';
         return '<tr data-ping="' + pingStr + '" data-scrcpy="' + scrcpyStr + '">' +
           '<td>' + esc(r['id'] || '') + '</td>' +
-          '<td><button type="button" class="mon-name-btn" data-settings-headset="' + dn + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button></td>' +
+          '<td><button type="button" class="mon-name-btn" data-settings-headset="' + dn + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button>' +
+            Accessories.render(r['accessories'], { headsetId: r['id'] }) + '</td>' +
           '<td style="font-family:monospace;font-size:12px">' + esc(r['ip_address'] || '') + '</td>' +
           '<td class="center">' + pill(pingOk ? 'OK' : 'KO', pingOk ? 'pill-green' : 'pill-red') + '</td>' +
           '<td class="center">' + pill(adbOk  ? ('OK' + (r['adb_transport'] ? ' ' + r['adb_transport'] + (r['adb_transport'] === 'WiFi' && r['adb_wifi_mode'] ? ' (' + r['adb_wifi_mode'] + ')' : '') : '')) : 'KO', adbOk  ? 'pill-green' : 'pill-red') + '</td>' +
@@ -1313,7 +1316,8 @@
     // Metric bands come from config (Monitoring.thresholds) - fetch them BEFORE the
     // first paint so a cell is never coloured on the fallback values and then silently
     // recoloured a few seconds later. loadThresholds always resolves.
-    MetricChart.loadThresholds().finally(statusLoop);
+    Accessories.bindClicks();
+    Promise.all([MetricChart.loadThresholds(), Accessories.loadThresholds()]).finally(statusLoop);
     // Push (ADR-0020): re-fetch as soon as the monitor writes a status change. The timer
     // above stays as the fallback when the push channel is unavailable.
     if (window.LiveEvents) { LiveEvents.subscribe('headset_status', pollHeadsetsStatus); }

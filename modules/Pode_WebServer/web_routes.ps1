@@ -757,6 +757,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/headsets-status',                   'Invoke-RouteHeadsetsStatus')
     ,@('GET',   '/api/battery-history',                   'Invoke-RouteBatteryHistory')
     ,@('GET',   '/api/metric-history',                    'Invoke-RouteMetricHistory')
+    ,@('GET',   '/api/accessories',                       'Invoke-RouteAccessories')         # haptic accessory registry (DB only)
+    ,@('POST',  '/api/accessory/rename',                  'Invoke-RouteAccessoryRename')     # friendly name edit (DB only)
     ,@('GET',   '/api/favoriteapps',                      'Invoke-RouteFavoriteapps')
     ,@('GET',   '/api/installedapps',                     'Invoke-RouteInstalledapps')
     ,@('POST',  '/api/uninstallapp',                      'Invoke-RouteUninstallapp')

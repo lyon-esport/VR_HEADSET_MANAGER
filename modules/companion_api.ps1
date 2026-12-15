@@ -1495,7 +1495,9 @@ function Get-CompanionReportUrl {
 
 # The telemetry value field names carried on the wire and stored in the kv row. thermalStatus and
 # rssi (telemetry v2, D4) are stored in the row only; no database column and no info-record field.
-$script:CompanionTelemetryFields = @('battery', 'charging', 'sourceW', 'battW', 'wattage', 'temp', 'cpuTemp', 'gpuTemp', 'skinTemp', 'ctrlLeft', 'ctrlRight', 'foregroundApp', 'thermalStatus', 'rssi', 'ctrlLeftState', 'ctrlRightState', 'plugged', 'battStatus', 'chargeCounterMah', 'refreshHz', 'refreshForcedHz')
+# accessories (OpenHaptic Bridge, proto 2): array of accessory objects, [] = OHB running with nothing paired,
+# null = OHB unreachable (known-absent). It reaches the info record's Accessories (headset_accessory table).
+$script:CompanionTelemetryFields = @('battery', 'charging', 'sourceW', 'battW', 'wattage', 'temp', 'cpuTemp', 'gpuTemp', 'skinTemp', 'ctrlLeft', 'ctrlRight', 'foregroundApp', 'thermalStatus', 'rssi', 'ctrlLeftState', 'ctrlRightState', 'plugged', 'battStatus', 'chargeCounterMah', 'refreshHz', 'refreshForcedHz', 'accessories')
 
 # Telemetry v2 server-side constants (telemetry-v2.md section 3 and 6).
 $script:CompanionKeepaliveSec = 5
@@ -1801,6 +1803,12 @@ function Set-HeadsetInfoFromCompanion {
         if ($null -ne $Telemetry.skinTemp) { $Info.SkinTemp = ([double]$Telemetry.skinTemp).ToString("0.0", $inv) }
         if ($null -ne $Telemetry.ctrlLeft)  { $Info.BatteryControllerLeft  = ("{0} %" -f [int]$Telemetry.ctrlLeft) }
         if ($null -ne $Telemetry.ctrlRight) { $Info.BatteryControllerRight = ("{0} %" -f [int]$Telemetry.ctrlRight) }
+        # Haptic accessories: a list (maybe empty) from the push; absent = OHB unreachable (below).
+        $accProp = $Telemetry.PSObject.Properties['accessories']
+        if ($accProp -and $null -ne $accProp.Value) {
+            $Info.Accessories = ConvertTo-HeadsetAccessoryList -Raw $accProp.Value
+            $Info.AccessoriesSource = 'companion'
+        }
         $ab = @()
         if ($Telemetry.PSObject.Properties['_absent']) { $ab = @($Telemetry._absent) }
         foreach ($a in $ab) {
@@ -1815,6 +1823,7 @@ function Set-HeadsetInfoFromCompanion {
                 'skinTemp'  { $Info.SkinTemp = '-' }
                 'ctrlLeft'  { $Info.BatteryControllerLeft = '-' }
                 'ctrlRight' { $Info.BatteryControllerRight = '-' }
+                'accessories' { $Info.Accessories = $null; $Info.AccessoriesSource = 'companion' }
             }
         }
     } catch { }
