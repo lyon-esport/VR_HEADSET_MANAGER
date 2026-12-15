@@ -1,6 +1,6 @@
 # Timer API
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 How the per-headset session timers work, and how to drive them from another tool.
 

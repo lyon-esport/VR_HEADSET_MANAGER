@@ -951,6 +951,11 @@ function Remove-Headset {
         if (Get-Command Remove-CompanionBootModeStamp -ErrorAction SilentlyContinue) {
             try { Remove-CompanionBootModeStamp -HeadsetId ([int]$headsetToRemove.ID) } catch { }
         }
+        # Push to talk: stop a running listen of that headset and drop it from the operator sessions
+        # (app_kv voice_state, no foreign key). Its group memberships went by ON DELETE CASCADE.
+        if (Get-Command Remove-VoiceHeadsetState -ErrorAction SilentlyContinue) {
+            try { Remove-VoiceHeadsetState -HeadsetId ([int]$headsetToRemove.ID) } catch { }
+        }
         # And the last companion telemetry push of that headset.
         if (Get-Command Remove-DbKeyValue -ErrorAction SilentlyContinue) {
             try { Remove-DbKeyValue -Key ('companion_telemetry_' + [int]$headsetToRemove.ID) } catch { }

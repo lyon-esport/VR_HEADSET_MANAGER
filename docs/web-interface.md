@@ -1,6 +1,6 @@
 # Web interface tour
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 The web interface is served by VR HEADSET MANAGER's built-in web server, enabled by default on port **8080** (changeable in the [configuration](configuration.md#webserver)). It is reachable from **any device on your LAN**:
 

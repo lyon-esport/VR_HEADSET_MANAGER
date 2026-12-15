@@ -640,6 +640,7 @@ function Get-CockpitKeymap {
         @{ Key = 'S'; Group = 'Streams';  Label = $c.TileAutoCast;   Action = { Show-SubMenu-scrcpyTracking } },
         @{ Key = 'P'; Group = 'Streams';  Label = $c.TileProfiles;   Aliases = @('M'); Action = { Show-SubMenu-ScrcpyOptions } },
         @{ Key = 'R'; Group = 'Streams';  Label = $c.TileRecording;  Action = { Show-SubMenu-Recording } },
+        @{ Key = 'T'; Group = 'Streams';  Label = (Get-VoiceText -Key 'CliTile' -Fallback 'Talk'); Badge = $(if (Get-VoiceSetting -Name 'enabled') { '' } else { $c.Off }); Action = { Show-SubMenu-Voice } },
         @{ Key = 'K'; Group = 'Site';     Label = $c.TileKiosks;     Action = { Show-SubMenu-KioskScreens } },
         @{ Key = 'W'; Group = 'Site';     Label = $c.TileWeb;        Aliases = @('B'); Badge = $(if ($global:WebServer_enabled) { '' } else { $c.Off }); Action = {
             if ($global:WebServer_enabled) {
@@ -4325,6 +4326,190 @@ function Show-SubMenu-CaptureMode {
     } while ($true)
 }
 
+
+# ---- Voice / push to talk (backend: modules\voice_ptt.ps1) --------------------------------------
+
+# Prints every voice group with its member headsets. Example: Show-VoiceGroupList
+function Show-VoiceGroupList {
+    $groups = @(Get-VoiceGroups)
+    if ($groups.Count -eq 0) { Write-UiMessage -Text (Get-VoiceText -Key 'CliNoGroups' -Fallback 'No voice group yet.') -Kind info; return }
+    foreach ($g in $groups) {
+        Write-Host ('  [{0}] {1}  {2}' -f $g.Id, $g.Name, $g.Color) -ForegroundColor Cyan
+        $names = if ($g.Headsets.Count -gt 0) { ($g.Headsets | ForEach-Object { '{0}:{1}' -f $_.Id, $_.Name }) -join ', ' } else { '-' }
+        Write-Host ('       ' + $names) -ForegroundColor Gray
+    }
+}
+
+# Asks for a talk target: a headset id, g<group id>, or A for everybody. Returns
+# @{ Type; Id } or $null when the input is empty or invalid.
+# Example: $t = Read-VoiceConsoleTarget
+function Read-VoiceConsoleTarget {
+    $c = $msg.Console
+    $in = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptTarget' -Fallback 'Target: headset id, g<group id> or A for all headsets')))).Trim().ToLowerInvariant()
+    if ($in -eq 'a') { return @{ Type = 'all'; Id = 0 } }
+    if ($in -match '^g(\d+)$') { return @{ Type = 'group'; Id = [int]$Matches[1] } }
+    if ($in -match '^\d+$') { return @{ Type = 'headset'; Id = [int]$in } }
+    if ($in) { Write-UiMessage -Text (Get-VoiceText -Key 'CliBadInput' -Fallback 'Invalid input.') -Kind err }
+    return $null
+}
+
+# Prints the per-headset outcome of a talk start. Example: Write-VoiceResults -Result $r
+function Write-VoiceResults {
+    param($Result)
+    foreach ($x in @($Result.Results)) {
+        $kind = if ($x.ok) { 'ok' } else { 'err' }
+        $txt = if ($x.ok) { '{0} ({1} ms)' -f $x.name, $x.ms } else { '{0}: {1}' -f $x.name, $x.error }
+        Write-UiMessage -Text $txt -Kind $kind
+    }
+    if ($Result.Error) { Write-UiMessage -Text ([string]$Result.Error) -Kind err }
+}
+
+function Show-SubMenu-Voice {
+    $c = $msg.Console
+    do {
+        [void](Invoke-VoiceStateMaintenance)
+        $state = Get-VoiceState
+        $status = (Get-VoiceText -Key 'CliStatus' -Fallback '{0} group(s), {1} talk session(s), {2} listen(s)') -f @(Get-VoiceGroups).Count, @($state.Operators).Count, @($state.Listens).Count
+        $items = @(
+            @{ Separator = $true; Label = $status },
+            @{ Separator = $true },
+            @{ Key = '1'; Label = (Get-VoiceText -Key 'CliList' -Fallback 'List groups') },
+            @{ Key = '2'; Label = (Get-VoiceText -Key 'CliCreate' -Fallback 'Create a group') },
+            @{ Key = '3'; Label = (Get-VoiceText -Key 'CliRename' -Fallback 'Rename or recolour a group') },
+            @{ Key = '4'; Label = (Get-VoiceText -Key 'CliDelete' -Fallback 'Delete a group') },
+            @{ Key = '5'; Label = (Get-VoiceText -Key 'CliMembers' -Fallback 'Set the members of a group') },
+            @{ Key = '6'; Label = (Get-VoiceText -Key 'CliListen' -Fallback 'Listen to a headset (on/off)') },
+            @{ Key = '7'; Label = (Get-VoiceText -Key 'CliTestTone' -Fallback 'Send a test tone') },
+            @{ Key = '8'; Label = (Get-VoiceText -Key 'CliPcMic' -Fallback 'Talk from this PC microphone') },
+            @{ Key = '9'; Label = (Get-VoiceText -Key 'CliState' -Fallback 'Show the state') },
+            @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
+        )
+        Write-UiMenu -Title (Get-VoiceText -Key 'CliTitle' -Fallback 'VOICE / PUSH TO TALK') -Subtitle 'VRHM > Voice' -Items $items -Footer $c.Back -Bg 'DarkBlue'
+        $choice = Read-UiKey
+        if ($choice -in @('0', 'ESC')) { return }
+        switch ($choice) {
+            '1' { Write-Host ''; Show-VoiceGroupList; Wait-UiKey }
+            '2' {
+                Write-Host ''
+                $name = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptName' -Fallback 'Group name')))).Trim()
+                if (-not $name) { continue }
+                $color = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptColor' -Fallback 'Colour #rrggbb (empty = default)')))).Trim()
+                $p = @{ Name = $name }
+                if ($color) { $p.Color = $color }
+                $r = New-VoiceGroup @p
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliCreated' -Fallback 'Group created.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '3' {
+                Write-Host ''; Show-VoiceGroupList
+                $gid = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptGroupId' -Fallback 'Group id')))).Trim(), [ref]$gid) -or $gid -le 0) { continue }
+                $name = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptName' -Fallback 'Group name') + ' (' + $c.Cancelled + ': empty)'))).Trim()
+                $color = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptColor' -Fallback 'Colour #rrggbb (empty = default)')))).Trim()
+                $p = @{ Id = $gid }
+                if ($name) { $p.Name = $name }
+                if ($color) { $p.Color = $color }
+                $r = Set-VoiceGroup @p
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '4' {
+                Write-Host ''; Show-VoiceGroupList
+                $gid = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptGroupId' -Fallback 'Group id')))).Trim(), [ref]$gid) -or $gid -le 0) { continue }
+                $g = @(Get-VoiceGroups) | Where-Object { $_.Id -eq $gid } | Select-Object -First 1
+                if (-not $g) { Write-UiMessage -Text (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') -Kind err; Wait-UiKey; continue }
+                $ack = ([string](Read-Host ('  ' + ((Get-VoiceText -Key 'CliConfirmDelete' -Fallback "Delete group '{0}'? (Y/N)") -f $g.Name)))).Trim().ToUpper()
+                if ($ack -notin @('Y', 'O')) { Write-Host ('  ' + $c.Cancelled) -ForegroundColor DarkGray; Start-Sleep -Seconds 1; continue }
+                $r = Remove-VoiceGroup -Id $gid
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliDeleted' -Fallback 'Group deleted.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '5' {
+                Write-Host ''; Show-VoiceGroupList
+                $gid = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptGroupId' -Fallback 'Group id')))).Trim(), [ref]$gid) -or $gid -le 0) { continue }
+                $line = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptHeadsetIds' -Fallback 'Headset ids separated by commas (empty = nobody)')))).Trim()
+                $ids = @(@($line -split '[,; ]+') | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+                $r = Set-VoiceGroupMembers -GroupId $gid -HeadsetIds $ids
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '6' {
+                Write-Host ''
+                $hid = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptHeadsetId' -Fallback 'Headset id')))).Trim(), [ref]$hid) -or $hid -le 0) { continue }
+                $listening = @(@((Get-VoiceState).Listens) | Where-Object { $_.HeadsetId -eq $hid }).Count -gt 0
+                if ($listening) {
+                    [void](Stop-VoiceListen -HeadsetId $hid)
+                    Write-UiMessage -Text ((Get-VoiceText -Key 'CliListenOff' -Fallback 'Listening to headset {0} stopped.') -f $hid) -Kind ok
+                } else {
+                    Write-UiMessage -Text (Get-VoiceText -Key 'CliListenStarting' -Fallback 'Starting the microphone capture (about 5 seconds)...') -Kind info
+                    $r = Start-VoiceListen -HeadsetId $hid
+                    if ($r.Ok) { Write-UiMessage -Text ((Get-VoiceText -Key 'CliListenOn' -Fallback 'Listening to headset {0} on {1}.') -f $hid, $r.MicPath) -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                }
+                Wait-UiKey
+            }
+            '7' {
+                Write-Host ''
+                $tg = Read-VoiceConsoleTarget
+                if (-not $tg) { Wait-UiKey; continue }
+                $sec = 0
+                [void][int]::TryParse(([string](Read-Host ('  ' + ((Get-VoiceText -Key 'CliPromptSeconds' -Fallback 'Duration in seconds (default {0})') -f 5)))).Trim(), [ref]$sec)
+                $p = @{ TargetType = $tg.Type; TargetId = $tg.Id }
+                if ($sec -gt 0) { $p.DurationSec = $sec }
+                Write-UiMessage -Text (Get-VoiceText -Key 'CliToneSending' -Fallback 'Sending the test tone...') -Kind info
+                $r = Send-VoiceTestTone @p
+                Write-VoiceResults -Result $r
+                Wait-UiKey
+            }
+            '8' {
+                Write-Host ''
+                $devices = @(Get-VoicePcMicDevices)
+                if ($devices.Count -eq 0) { Write-UiMessage -Text (Get-VoiceText -Key 'CliNoDevices' -Fallback 'No audio capture device found (is ffmpeg installed?).') -Kind err; Wait-UiKey; continue }
+                for ($i = 0; $i -lt $devices.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $devices[$i]) -ForegroundColor Cyan }
+                $num = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptDevice' -Fallback 'Microphone number')))).Trim(), [ref]$num) -or $num -lt 1 -or $num -gt $devices.Count) { continue }
+                $tg = Read-VoiceConsoleTarget
+                if (-not $tg) { Wait-UiKey; continue }
+                $push = Start-VoicePcMicPush -Device $devices[$num - 1]
+                if (-not $push.Ok) { Write-UiMessage -Text $push.Error -Kind err; Wait-UiKey; continue }
+                [void](Wait-VoicePathReady -Path $push.Path)
+                $r = Start-VoicePtt -Operator 'console' -TargetType $tg.Type -TargetId $tg.Id
+                Write-VoiceResults -Result $r
+                if ($r.Ok) {
+                    Write-UiMessage -Text (Get-VoiceText -Key 'CliTalking' -Fallback 'You are talking. Press any key to stop.') -Kind info
+                    [void](Read-UiKey)
+                }
+                [void](Stop-VoicePtt -Operator 'console')
+                [void](Stop-VoicePcMicPush -Operator 'console')
+                Write-UiMessage -Text (Get-VoiceText -Key 'CliTalkEnded' -Fallback 'Talk ended.') -Kind ok
+                Wait-UiKey
+            }
+            '9' {
+                Write-Host ''
+                $s = Get-VoiceState
+                Write-Host ('  ' + (Get-VoiceText -Key 'CliStateTalks' -Fallback 'Talk sessions:')) -ForegroundColor White
+                if (@($s.Operators).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
+                foreach ($o in @($s.Operators)) { Write-Host ('    {0} -> {1} ({2} headset(s), {3} s)' -f $o.Operator, $o.TargetName, @($o.HeadsetIds).Count, $o.ElapsedSec) -ForegroundColor Cyan }
+                Write-Host ('  ' + (Get-VoiceText -Key 'CliStateListens' -Fallback 'Listens:')) -ForegroundColor White
+                if (@($s.Listens).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
+                foreach ($l in @($s.Listens)) { Write-Host ('    {0} ({1}) {2}' -f $l.Name, $l.HeadsetId, $l.MicPath) -ForegroundColor Cyan }
+                Write-Host ('  ' + (Get-VoiceText -Key 'CliStatePushes' -Fallback 'Operator audio on this PC:')) -ForegroundColor White
+                if (@($s.Pushes).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
+                foreach ($u in @($s.Pushes)) { Write-Host ('    {0} {1} ({2})' -f $u.Operator, $u.Path, $u.Source) -ForegroundColor Cyan }
+                Wait-UiKey
+            }
+            'S' {
+                Write-Host ''
+                $r = Stop-VoiceAll
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliStopped' -Fallback 'Everything stopped.') -Kind ok }
+                else { Write-UiMessage -Text (Get-VoiceText -Key 'CliStoppedPartial' -Fallback 'Stopped, but some headsets did not answer.') -Kind warn; Write-VoiceResults -Result @{ Results = @(@($r.Results) | Where-Object { -not $_.ok }); Error = '' } }
+                Wait-UiKey
+            }
+        }
+    } while ($true)
+}
 
 # Adds or updates one entry in the encrypted WiFi store, applying the same
 # duplicate guard the web UI enforces:

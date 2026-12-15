@@ -1,6 +1,6 @@
 # Connecting headsets
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 VR HEADSET MANAGER talks to every headset with **ADB** (Android Debug Bridge). This page explains how headsets get connected, how VRHM keeps them connected, and the tools that help when you have many of them.
 
@@ -122,7 +122,7 @@ On start it finds the VRHM server on the network by itself (or asks you to pick 
 
 `adb.exe` is not inside the toolbox: it is downloaded from the server on first use, so it always matches the server's version. WiFi passwords never go through the toolbox — the server pushes the network itself.
 
-Command line: `-toolbox` (straight to the headset toolbox), `-kiosk` (straight to the kiosk agent), `-autodiscover`, `-vrhm_ip <ip|ip:port|url>`, `-vrhm_port <n>`. The full operator guide is [`website/headset-toolbox/README-Toolbox.md`](../website/headset-toolbox/README-Toolbox.md) (also written next to the exe as `VRHM-Toolbox\HOWTO.txt`).
+Command line: `-toolbox` (straight to the headset toolbox), `-kiosk` (straight to the kiosk agent), `-autodiscover`, `-vrhm_ip <ip|ip:port|url>`, `-vrhm_port <n>`. The full operator guide is [`website/headset-toolbox/README-Toolbox.md`](https://github.com/lyon-esport/VR_HEADSET_MANAGER/blob/main/website/headset-toolbox/README-Toolbox.md) (also written next to the exe as `VRHM-Toolbox\HOWTO.txt`).
 
 ## Moving a headset to another WiFi network
 

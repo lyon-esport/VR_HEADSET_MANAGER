@@ -1,0 +1,130 @@
+# Push to talk (voice)
+
+[Back to documentation home](index.md)
+
+The operator can talk to one headset, a group of headsets or every headset (push to talk), and can listen to what a player says in the headset microphone. The backend is `modules\voice_ptt.ps1`; the web routes (`modules\Pode_WebServer\routes\routes_voice.ps1`) and the console menu are thin frontends over the same functions.
+
+## Architecture
+
+```
+Operator voice
+  browser / PC microphone / test tone
+        |  RTSP publish
+        v
+  MediaMTX path  ptt/op-<operator>
+        ^
+        |  RTSP play (the Companion app of each target headset)
+  POST /voice/play  ... POST /voice/stop        (VRHM -> Companion, in parallel)
+
+Player voice
+  headset microphone -> scrcpy (audio only, Opus) -> pipe bridge -> ffmpeg -> MediaMTX path  mic/<headset path name>
+```
+
+* Operator path: `ptt/op-<operator>` - lower case, accents dropped, only `a-z 0-9 -`, 32 characters at most, `operator` when empty (`ConvertTo-VoiceOperatorPath`).
+* Headset microphone path: `mic/<headset path name>` (same normalisation as the video path, `ConvertTo-RestreamPathName`).
+* `ptt/*` and `mic/*` paths are never removed by `Sync-RestreamPaths` and are not listed as external streams.
+* The talk start is sent to every target headset at the same time (`Invoke-CompanionPostMany`, one HTTP client, one short timeout), so 20 headsets with one asleep do not add up to a minute.
+* Cross-process state (web server, VRMonitor, console) is the app_kv key `voice_state`: active operator sessions, active listens (headset, scrcpy pid, ffmpeg pid, recording file) and PC microphone pushes. Reading the state (`Get-VoiceState`) never writes. Stale entries are removed by `Invoke-VoiceStateMaintenance` (called by every start, by stops and by the console menu): listens whose scrcpy or ffmpeg process is gone or whose start claim is older than 60 s, dead PC microphone pushes, and operator sessions older than a 1 h safety net (their headsets are sent `/voice/stop` first). A stop never depends on the state (it also stops the headsets of the requested target, in addition to the recorded ones, and a start records every headset it tried, even one that did not answer in time): `Stop-VoicePtt` with no recorded session still sends the stop (to the given target, else to every headset). Pids are stored with the process start time and only killed when name and start time match. A listen is claimed in the state (`starting`, owner pid) before scrcpy is spawned, so two starts from different processes cannot both run. The state also holds a stop epoch raised by every emergency stop: a start that finds it changed when it records its work undoes that work.
+* Groups are stored in the `voice_groups` and `voice_group_members` tables (migration `012_voice_groups.sql`). A headset can be in several groups. Deleting a group or removing a headset removes the membership rows (ON DELETE CASCADE). The change counter `voice_groups` moves on every change of either table.
+
+## Configuration (`PTT` section of config.json)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | Master switch. When false talk and listen requests are refused (HTTP 409). |
+| `chime` | true | The headset plays a short tone when the operator starts talking. |
+| `duck` | true | Ask the headset to lower the game audio while the operator speaks. |
+| `duck_level` | 30 | Requested game volume in percent (0-100), sent as `duckLevel`. Only a request: the Companion app decides the real ducking depth. |
+| `operator_voice_in_stream` | false | Sent as `allowCapture`: whether the operator voice may be captured with the headset audio (cast, recordings). |
+| `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
+| `latch_mode` | false | Talk page: the button stays on after one press. |
+| `hotkey` | Space | Talk page: key held to talk. |
+| `transport` | tcp | RTSP transport used by the headset (`tcp` or `udp`). |
+| `jitter_ms` | 40 | Headset jitter buffer, clamped to 20-300. |
+| `companion_timeout_ms` | 1500 | Per-headset timeout of the talk start/stop requests, clamped to 300-5000. |
+
+Globals: `$global:PTT_<key>`. The settings are on the configuration page (accordion "Push to talk").
+
+## Web routes
+
+| Route | Lane | Purpose |
+|---|---|---|
+| `GET /api/voice/groups` | fast | Groups with members. |
+| `POST /api/voice/groups` | fast | `{id?, name, color, sortOrder}`: create (no id) or update. |
+| `POST /api/voice/groups/delete` | fast | `{id}` |
+| `POST /api/voice/groups/members` | fast | `{groupId, headsetIds[]}`: replace the member set. |
+| `POST /api/voice/groups/member` | fast | `{groupId, headsetId, action: 'add'\|'remove'}` (drag and drop). |
+| `POST /api/voice/ptt/start` | priority | `{operator, target:{type:'headset'\|'group'\|'all', id}}` -> `{ok, path, error, results:[{headsetId,name,ok,error,ms}]}`. 409 when disabled. |
+| `POST /api/voice/ptt/stop` | priority | `{operator, target?:{type,id}}` (idempotent; with no recorded session the stop is still sent to the target, else to all headsets). |
+| `POST /api/voice/remote-ptt` | priority | `{operator, action:'down'\|'hold'\|'up', holdId, target:{type,id}}` (target required for `down`; holdId 8-64 letters, digits, dashes) -> `{ok, seq, path, error}`. Remote key (Stream Deck): queues the command for the Talk page of that operator, see *Stream Deck*. 409 when disabled (`down` only). |
+| `GET /api/voice/remote-ptt?operator=&after=&pageId=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}]}`: the queued remote commands of that operator and the live Talk pages (read by the Talk page); 500 when the queue cannot be read. |
+| `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
+| `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
+| `GET /api/voice/state` | fast | Active operators, listens, pushes. |
+| `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`<scheme>://<host>:<webrtc port>`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
+
+Bad input answers 400, an unknown group 404, push to talk disabled 409.
+
+## Talk page
+
+`/vrhm_talk.html` (menu Config > Talk; files `website\vrhm_talk.html` and `website\assets\vrhm_talk.js`, vanilla JavaScript, no library). Made for a tablet first, dark and light theme like the other pages.
+
+* **Operator name** (kept in the browser, `localStorage`): same normalisation as `ConvertTo-VoiceOperatorPath`; the page shows the resulting path `ptt/op-<name>`. Two operators need two different names (a second publisher on the same path is refused by MediaMTX and the page keeps retrying).
+* **Groups as blocks**: one card per voice group (name, colour, rename by clicking the name, delete) and a pool of unassigned headsets. Tiles are moved with the mouse, a finger or a pen (Pointer Events): drag a tile to another block = move; **Ctrl + drop** (desktop) or **long press then drag** (touch, the handle turns green) = copy, so a headset can be in several groups; drop on the Unassigned pool = remove from the group. On a touch screen the whole tile header row (grip and name) starts a drag; scroll the page from the block body or the empty areas. Each tile also has a menu (three dots) with one checkbox per group, for keyboards and as a touch fallback. Every change is saved at once through `/api/voice/groups*`; other operators see it within 10 s.
+* **Talk buttons**: one per block, one for all headsets, one per tile. *Hold* mode: pressed = talking, released (or pointer cancelled, window blur, page hidden) = stopped. *Latch* mode: one press starts, the next stops; the default comes from `PTT.latch_mode` and the checkbox on the page overrides it for this browser. The configured hotkey (default Space) talks to the last target used and is ignored while typing in a field.
+* **Voice publishing**: after the user presses *Enable microphone* the page opens the microphone (echo cancellation, noise suppression and automatic gain on) and publishes it with WHIP to `ptt/op-<name>`. The connection stays open and the audio track is only enabled while talking, so a press has no connection delay. The WHIP/WHEP session resource (`Location` header) is deleted when the connection is closed or the page is left. A signalling request is abandoned after 6 s. A lost connection is re-opened with a growing delay (1, 2, 4, 8, 15 s). `POST /api/voice/ptt/start` is sent on the press and `/ptt/stop` on the release, in order (a quick tap never sends the stop before the start); after a failed or timed-out start the stop is sent again 2 s later. A latched talk survives a focus change but not a hidden tab or a closed page.
+* **Status**: `GET /api/voice/state` every second shows who talks to which target (several operators can talk at once) and which headsets are listened to; tiles and buttons addressed by another operator get a red frame.
+* **Listen**: the *Listen* button of a tile calls `POST /api/voice/listen` (about 5 s) then plays `mic/<headset>` with WHEP in an `<audio>` element, with a level meter (WebAudio analyser). A listen started by another operator shows *Hear here* (plays it locally without restarting it). Stopping a listen stops it for everybody. While this operator talks the local playback is muted (checkbox *Mute players' voices while I talk*, on by default) to avoid feedback.
+* **STOP ALL** calls `/api/voice/stop-all` and also closes the local listens.
+* Texts: English defaults are in `vrhm_talk.js`; the `Voice.Talk` translation group is sent by `GET /api/voice/config` (`texts`) and overrides them.
+
+### WebRTC, MediaMTX and HTTPS
+
+* The generated `mediamtx.yml` already enables WebRTC (`webrtc: true`, `webrtcAddress` and the UDP mux on `mediamtx.webrtc_port`), which serves both WHIP (publish) and WHEP (play). Nothing was added to the generator: MediaMTX answers CORS with `*` by default, so the page (served by the VRHM web server) can call the WebRTC port of the same PC directly, and `ptt/*` / `mic/*` are accepted by the `all_others` path (streaming capture modes; `LocalWindow` has no such path and push to talk is refused there anyway).
+* The page reads the base URL from `GET /api/voice/config` (`whipBaseUrl` / `whepBaseUrl`: the host the browser reached the server on plus the configured WebRTC port) and never hardcodes a port. The scheme follows the page (https when the page is https); MediaMTX would then also need a TLS certificate and key on its WebRTC listener (`webrtcEncryption`), which VRHM does not generate yet, so HTTPS is not usable end to end today. The WebRTC port (TCP and UDP) must be reachable from the tablet: the application's firewall step already opens it with the other MediaMTX ports.
+* **The microphone needs a secure context.** Browsers only expose `navigator.mediaDevices` on HTTPS pages and on `localhost`. A tablet that opens `http://<LAN IP>:<port>/vrhm_talk.html` without preparation therefore **cannot publish a voice**: the page shows a banner saying so; groups, buttons and listening still work. HTTPS is not provided in v1 (local, trusted network only). Supported v1 setups:
+  * **On the VRHM PC:** open `http://localhost:<web port>/vrhm_talk.html` (any recent Chrome / Edge / Firefox). Nothing to configure.
+  * **On an Android phone or tablet (Chrome):** mark the VRHM origins as secure once, on that device:
+    1. Find the VRHM PC address and ports: the web server URL you already use on the tablet (`http://<PC IP>:<web port>`), and the WebRTC port shown in the configuration page (MediaMTX section, `webrtc_port`).
+    2. In Chrome on the tablet, open the address `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
+    3. Set the flag **Insecure origins treated as secure** to **Enabled**.
+    4. In its text box, type both origins separated by a comma, with no path and no trailing slash, for example `http://192.168.1.37:<web port>,http://192.168.1.37:<webrtc port>`.
+    5. Tap **Relaunch** at the bottom of the screen.
+    6. Open `http://<PC IP>:<web port>/vrhm_talk.html`, tap **Enable microphone** and allow the microphone when Chrome asks.
+    7. If the PC address changes (DHCP), edit the flag again with the new address. Chrome updates can reset flags: redo the steps if the no-microphone banner comes back.
+  * This flag only affects the origins listed; do not add other sites. iOS/iPadOS browsers have no such flag and need HTTPS (not available in v1).
+* Browsers hide the local network addresses in WebRTC candidates until the microphone is granted; the page asks for it before connecting, so the LAN address is offered to MediaMTX.
+
+## Stream Deck
+
+The Stream Deck plugin has a **Push to talk** key (see `docs\streamdeck.md`). The voice always comes from the browser microphone of the PC where the Talk page is open, so the key does not talk by itself. A remote talk is a **lease**:
+
+* Each key press creates a random `holdId`. `POST /api/voice/remote-ptt {operator, action, holdId, target}` queues `down` (start, needs the target), then `hold` (heartbeat, every 1.5 s while the key is held) and finally `up`, all with the same `holdId`.
+* The queue is the `voice_remote_ptt` value of `app_kv`: per operator path at most 32 commands, none older than 30 s, each with a strictly increasing `seq`; a heartbeat replaces the previous one of its `holdId`; when the cap is hit heartbeats are evicted first, then key downs, an `up` only as a last resort. Writing moves the `app_kv` change counter, which the SSE channel (`/api/events`, `live_events.js`) already broadcasts as a nudge.
+* The Talk page whose operator name matches (same `ptt/op-<name>` normalisation) reads `GET /api/voice/remote-ptt?operator=&after=&pageId=` (nudge reads limited to 4 per second; without the push channel it polls every 1.5 s, every 1 s while a remote talk is held) and runs the same press / release code as its own buttons (`startTalk` / `stopTalk`, ordered requests, stop on failure). It stops **only the talk whose `holdId` matches** the `up`, so a second key, a settings edit or an operator rename during a hold cannot release or hijack another talk.
+* **Release rules** of a remote talk: the matching `up`; no heartbeat of its `holdId` for 5 s (`REMOTE_LEASE_MS`: a lost `up`, a plugin crash or an unplugged deck ends within seconds); the PTT maximum duration (`maxTalkSec`, 10 min); no successful read of the queue for 7 s (`REMOTE_LINK_LOST_MS`). The lease check runs from a Worker timer, so a hidden tab with throttled timers cannot delay it (without Worker support a talk is released when the tab has been hidden longer than the lease). A key down older than 5 s when read is ignored; the first read after a page load only replays commands from the last 2 s. A queue that cannot be read answers 500 (never an empty queue).
+* The plugin sends the `up` with the cfg and `holdId` the press started with and retries in the background (backoff up to 2 s, 30 s at most); a key that leaves the deck screen while held also sends it.
+* The Talk page must be open with the **microphone enabled** and the **operator name** typed (the field is locked while talking). It may be in a background tab or an unfocused window (focus loss and a hidden tab do not release a remote talk). A page not open, or without a microphone, never starts: the plugin checks `GET /api/voice/state` about 1 s after the key down and shows an alert key when the operator is not talking within 4.5 s.
+* A local press on the page (button or hotkey) is never overridden by a remote key down.
+* **Two pages, one operator name:** each page sends a random `pageId` with every read; the server keeps the live pages (seen within 10 s) per operator path in the same `app_kv` value and returns them oldest first (`pages`). Only the first page (the owner) answers key downs; the others show the banner *Another Talk page uses this operator name*.
+## Console
+
+Main screen, key `T` (Talk): list groups with members, create / rename / recolour / delete a group, set members (headset ids), listen to a headset on/off, send a test tone (1 kHz, Opus, to `ptt/op-console`), talk from this PC microphone (DirectShow device chosen from `ffmpeg -list_devices`, any key to stop), show the state, stop everything.
+
+## Companion API contract (headset side)
+
+All requests carry the fleet token in the `X-VRHM-Token` header like the other Companion POST routes. Default Companion port.
+
+* `POST /voice/play` body `{ path, rtspPort, transport, chime, duck, duckLevel, allowCapture, jitterMs }`. The headset opens an RTSP player on `rtsp://<this server>:<rtspPort>/<path>` over `transport`, with a jitter buffer of `jitterMs`. Answer `{ ok: true }` or `{ ok: false, error }`.
+* `POST /voice/stop` body `{ path }` stops that path; no path or `path: "*"` stops whatever is playing (used by the emergency stop). Answer `{ ok: true }`.
+* `GET /voice/status` -> `{ ok, playing, path, since }`.
+
+The request does not carry the server address: the Companion uses the address of the server it reports to.
+
+## Limits
+
+* The talk start needs the Companion app with the voice feature on the headset; an older Companion answers an error and is reported as failed in `results`.
+* Listening needs MediaMTX enabled and a streaming capture mode (not `LocalWindow`). The first audio arrives about 5 seconds after the start. scrcpy is started with `--no-video --no-control --no-playback --audio-source=mic --audio-codec=opus`; `--no-window` must not be added (it crashes scrcpy 5.0.1 with `--no-video`). No `adb reverse` tunnel is used.
+* The Companion is expected to end a talk session by itself after 10 minutes (`maxTalkSec`).
+* The Talk page cannot publish the operator voice from a plain HTTP page opened over the network (see *WebRTC, MediaMTX and HTTPS* above).
+* The test tone and the PC microphone push publish through ffmpeg on the VRHM PC (needs `ffmpeg.exe` and a running MediaMTX); the browser microphone is published by the Talk page itself.

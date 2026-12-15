@@ -1312,6 +1312,51 @@ function ConvertTo-ProcessArgument {
     return '"' + $escaped + '"'
 }
 
+# Starts ffmpeg with a live stdin and its stderr drained into the headset's daily ffmpeg log, and
+# returns @{ Process; ErrorWriter }. The one place ffmpeg is spawned for a pipe pipeline: video
+# (Start-FfmpegStreamPush) and push-to-talk audio (Start-FfmpegAudioPush) both use it. Throws when
+# the stderr helper cannot be compiled (the ffmpeg just started is killed first).
+# Example: $s = Start-FfmpegProcess -SafeName 'Q3_RED' -ArgList $argList -LogPath (Get-HeadsetLogPath -SafeName 'Q3_RED' -Kind ffmpeg)
+function Start-FfmpegProcess {
+    param(
+        [Parameter(Mandatory)][string]$SafeName,
+        [Parameter(Mandatory)][System.Collections.Generic.List[string]]$ArgList,
+        [Parameter(Mandatory)][string]$LogPath
+    )
+    # Started via raw Process/ProcessStartInfo (not Start-Process) so we retain a live,
+    # writable StandardInput stream - needed to ask ffmpeg to quit gracefully ("q") on
+    # stop, so it flushes/finalises the -c copy recording output instead of losing
+    # buffered but unwritten data to a hard kill. RedirectStandardError must then be
+    # drained asynchronously ourselves (Start-Process did this for us via its file
+    # redirection) or ffmpeg can block once its stderr pipe buffer fills.
+    # NOTE: ProcessStartInfo.ArgumentList is unusable here - on this host/PowerShell 5.1
+    # runtime it evaluates to $null (pre-.NET-4.7.2 behavior of the loaded CLR), so
+    # arguments are joined into a single quoted command-line string instead.
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName  = $global:ffmpegFilePath
+    $psi.Arguments = ($ArgList | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' '
+    $psi.UseShellExecute       = $false
+    $psi.CreateNoWindow        = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = [System.Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    $null = $proc.Start()
+
+    # stderr -> log file on the .NET event thread (VrhmStderrSink), not Register-ObjectEvent: an
+    # event action runs only in the runspace that registered it, so a capture started by a
+    # worker runspace (S3-5 Step B) would stop draining stderr once that runspace went idle, and
+    # ffmpeg blocks when the pipe is full. Start-HeadsetPipeBridge compiled the type already;
+    # the check is for a caller that streams without a bridge.
+    if (-not (Initialize-PipeBridgeType)) {
+        try { $proc.Kill() } catch { }
+        throw 'the stderr helper (VrhmStderrSink) is not available'
+    }
+    $errWriter = [VrhmStderrSink]::AttachAppend($proc, $LogPath, ("=== ffmpeg session {0} | {1} | pid {2} ===" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'), $SafeName, $proc.Id), $false)
+    return @{ Process = $proc; ErrorWriter = $errWriter }
+}
+
 # Launches ffmpeg as a pipe-reader -> RTSP-publisher to mediamtx, and optionally
 # a second output that writes the H.264 stream to a recording file. Both outputs
 # use -c copy so the cost is one extra muxer (no re-encode).
@@ -1462,37 +1507,9 @@ function Start-FfmpegStreamPush {
         # about 15% more write calls (~4 per second, ~220 KB each) - it forces nothing to physical disk.
         $argList.AddRange([string[]]@('-map','0','-c','copy','-flush_packets','1','-y',$RecordFile))
     }
-    # Started via raw Process/ProcessStartInfo (not Start-Process) so we retain a live,
-    # writable StandardInput stream - needed to ask ffmpeg to quit gracefully ("q") on
-    # stop, so it flushes/finalises the -c copy recording output instead of losing
-    # buffered but unwritten data to a hard kill. RedirectStandardError must then be
-    # drained asynchronously ourselves (Start-Process did this for us via its file
-    # redirection) or ffmpeg can block once its stderr pipe buffer fills.
-    # NOTE: ProcessStartInfo.ArgumentList is unusable here - on this host/PowerShell 5.1
-    # runtime it evaluates to $null (pre-.NET-4.7.2 behavior of the loaded CLR), so
-    # arguments are joined into a single quoted command-line string instead.
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName  = $global:ffmpegFilePath
-    $psi.Arguments = ($argList | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' '
-    $psi.UseShellExecute       = $false
-    $psi.CreateNoWindow        = $true
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardError = $true
-
-    $proc = [System.Diagnostics.Process]::new()
-    $proc.StartInfo = $psi
-    $null = $proc.Start()
-
-    # stderr -> log file on the .NET event thread (VrhmStderrSink), not Register-ObjectEvent: an
-    # event action runs only in the runspace that registered it, so a capture started by a
-    # worker runspace (S3-5 Step B) would stop draining stderr once that runspace went idle, and
-    # ffmpeg blocks when the pipe is full. Start-HeadsetPipeBridge compiled the type already;
-    # the check is for a caller that streams without a bridge.
-    if (-not (Initialize-PipeBridgeType)) {
-        try { $proc.Kill() } catch { }
-        throw 'the stderr helper (VrhmStderrSink) is not available'
-    }
-    $errWriter = [VrhmStderrSink]::AttachAppend($proc, $logErr, ("=== ffmpeg session {0} | {1} | pid {2} ===" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'), $SafeName, $proc.Id), $false)
+    $started   = Start-FfmpegProcess -SafeName $SafeName -ArgList $argList -LogPath $logErr
+    $proc      = $started.Process
+    $errWriter = $started.ErrorWriter
 
     return @{
         Process              = $proc
@@ -1506,6 +1523,32 @@ function Start-FfmpegStreamPush {
     }
 }
 
+
+# Launches ffmpeg as a pipe-reader -> RTSP-publisher for an AUDIO-ONLY Matroska pipe (the headset
+# microphone captured by scrcpy, push-to-talk "listen"). The Opus packets are copied, never
+# decoded. Optional second output copies them to an .mka file (-RecordFile). Same pipe names,
+# process start and daily ffmpeg log as Start-FfmpegStreamPush (Start-FfmpegProcess). Returns
+# @{ Process; ErrorWriter; ErrorLogPath }. Throws like Start-FfmpegProcess.
+# Example: $push = Start-FfmpegAudioPush -SafeName 'mic_Q3_RED' -RtspUrl 'rtsp://127.0.0.1:8554/mic/q3_red'
+function Start-FfmpegAudioPush {
+    param(
+        [Parameter(Mandatory)][string]$SafeName,
+        [Parameter(Mandatory)][string]$RtspUrl,
+        [string]$RecordFile = ''
+    )
+    $names  = Get-HeadsetPipeNames -SafeName $SafeName
+    $logErr = Get-HeadsetLogPath -SafeName $SafeName -Kind ffmpeg
+    $ffLogLevel = if ($global:ffmpegLogLevel) { [string]$global:ffmpegLogLevel } else { 'warning' }
+    $argList = [System.Collections.Generic.List[string]]::new()
+    $argList.AddRange([string[]]@('-hide_banner', '-loglevel', $ffLogLevel, '-fflags', 'nobuffer',
+        '-f', 'matroska', '-i', "\\.\pipe\$($names.Out)",
+        '-map', '0:a', '-c', 'copy', '-f', 'rtsp', '-rtsp_transport', 'tcp', $RtspUrl))
+    if ($RecordFile) {
+        $argList.AddRange([string[]]@('-map', '0:a', '-c', 'copy', '-flush_packets', '1', '-y', $RecordFile))
+    }
+    $started = Start-FfmpegProcess -SafeName $SafeName -ArgList $argList -LogPath $logErr
+    return @{ Process = $started.Process; ErrorWriter = $started.ErrorWriter; ErrorLogPath = $logErr }
+}
 
 # Number of NVENC encode sessions open right now on this PC (all NVIDIA GPUs, every process), from
 # nvidia-smi; -1 when it cannot be read (no NVIDIA driver / tool). About 150 ms. Never throws.

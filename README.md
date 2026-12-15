@@ -2,11 +2,13 @@
 
 <img src="docs/pics/logo.svg" alt="VR Headset Manager logo" width="480">
 
+# VR Headset Manager (VRHM)
+
 **Manage, monitor and screen-mirror a fleet of VR headsets — from one PC.**
 
 [![Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows)](https://www.microsoft.com/windows)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE.md)
+[![License](https://img.shields.io/badge/license-PolyForm%20Internal%20Use%201.0.0-blue)](LICENSE.md)
 [![Release](https://img.shields.io/github/v/release/lyon-esport/VR_HEADSET_MANAGER)](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases)
 
 </div>
@@ -15,7 +17,9 @@
 
 **VR HEADSET MANAGER** (VRHM) is a Windows tool that manages, monitors and captures the screens of **Meta Quest** and **PICO** VR headsets over WiFi or USB, using **ADB** and [**scrcpy**](https://github.com/Genymobile/scrcpy).
 
-It is built for **VR labs, showrooms, gaming events, training centres and any multi-headset setup** where an operator needs a live view of every headset — on a video wall, on lobby screens, or in **OBS**.
+It is built for **VR arcades, XR events and VR showrooms** — and any venue with a pool of headsets to run — where the staff needs a live view of every headset, on a video wall, on lobby screens, or in **OBS**. It runs locally on one PC: no cloud account, no internet needed during the event.
+
+🌐 **Website and documentation: <https://lyon-esport.github.io/VR_HEADSET_MANAGER/>**
 
 ![Video Monitor page showing two live headsets](docs/pics/hero_video_monitor.jpg)
 *The Video Monitor page: one tile per headset with live video, battery, controllers, temperature and session timer.*
@@ -96,7 +100,11 @@ See [Installation](docs/installation.md) for the full list.
 
 ## License
 
-Licensed under the **PolyForm Noncommercial License 1.0.0** — free for personal use and internal non-commercial business use; selling or commercial usage is not allowed. See [LICENSE](LICENSE.md).
+Licensed under the **PolyForm Internal Use License 1.0.0**. Anyone, businesses included (VR arcades, event organisers, showrooms), may use VRHM and adapt it for their own operations, at no cost. Redistributing it, whether the original or a modified version, and selling it are not allowed. See [LICENSE](LICENSE.md).
+
+## Contact
+
+Bugs and questions: [GitHub issues](https://github.com/lyon-esport/VR_HEADSET_MANAGER/issues). Everything else: [contact page](https://lyon-esport.github.io/VR_HEADSET_MANAGER/contact.html).
 
 ## Credits
 

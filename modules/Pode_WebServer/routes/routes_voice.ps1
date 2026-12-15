@@ -1,0 +1,485 @@
+###############################################################
+# routes_voice.ps1
+# Push to talk web routes (/api/voice/*). Frontends only: every rule lives in
+# modules\voice_ptt.ps1 and is reachable from the console too. See docs\voice-ptt.md.
+# ASCII only.
+###############################################################
+
+# Largest request body of a voice route (a group member list is the biggest one).
+$script:VoiceRouteMaxBody       = 16384
+# Longest operator name accepted, and most headset ids in one member list.
+$script:VoiceRouteOperatorMax   = 64
+$script:VoiceRouteMaxMembers    = 500
+
+# Reads and parses the JSON body of a voice route. Returns $null (and sends the 400 itself) when
+# the body is empty or not JSON. A body over the cap throws BODY_TOO_LARGE after the 413 was sent.
+# Example: $json = Read-VoiceRouteJson -Request $request -Response $response
+function Read-VoiceRouteJson {
+    param([Parameter(Mandatory = $true)] $Request, [Parameter(Mandatory = $true)] $Response)
+    $json = $null
+    try {
+        $body = Read-RequestBody -Request $Request -Response $Response -MaxBytes $script:VoiceRouteMaxBody
+        if ($body) { $json = $body | ConvertFrom-Json }
+    } catch [System.IO.InvalidDataException] { throw } catch { $json = $null }
+    if (-not $json) {
+        Send-JsonResponse -Response $Response -Body @{ ok = $false; error = 'JSON body required' } -StatusCode 400
+        return $null
+    }
+    return $json
+}
+
+# Operator name from a body or query value: trimmed, empty when none (the module then uses its default); $null when too long.
+# Example: Get-VoiceRouteOperator -Value $json.operator
+function Get-VoiceRouteOperator {
+    param($Value)
+    $op = ([string]$Value).Trim()
+    if (-not $op) { return '' }
+    if ($op.Length -gt $script:VoiceRouteOperatorMax) { return $null }
+    return $op
+}
+
+# One group as the JSON shape of the API (camelCase). Example: ConvertTo-VoiceGroupJson -Group $g
+function ConvertTo-VoiceGroupJson {
+    param($Group)
+    return [ordered]@{
+        id         = [int]$Group.Id
+        name       = [string]$Group.Name
+        color      = [string]$Group.Color
+        sortOrder  = [int]$Group.SortOrder
+        headsetIds = @($Group.HeadsetIds)
+        headsets   = @(@($Group.Headsets) | ForEach-Object { [ordered]@{ id = [int]$_.Id; name = [string]$_.Name } })
+    }
+}
+
+# API: GET /api/voice/groups -> {ok, groups:[{id,name,color,sortOrder,headsetIds,headsets:[{id,name}]}]}
+function Invoke-RouteVoiceGroupsGet {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $groups = @(Get-VoiceGroups | ForEach-Object { ConvertTo-VoiceGroupJson -Group $_ })
+        Send-JsonResponse -Response $response -Body @{ ok = $true; groups = $groups } -Depth 6
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/groups  body {id?, name, color, sortOrder}. No id = create; an id = update
+# (only the fields present change). Answers {ok, id, error}; 400 bad input, 404 unknown group.
+function Invoke-RouteVoiceGroupsPost {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $props = $json.PSObject.Properties
+        $id = 0
+        if ($props['id'] -and $null -ne $json.id) {
+            if (-not [int]::TryParse([string]$json.id, [ref]$id) -or $id -le 0) {
+                Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'id must be a positive integer' } -StatusCode 400
+                return
+            }
+        }
+        if ($id -gt 0) {
+            $p = @{ Id = $id }
+            if ($props['name'])  { $p.Name  = [string]$json.name }
+            if ($props['color']) { $p.Color = [string]$json.color }
+            if ($props['sortOrder'] -and $null -ne $json.sortOrder) {
+                $so = 0
+                if (-not [int]::TryParse([string]$json.sortOrder, [ref]$so)) {
+                    Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'sortOrder must be a number' } -StatusCode 400
+                    return
+                }
+                $p.SortOrder = $so
+            }
+            $r = Set-VoiceGroup @p
+            $unknown = (-not $r.Ok) -and ($r.Error -eq (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.'))
+            $code = if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 }
+            Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; id = $id; error = [string]$r.Error } -StatusCode $code
+        } else {
+            $np = @{ Name = [string]$json.name }
+            if ($props['color'] -and $json.color) { $np.Color = [string]$json.color }
+            $r = New-VoiceGroup @np
+            $code = if ($r.Ok) { 200 } else { 400 }
+            if ($r.Ok -and $props['sortOrder'] -and $null -ne $json.sortOrder) {
+                $so = 0
+                if ([int]::TryParse([string]$json.sortOrder, [ref]$so)) { [void](Set-VoiceGroup -Id ([int]$r.Id) -SortOrder $so) }
+            }
+            Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; id = [int]$r.Id; error = [string]$r.Error } -StatusCode $code
+        }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/groups/delete  body {id}. Answers {ok, error}; 400 / 404.
+function Invoke-RouteVoiceGroupsDelete {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $id = 0
+        [void][int]::TryParse([string]$json.id, [ref]$id)
+        if ($id -le 0) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'id required' } -StatusCode 400
+            return
+        }
+        $r = Remove-VoiceGroup -Id $id
+        $unknown = (-not $r.Ok) -and ($r.Error -eq (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.'))
+        $code = if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/groups/members  body {groupId, headsetIds:[...]} - REPLACES the member set.
+# Answers {ok, count, error}; 400 / 404.
+function Invoke-RouteVoiceGroupsMembers {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $gid = 0
+        [void][int]::TryParse([string]$json.groupId, [ref]$gid)
+        $ids = New-Object System.Collections.Generic.List[int]
+        $bad = $false
+        if ($null -eq $json.PSObject.Properties['headsetIds'] -or $null -eq $json.headsetIds) { $bad = $true }
+        foreach ($v in @($json.headsetIds)) {
+            $n = 0
+            if ([int]::TryParse([string]$v, [ref]$n) -and $n -gt 0) { $ids.Add($n) } else { $bad = $true }
+        }
+        if ($gid -le 0 -or $bad -or $ids.Count -gt $script:VoiceRouteMaxMembers) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'groupId and headsetIds (positive integers) required' } -StatusCode 400
+            return
+        }
+        $r = Set-VoiceGroupMembers -GroupId $gid -HeadsetIds $ids.ToArray()
+        $unknown = (-not $r.Ok) -and ($r.Error -eq (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.'))
+        $code = if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; count = [int]$r.Count; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/groups/member  body {groupId, headsetId, action:'add'|'remove'} - drag and
+# drop: add a headset to a second group, or remove it from one. Answers {ok, error}; 400 / 404.
+function Invoke-RouteVoiceGroupsMember {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $gid = 0; $hid = 0
+        [void][int]::TryParse([string]$json.groupId, [ref]$gid)
+        [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
+        $action = ([string]$json.action).Trim().ToLowerInvariant()
+        if ($gid -le 0 -or $hid -le 0 -or $action -notin @('add', 'remove')) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = "groupId, headsetId and action 'add' or 'remove' required" } -StatusCode 400
+            return
+        }
+        $r = if ($action -eq 'add') { Add-VoiceGroupMember -GroupId $gid -HeadsetId $hid } else { Remove-VoiceGroupMember -GroupId $gid -HeadsetId $hid }
+        $unknown = (-not $r.Ok) -and ($r.Error -in @((Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.'), (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.')))
+        $code = if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/ptt/start  body {operator, target:{type:'headset'|'group'|'all', id}}.
+# Tells every target headset Companion to play the operator path (parallel). 409 when push to
+# talk is disabled, 400 on bad input. Answers {ok, path, error, results:[{headsetId,name,ok,error,ms}]}.
+# Priority lane (operator real time).
+function Invoke-RouteVoicePttStart {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        $type = if ($json.target) { ([string]$json.target.type).Trim().ToLowerInvariant() } else { '' }
+        $tid = 0
+        if ($json.target -and $null -ne $json.target.id) { [void][int]::TryParse([string]$json.target.id, [ref]$tid) }
+        if ($null -eq $op -or $type -notin @('headset', 'group', 'all') -or ($type -ne 'all' -and $tid -le 0)) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (max 64 characters) and target {type: headset|group|all, id} required' } -StatusCode 400
+            return
+        }
+        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid
+        if ($r.Disabled) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
+            return
+        }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; path = [string]$r.Path; error = [string]$r.Error; results = @($r.Results) } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/ptt/stop  body {operator, target?:{type,id}}. With no recorded session the stop is still sent to the target (all headsets when none given). Idempotent. Answers {ok, stopped, results}. Priority lane.
+function Invoke-RouteVoicePttStop {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        if ($null -eq $op) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator too long (max 64 characters)' } -StatusCode 400
+            return
+        }
+        $sp = @{ Operator = $op }
+        if ($json.PSObject.Properties['target'] -and $json.target) {
+            $ttype = ([string]$json.target.type).Trim().ToLowerInvariant()
+            $tid = 0
+            if ($null -ne $json.target.id) { [void][int]::TryParse([string]$json.target.id, [ref]$tid) }
+            if ($ttype -notin @('headset', 'group', 'all') -or ($ttype -ne 'all' -and $tid -le 0)) {
+                Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'target {type: headset|group|all, id} invalid' } -StatusCode 400
+                return
+            }
+            $sp.TargetType = $ttype; $sp.TargetId = $tid
+        }
+        $r = Stop-VoicePtt @sp
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; stopped = [int]$r.Stopped; results = @($r.Results) } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/remote-ptt  body {operator, action:'down'|'hold'|'up', holdId, target:{type,id}}.
+# Remote key (Stream Deck): queues a key command for the Talk page open under that operator name,
+# which then talks with its own browser microphone. A talk is a lease: holdId (8-64 letters, digits,
+# dashes) names one key press, 'hold' is its heartbeat (about every 1.5 s) and 'up' ends it; the page
+# stops the talk with the same holdId only and drops it when the heartbeat stops. Does not talk by
+# itself: the caller checks GET /api/voice/state to see whether the operator really started.
+# target is required for 'down'. 409 when push to talk is disabled (down only), 400 on bad input.
+# Answers {ok, seq, path, error}.
+# Priority lane (operator real time).
+function Invoke-RouteVoiceRemotePttPost {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        $action = ([string]$json.action).Trim().ToLowerInvariant()
+        $holdId = ([string]$json.holdId).Trim()
+        $type = ''
+        $tid = 0
+        if ($json.PSObject.Properties['target'] -and $json.target) {
+            $type = ([string]$json.target.type).Trim().ToLowerInvariant()
+            if ($null -ne $json.target.id) { [void][int]::TryParse([string]$json.target.id, [ref]$tid) }
+        }
+        $targetBad = ($type -ne '') -and ($type -notin @('headset', 'group', 'all') -or ($type -ne 'all' -and $tid -le 0))
+        if ($null -eq $op -or $op -eq '' -or $action -notin @('down', 'up', 'hold') -or $holdId -notmatch '^[A-Za-z0-9-]{8,64}\z' -or $targetBad -or ($action -eq 'down' -and $type -eq '')) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = "operator (1 to 64 characters), action 'down', 'hold' or 'up', holdId (8-64 letters, digits, dashes) and, for down, target {type: headset|group|all, id} required" } -StatusCode 400
+            return
+        }
+        if ($type -eq '') { $type = 'all' }
+        $r = Send-VoiceRemotePtt -Operator $op -Action $action -HoldId $holdId -TargetType $type -TargetId $tid
+        if ($r.Disabled) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
+            return
+        }
+        $code = if ($r.Ok) { 200 } else { 500 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; seq = [long]$r.Seq; path = [string]$r.Path; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/voice/remote-ptt?operator=<name>[&after=<seq>][&pageId=<id>] -> {ok, seq, path, pages:[id],
+# commands:[{seq, action, holdId, target:{type,id}, ageMs}]}. What the Talk page reads when the SSE
+# app_kv counter moves (and every few seconds as a fallback): the queued remote commands of its
+# operator, oldest first. seq is the newest sequence of any operator. pageId registers the page as
+# alive; pages lists the live pages of that operator, oldest first (the first one answers key downs).
+# 400 when the operator name is missing or too long, 500 when the queue cannot be read.
+function Invoke-RouteVoiceRemotePttGet {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $op = Get-VoiceRouteOperator -Value $request.QueryString['operator']
+        if ($null -eq $op -or $op -eq '') {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (1 to 64 characters) required' } -StatusCode 400
+            return
+        }
+        $after = [long]0
+        $afterText = [string]$request.QueryString['after']
+        if ($afterText) { [void][long]::TryParse($afterText, [ref]$after) }
+        $r = Get-VoiceRemotePtt -Operator $op -AfterSeq $after -PageId ([string]$request.QueryString['pageId'])
+        if (-not $r.Ok) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'queue unreadable' } -StatusCode 500
+            return
+        }
+        $cmds = @(@($r.Commands) | ForEach-Object {
+            [ordered]@{ seq = [long]$_.Seq; action = [string]$_.Action; holdId = [string]$_.HoldId; target = [ordered]@{ type = [string]$_.TargetType; id = [int]$_.TargetId }; ageMs = [int]$_.AgeMs }
+        })
+        Send-JsonResponse -Response $response -Body @{ ok = $true; seq = [long]$r.Seq; path = [string]$r.Path; pages = @($r.Pages); commands = $cmds } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/stop-all  (no body needed). Emergency stop of every talk session, PC mic
+# push and listen. Answers {ok, listensStopped, results}. Priority lane.
+function Invoke-RouteVoiceStopAll {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $r = Stop-VoiceAll
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; listensStopped = [int]$r.ListensStopped; results = @($r.Results) } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/listen  body {headsetId, on:true|false}. Starts or stops listening to a
+# headset microphone (mediamtx path mic/<name>). 409 when push to talk is disabled, 400 on bad
+# input. Answers {ok, listening, micPath, recordFile, error}. Slow lane (scrcpy start, ~5 s).
+function Invoke-RouteVoiceListen {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $hid = 0
+        [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
+        if ($hid -le 0 -or $null -eq $json.PSObject.Properties['on'] -or $json.on -isnot [bool]) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId and on (true or false) required' } -StatusCode 400
+            return
+        }
+        if ([bool]$json.on) {
+            if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
+                Send-JsonResponse -Response $response -Body @{ ok = $false; error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.'); disabled = $true } -StatusCode 409
+                return
+            }
+            $r = Start-VoiceListen -HeadsetId $hid
+            Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; listening = [bool]$r.Ok; micPath = [string]$r.MicPath; recordFile = [string]$r.RecordFile; error = [string]$r.Error }
+        } else {
+            $r = Stop-VoiceListen -HeadsetId $hid
+            Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; listening = $false; micPath = ''; recordFile = ''; error = '' }
+        }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/voice/state -> {ok, enabled, maxTalkSec, operators:[...], listens:[...], pushes:[...]}.
+# Stale entries are cleaned on the way (see Get-VoiceState).
+function Invoke-RouteVoiceState {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $s = Get-VoiceState
+        $ops = @(@($s.Operators) | ForEach-Object {
+            [ordered]@{ operator = $_.Operator; path = $_.Path; targetType = $_.TargetType; targetId = $_.TargetId; targetName = $_.TargetName
+                        headsetIds = @($_.HeadsetIds); startedAt = $_.StartedAt; elapsedSec = $_.ElapsedSec }
+        })
+        $listens = @(@($s.Listens) | ForEach-Object {
+            [ordered]@{ headsetId = $_.HeadsetId; name = $_.Name; state = $_.State; micPath = $_.MicPath; scrcpyPid = $_.ScrcpyPid; ffmpegPid = $_.FfmpegPid
+                        startedAt = $_.StartedAt; recordFile = $_.RecordFile }
+        })
+        $pushes = @(@($s.Pushes) | ForEach-Object {
+            [ordered]@{ operator = $_.Operator; path = $_.Path; pid = $_.Pid; source = $_.Source; startedAt = $_.StartedAt }
+        })
+        Send-JsonResponse -Response $response -Body @{
+            ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
+            operators = $ops; listens = $listens; pushes = $pushes
+        } -Depth 6
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/voice/config[?operator=<name>] -> {ok, settings:{...}, operatorPath, rtspPort,
+# webrtcPort, whipBaseUrl, whepBaseUrl, micPathPrefix, mediamtxEnabled, texts:{key:text}}.
+# What the Talk page needs: the PTT settings, the mediamtx path to publish the operator voice to,
+# the RTSP/WebRTC ports, the WHIP/WHEP base URL (http://<host>:<webrtc port>) and its translated
+# texts (Voice.Talk group; the page has English fallbacks).
+function Invoke-RouteVoiceConfig {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $op = Get-VoiceRouteOperator -Value $request.QueryString['operator']
+        if ($null -eq $op) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator too long (max 64 characters)' } -StatusCode 400
+            return
+        }
+        # Address the browser must use for the WebRTC (WHIP/WHEP) listener of MediaMTX: the host
+        # it reached this server on (loopback included: a page on localhost talks to a MediaMTX on
+        # the same PC); the LAN address only when the request carries no host at all.
+        $hostName = [string]$request.Url.Host
+        if ([string]::IsNullOrWhiteSpace($hostName)) {
+            try { $lan = Get-ServerLanUrl; if ($lan) { $hostName = ([Uri]$lan).Host } } catch { }
+            if (-not $hostName) { $hostName = 'localhost' }
+        }
+        $webrtcPort = [int]$global:mediamtxWebrtcPort
+        # https when the page itself is served over https (MediaMTX then needs a TLS certificate on its WebRTC listener, see docs\voice-ptt.md).
+        $scheme = if ([string]$request.Url.Scheme -eq 'https') { 'https' } else { 'http' }
+        $webrtcBase = if ($webrtcPort -gt 0) { "${scheme}://${hostName}:$webrtcPort" } else { '' }
+        Send-JsonResponse -Response $response -Body @{
+            ok = $true
+            settings = (Get-VoiceSettings)
+            operatorPath = (ConvertTo-VoiceOperatorPath -Operator $op)
+            rtspPort = [int]$global:mediamtxRtspPort
+            webrtcPort = $webrtcPort
+            whipBaseUrl = $webrtcBase
+            whepBaseUrl = $webrtcBase
+            micPathPrefix = (Get-VoiceMicPathPrefix)
+            mediamtxEnabled = [bool]$global:mediamtxEnabled
+            texts = (Get-VoiceTalkTexts)
+        } -Depth 4
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}

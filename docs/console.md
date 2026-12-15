@@ -1,6 +1,6 @@
 # Console
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 The console window that opens with `START_VR_HEADSET_MANAGER.exe` is a full control panel. Everything the web interface does can also be done here — handy on the server PC, over remote desktop, or when the network is down. (A few features are web-only by design: the DIAG page and drawing crop rectangles in the visual view editor.)
 

@@ -1,6 +1,6 @@
 # Troubleshooting & FAQ
 
-[← Back to documentation home](../README.md#documentation)
+[← Back to documentation home](index.md)
 
 ## Where are the logs?
 
@@ -62,7 +62,7 @@ Open **Discovered devices** and click **Forget**: it is never proposed again, ev
 
 ### The Headset Toolbox does not find the server
 
-Its scan only covers the networks of the PC it runs on. Choose the manual entry and type `ip`, `ip:port` (another port) or a URL. Allow `adb.exe` through the Windows Firewall if asked — it is only needed for WiFi ADB from that PC. See [`README-Toolbox.md`](../website/headset-toolbox/README-Toolbox.md#troubleshooting).
+Its scan only covers the networks of the PC it runs on. Choose the manual entry and type `ip`, `ip:port` (another port) or a URL. Allow `adb.exe` through the Windows Firewall if asked — it is only needed for WiFi ADB from that PC. See [`README-Toolbox.md`](https://github.com/lyon-esport/VR_HEADSET_MANAGER/blob/main/website/headset-toolbox/README-Toolbox.md#troubleshooting).
 
 ## Web interface problems
 

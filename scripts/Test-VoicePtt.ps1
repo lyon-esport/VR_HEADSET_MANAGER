@@ -1,0 +1,493 @@
+<#
+.SYNOPSIS
+    Headset-free tests of the push-to-talk backend (modules\voice_ptt.ps1).
+
+.DESCRIPTION
+    No app, no database, no headset, no ffmpeg: every dependency is an in-memory fake.
+    - ConvertTo-VoiceOperatorPath: lower case, accents dropped, [a-z0-9-], 32 characters, default.
+    - Group name and colour validation.
+    - Resolve-VoiceTarget over a fake registry (headset, all, placeholder address left out).
+    - Start-VoicePtt / Stop-VoicePtt / Stop-VoiceAll against a fake Companion fan-out: request
+      body fields, partial failure, recorded state, previous target stopped on a switch,
+      disabled setting, stale operator entries.
+    - ConvertFrom-VoiceDeviceList on both ffmpeg dshow output styles.
+    - Invoke-CompanionPostMany against a real local HTTP listener: success, HTTP 500, token
+      header, unreachable host, timeout. SKIPPED when the listener cannot be opened.
+    The database-backed groups are covered by scripts\dbTests\Test-DbVoice.ps1
+    (Invoke-DbTests.ps1 -Layer Voice). Prints PASS/FAIL per case; exit 1 when any case fails.
+
+.EXAMPLE
+    powershell.exe -NoProfile -File <repo>\scripts\Test-VoicePtt.ps1
+#>
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $root 'modules\utils.ps1')
+. (Join-Path $root 'modules\companion_api.ps1')
+. (Join-Path $root 'modules\voice_ptt.ps1')
+
+$script:fails = 0
+$script:count = 0
+function Assert-Case([string]$Name, [bool]$Condition, [string]$Detail = '') {
+    $script:count++
+    if ($Condition) { Write-Host ("[PASS] {0}" -f $Name) -ForegroundColor Green }
+    else { $script:fails++; Write-Host ("[FAIL] {0} {1}" -f $Name, $Detail) -ForegroundColor Red }
+}
+
+# ------------------------------------------------------------------ fakes
+function Write-Log { param($Message, $Level) }
+function Get-MessageString { param([string]$Key, [string]$Fallback = '') return $Fallback }
+function ConvertTo-RestreamPathName { param([string]$HeadsetName) return ($HeadsetName -replace ' ', '_').ToLower() }
+
+$script:kv = @{}
+function Set-DbKeyValue { param([string]$Key, $Value, [int]$Depth = 20) $script:kv[$Key] = (ConvertTo-Json -InputObject $Value -Depth $Depth -Compress) }
+function Get-DbKeyValue { param([string]$Key, $Default = $null) if ($script:kv.ContainsKey($Key)) { return ($script:kv[$Key] | ConvertFrom-Json) } else { return $Default } }
+function Invoke-DbTransaction { param([scriptblock]$Script) return (& $Script) }
+
+# Registry: 1 A, 2 B, 3 C (placeholder address), 4 D.
+$script:registry = @(
+    [PSCustomObject]@{ ID = '1'; Name = 'Quest A'; IPAddress = '10.0.0.1' }
+    [PSCustomObject]@{ ID = '2'; Name = 'Quest B'; IPAddress = '10.0.0.2' }
+    [PSCustomObject]@{ ID = '3'; Name = 'Quest C'; IPAddress = '127.0.0.3' }
+    [PSCustomObject]@{ ID = '4'; Name = 'Quest D'; IPAddress = '10.0.0.4' }
+)
+function Get-KnownHeadsets { return $script:registry }
+function Invoke-DbQuery { param([string]$Name, [hashtable]$Parameters) return @() }
+
+# The Companion fan-out: records every call; headset ids in $script:failIds answer an error.
+$script:calls = New-Object System.Collections.Generic.List[object]
+$script:failIds = @()
+$script:onPlay = $null
+function Invoke-CompanionPostMany {
+    param([array]$Requests, [string]$Token = '', [int]$CompanionPort = 8765, [int]$TimeoutMs = 1500)
+    $out = @()
+    if ($script:onPlay -and @($Requests | Where-Object { $_.Path -eq '/voice/play' }).Count -gt 0) { & $script:onPlay }
+    foreach ($r in $Requests) {
+        $script:calls.Add(@{ Key = $r.Key; IP = $r.IP; Path = $r.Path; Body = $r.Body; Timeout = $TimeoutMs; Port = $CompanionPort })
+        $ok = ($script:failIds -notcontains [int]$r.Key)
+        $out += @{ Key = $r.Key; Ok = $ok; Status = $(if ($ok) { 200 } else { 0 }); Error = $(if ($ok) { '' } else { 'timeout' }); Ms = 12; Response = $null }
+    }
+    return $out
+}
+function Reset-Fakes { $script:calls.Clear(); $script:failIds = @(); $script:kv = @{}; $script:onPlay = $null }
+
+$global:mediamtxRtspPort = 8554
+foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
+    Remove-Variable -Name ("PTT_{0}" -f $v) -Scope Global -ErrorAction SilentlyContinue
+}
+
+# ------------------------------------------------------------------ operator path
+Assert-Case 'path: plain name' ((ConvertTo-VoiceOperatorPath -Operator 'Manu') -eq 'ptt/op-manu')
+Assert-Case 'path: spaces and dots become one dash' ((ConvertTo-VoiceOperatorPath -Operator 'Manu D.') -eq 'ptt/op-manu-d')
+Assert-Case 'path: empty gives the default operator' ((ConvertTo-VoiceOperatorPath -Operator '') -eq 'ptt/op-operator')
+Assert-Case 'path: only symbols gives the default operator' ((ConvertTo-VoiceOperatorPath -Operator '***') -eq 'ptt/op-operator')
+$eAcute = [string][char]0xE9
+Assert-Case 'path: accents are dropped' ((ConvertTo-VoiceOperatorPath -Operator ("Jos{0}" -f $eAcute)) -eq 'ptt/op-jose')
+Assert-Case 'path: lower case and underscore' ((ConvertTo-VoiceOperatorPath -Operator ' UPPER_case ') -eq 'ptt/op-upper-case')
+$long = ConvertTo-VoiceOperatorPath -Operator ('a' * 80)
+Assert-Case 'path: operator part is capped at 32 characters' ($long.Length -eq ('ptt/op-'.Length + 32)) $long
+Assert-Case 'path: a dash left at the cut is trimmed' ((ConvertTo-VoiceOperatorPath -Operator (('a' * 31) + ' b')) -eq ('ptt/op-' + ('a' * 31)))
+Assert-Case 'mic path' ((Get-VoiceMicPath -HeadsetName 'Quest 3 Manu') -eq 'mic/quest_3_manu')
+
+# ------------------------------------------------------------------ validation
+Assert-Case 'name: normal' (Test-VoiceGroupName -Name 'Team red')
+Assert-Case 'name: empty refused' (-not (Test-VoiceGroupName -Name ''))
+Assert-Case 'name: blank refused' (-not (Test-VoiceGroupName -Name '   '))
+Assert-Case 'name: 40 characters accepted' (Test-VoiceGroupName -Name ('x' * 40))
+Assert-Case 'name: 41 characters refused' (-not (Test-VoiceGroupName -Name ('x' * 41)))
+Assert-Case 'name: control character refused' (-not (Test-VoiceGroupName -Name ("a" + [char]7 + "b")))
+Assert-Case 'name: null refused' (-not (Test-VoiceGroupName -Name $null))
+Assert-Case 'color: #3b82f6' (Test-VoiceGroupColor -Color '#3b82f6')
+Assert-Case 'color: upper case hex' (Test-VoiceGroupColor -Color '#ABCDEF')
+Assert-Case 'color: no hash refused' (-not (Test-VoiceGroupColor -Color '3b82f6'))
+Assert-Case 'color: short form refused' (-not (Test-VoiceGroupColor -Color '#fff'))
+Assert-Case 'color: non hex refused' (-not (Test-VoiceGroupColor -Color '#gggggg'))
+Assert-Case 'color: trailing text refused' (-not (Test-VoiceGroupColor -Color "#3b82f6`n"))
+
+# ------------------------------------------------------------------ target resolution
+$one = @(Resolve-VoiceTarget -Type headset -Id 2)
+Assert-Case 'target headset: one row with name and address' ($one.Count -eq 1 -and $one[0].Name -eq 'Quest B' -and $one[0].Ip -eq '10.0.0.2' -and $one[0].Id -eq 2)
+Assert-Case 'target headset: placeholder address left out' (@(Resolve-VoiceTarget -Type headset -Id 3).Count -eq 0)
+Assert-Case 'target headset: unknown id is empty' (@(Resolve-VoiceTarget -Type headset -Id 99).Count -eq 0)
+$all = @(Resolve-VoiceTarget -Type all)
+Assert-Case 'target all: every headset with a known address' ($all.Count -eq 3 -and (($all | ForEach-Object { $_.Id }) -join ',') -eq '1,2,4')
+$fake = @([PSCustomObject]@{ ID = '7'; Name = 'Z'; IPAddress = '10.9.9.9' })
+Assert-Case 'target all: an explicit list overrides the registry' (@(Resolve-VoiceTarget -Type all -Headsets $fake).Count -eq 1)
+
+# ------------------------------------------------------------------ talk
+$res = Start-VoicePtt -Operator 'Manu' -TargetType all
+Assert-Case 'ptt start: ok when headsets answer' ($res.Ok -and $res.Path -eq 'ptt/op-manu' -and @($res.Results).Count -eq 3)
+$play = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+Assert-Case 'ptt start: one /voice/play per headset' ($play.Count -eq 3)
+$b = $play[0].Body
+Assert-Case 'ptt start: body carries the Companion contract' ($b.path -eq 'ptt/op-manu' -and $b.rtspPort -eq 8554 -and $b.transport -eq 'tcp' -and $b.chime -eq $true -and $b.duck -eq $true -and $b.duckLevel -eq 30 -and $b.allowCapture -eq $false -and $b.jitterMs -eq 40)
+Assert-Case 'ptt start: companion timeout comes from the setting, default companion port' ($play[0].Timeout -eq 1500 -and $play[0].Port -eq 8765)
+$st = Get-VoiceState
+Assert-Case 'ptt state: operator session recorded with every reached headset' (@($st.Operators).Count -eq 1 -and @($st.Operators[0].HeadsetIds).Count -eq 3 -and $st.Operators[0].TargetType -eq 'all')
+
+Reset-Fakes
+$global:PTT_duck_level = 55; $global:PTT_operator_voice_in_stream = $true; $global:PTT_transport = 'udp'; $global:PTT_jitter_ms = 120
+$script:failIds = @(2)
+$res = Start-VoicePtt -Operator 'manu' -TargetType all
+$b = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })[0].Body
+Assert-Case 'ptt start: settings are forwarded' ($b.duckLevel -eq 55 -and $b.allowCapture -eq $true -and $b.transport -eq 'udp' -and $b.jitterMs -eq 120)
+Assert-Case 'ptt start: partial failure is still ok and reported' ($res.Ok -and (@($res.Results | Where-Object { -not $_.ok }).Count -eq 1) -and (@($res.Results | Where-Object { -not $_.ok })[0].headsetId -eq 2))
+$st = Get-VoiceState
+Assert-Case 'ptt state: every attempted headset is recorded (a timed-out one may be playing)' (@($st.Operators[0].HeadsetIds).Count -eq 3 -and (@($st.Operators[0].HeadsetIds) -contains 2))
+
+$script:calls.Clear(); $script:failIds = @()
+$res = Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 1
+$stops = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' })
+Assert-Case 'ptt switch: headsets no longer targeted are stopped' ($stops.Count -eq 2 -and (@($stops | ForEach-Object { $_.Key } | Sort-Object) -join ',') -eq '2,4' -and $stops[0].Body.path -eq 'ptt/op-manu')
+Assert-Case 'ptt switch: new target recorded' ((Get-VoiceState).Operators[0].TargetType -eq 'headset')
+
+$script:calls.Clear()
+$stop = Stop-VoicePtt -Operator 'manu'
+$stops = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' })
+Assert-Case 'ptt stop: stop sent to the headsets the start reached' ($stop.Ok -and $stops.Count -eq 1 -and $stops[0].Key -eq 1)
+Assert-Case 'ptt stop: session cleared' (@((Get-VoiceState).Operators).Count -eq 0)
+$script:calls.Clear()
+$ns = Stop-VoicePtt -Operator 'manu'
+Assert-Case 'ptt stop: with no session the stop is still sent to every headset' ($ns.Ok -and $script:calls.Count -eq 3 -and @($script:calls | Where-Object { $_.Path -eq '/voice/stop' -and $_.Body.path -eq 'ptt/op-manu' }).Count -eq 3)
+$script:calls.Clear()
+[void](Stop-VoicePtt -Operator 'manu' -TargetType headset -TargetId 2)
+Assert-Case 'ptt stop: with no session and a target only that target is stopped' ($script:calls.Count -eq 1 -and $script:calls[0].Key -eq 2)
+$script:calls.Clear()
+
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+$script:calls.Clear(); $script:failIds = @(4)
+$stop = Stop-VoicePtt -Operator 'manu'
+Assert-Case 'ptt stop: a headset that did not answer stays recorded for a retry' ((-not $stop.Ok) -and @((Get-VoiceState).Operators[0].HeadsetIds).Count -eq 1 -and (Get-VoiceState).Operators[0].HeadsetIds[0] -eq 4)
+$script:failIds = @()
+[void](Stop-VoicePtt -Operator 'manu')
+Assert-Case 'ptt stop: the retry clears it' (@((Get-VoiceState).Operators).Count -eq 0)
+
+Reset-Fakes
+$script:failIds = @(2)
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+Assert-Case 'ptt start: every attempted headset is recorded, also the one that did not answer' ((@((Get-VoiceState).Operators[0].HeadsetIds | Sort-Object) -join ',') -eq '1,2,4')
+$script:failIds = @()
+
+Reset-Fakes
+Set-DbKeyValue -Key 'voice_state' -Value @{ epoch = 0; operators = @{ 'ptt/op-manu' = @{ operator = 'manu'; path = 'ptt/op-manu'; targetType = 'headset'; targetId = 1; targetName = 'Quest A'; headsetIds = @(1); startedAt = (Get-VoiceNowText) } }; listens = @{}; pushes = @{} }
+$script:calls.Clear()
+[void](Stop-VoicePtt -Operator 'manu' -TargetType headset -TargetId 2)
+$stopKeys = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' } | ForEach-Object { $_.Key } | Sort-Object)
+Assert-Case 'ptt stop: stops the union of the recorded headsets and the requested target' (($stopKeys -join ',') -eq '1,2') ($stopKeys -join ',')
+Assert-Case 'ptt stop: the session is cleared once every one answered' (@((Get-VoiceState).Operators).Count -eq 0)
+
+Reset-Fakes
+$script:failIds = @(1, 2, 4)
+$res = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'ptt start: nobody answers = not ok, nothing recorded' ((-not $res.Ok) -and $res.Error -and @((Get-VoiceState).Operators).Count -eq 0)
+$script:failIds = @()
+$script:calls.Clear()
+Assert-Case 'ptt start: a target without address is an error, no request sent' ((-not (Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 3).Ok) -and $script:calls.Count -eq 0)
+
+$global:PTT_enabled = $false
+$script:calls.Clear()
+$res = Start-VoicePtt -Operator 'manu' -TargetType all
+Assert-Case 'ptt start: refused when PTT.enabled is false (no request sent)' ((-not $res.Ok) -and $res.Disabled -and $script:calls.Count -eq 0)
+$global:PTT_enabled = $true
+
+Reset-Fakes
+[void](Start-VoicePtt -Operator 'a' -TargetType all)
+[void](Start-VoicePtt -Operator 'b' -TargetType headset -TargetId 2)
+Assert-Case 'state: two operators at once' (@((Get-VoiceState).Operators).Count -eq 2)
+$script:calls.Clear()
+$all = Stop-VoiceAll
+$allStops = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' })
+Assert-Case 'stop all: every addressable headset gets path *' ($allStops.Count -eq 3 -and (@($allStops | Where-Object { $_.Body.path -eq '*' }).Count -eq 3))
+Assert-Case 'stop all: the stop epoch was raised' ((Get-VoiceEpoch) -ge 1)
+Assert-Case 'stop all: sessions cleared' (@((Get-VoiceState).Operators).Count -eq 0)
+
+# Get-VoiceState is read only; maintenance drops an operator entry only past the 1 h safety net
+# and stops its headsets first. A 20 minute old session must survive.
+Reset-Fakes
+$mid = [datetime]::UtcNow.AddSeconds(-1200).ToString('yyyy-MM-ddTHH:mm:ssZ')
+$old = [datetime]::UtcNow.AddSeconds(-($script:VoiceOperatorSafetyNetSec + 30)).ToString('yyyy-MM-ddTHH:mm:ssZ')
+Set-DbKeyValue -Key 'voice_state' -Value @{ epoch = 0; operators = @{
+    'ptt/op-mid' = @{ operator = 'mid'; path = 'ptt/op-mid'; targetType = 'all'; targetId = 0; targetName = 'All'; headsetIds = @(1); startedAt = $mid }
+    'ptt/op-x'   = @{ operator = 'x'; path = 'ptt/op-x'; targetType = 'all'; targetId = 0; targetName = 'All'; headsetIds = @(1, 2); startedAt = $old } }; listens = @{}; pushes = @{} }
+$before = $script:kv['voice_state']
+Assert-Case 'state: both sessions listed, Get-VoiceState writes nothing' (@((Get-VoiceState).Operators).Count -eq 2 -and $script:kv['voice_state'] -eq $before)
+$n = Invoke-VoiceStateMaintenance
+$stopsSent = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' -and $_.Body.path -eq 'ptt/op-x' })
+Assert-Case 'maintenance: the session past the safety net is stopped on its headsets and removed' ($n -eq 1 -and $stopsSent.Count -eq 2 -and @((Get-VoiceState).Operators).Count -eq 1 -and (Get-VoiceState).Operators[0].Operator -eq 'mid')
+
+# Fence: an emergency stop while /voice/play is in flight undoes the start.
+Reset-Fakes
+$script:onPlay = { Stop-VoiceAll | Out-Null }
+$script:calls.Clear()
+$res = Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 1
+$undo = @($script:calls | Where-Object { $_.Path -eq '/voice/stop' -and $_.Body.path -eq 'ptt/op-manu' })
+Assert-Case 'fence: a start overtaken by stop-all is refused, undone and not recorded' ((-not $res.Ok) -and $undo.Count -ge 1 -and @((Get-VoiceState).Operators).Count -eq 0)
+$script:onPlay = $null
+
+# Process identity and listen claims.
+$me = [System.Diagnostics.Process]::GetCurrentProcess()
+$stamp = Get-VoiceProcessStamp -Process $me
+Assert-Case 'process: matching name and start time is alive' (Test-VoiceProcessAlive -ProcessId $me.Id -Name $me.ProcessName -StartTicks $stamp)
+Assert-Case 'process: a different start time is not the same process' (-not (Test-VoiceProcessAlive -ProcessId $me.Id -Name $me.ProcessName -StartTicks ($stamp + 6000000000)))
+Assert-Case 'process: a different name is refused' (-not (Test-VoiceProcessAlive -ProcessId $me.Id -Name 'notme' -StartTicks $stamp))
+$claim = @{ state = 'starting'; ownerPid = $me.Id; startedAt = (Get-VoiceNowText) }
+Assert-Case 'claim: a fresh claim of a live owner is alive' (Test-VoiceListenEntryAlive -Entry $claim)
+$claim2 = @{ state = 'starting'; ownerPid = 999999; startedAt = (Get-VoiceNowText) }
+Assert-Case 'claim: a claim of a dead owner is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim2))
+$claim3 = @{ state = 'starting'; ownerPid = $me.Id; startedAt = ([datetime]::UtcNow.AddSeconds(-($script:VoiceListenClaimSec + 5)).ToString('yyyy-MM-ddTHH:mm:ssZ')) }
+Assert-Case 'claim: an old claim is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim3))
+# ------------------------------------------------------------------ Talk page texts
+$savedMsg = $global:msg
+$global:msg = $null
+Assert-Case 'talk texts: no translations loaded gives an empty map' (@((Get-VoiceTalkTexts).Keys).Count -eq 0)
+$global:msg = @{ Voice = @{ Disabled = 'x'; Talk = @{ Title = 'Talk'; PttAll = 'All'; Empty = ''; Nested = @{ A = 'b' } } } }
+$tt = Get-VoiceTalkTexts
+Assert-Case 'talk texts: the Voice.Talk group is returned flat' ($tt['Title'] -eq 'Talk' -and $tt['PttAll'] -eq 'All')
+Assert-Case 'talk texts: empty values and sub-groups are left out, other Voice keys are not leaked' ((-not $tt.Contains('Empty')) -and (-not $tt.Contains('Nested')) -and (-not $tt.Contains('Disabled')) -and $tt.Count -eq 2)
+$global:msg = [PSCustomObject]@{ Voice = [PSCustomObject]@{ Talk = [PSCustomObject]@{ Title = 'Parle' } } }
+Assert-Case 'talk texts: works on an object tree too' ((Get-VoiceTalkTexts)['Title'] -eq 'Parle')
+$global:msg = $savedMsg
+$tjson = ConvertTo-Json -InputObject @{ texts = (Get-VoiceTalkTexts) } -Depth 4 -Compress
+Assert-Case 'talk texts: serialises as a JSON object even when empty' ($tjson -match '"texts":\{')
+
+# ------------------------------------------------------------------ Talk page files (static)
+$talkHtmlPath = Join-Path $root 'website\vrhm_talk.html'
+$talkJsPath   = Join-Path $root 'website\assets\vrhm_talk.js'
+Assert-Case 'talk page: html, script and nav entry exist' ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsPath) -and ((Get-Content -LiteralPath (Join-Path $root 'website\assets\topbar.js') -Raw -Encoding UTF8) -match 'href="/vrhm_talk\.html"'))
+if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsPath)) {
+    $talkHtml = Get-Content -LiteralPath $talkHtmlPath -Raw -Encoding UTF8
+    $talkJs   = Get-Content -LiteralPath $talkJsPath -Raw -Encoding UTF8
+    $enBlock  = [regex]::Match($talkJs, '(?s)var EN = \{(.*?)\n  \};').Groups[1].Value
+    $enKeys   = @([regex]::Matches($enBlock, '(?m)^\s{4}(\w+):') | ForEach-Object { $_.Groups[1].Value })
+    $used     = @([regex]::Matches($talkJs, "\bt\('(\w+)'") | ForEach-Object { $_.Groups[1].Value }) +
+                @([regex]::Matches($talkJs, "\bt\(mine \? '(\w+)' : '(\w+)'") | ForEach-Object { $_.Groups[1].Value; $_.Groups[2].Value }) +
+                @([regex]::Matches($talkJs, "t\(mine \? '(\w+)' : '(\w+)'") | ForEach-Object { $_.Groups[1].Value; $_.Groups[2].Value }) +
+                @([regex]::Matches($talkHtml, 'data-t="(\w+)"') | ForEach-Object { $_.Groups[1].Value })
+    $missingKeys = @($used | Sort-Object -Unique | Where-Object { $enKeys -notcontains $_ })
+    Assert-Case 'talk page: every text key used has an English default' ($enKeys.Count -gt 30 -and $missingKeys.Count -eq 0) ($missingKeys -join ',')
+    Assert-Case 'talk page: no duplicate English key' (@($enKeys | Group-Object | Where-Object { $_.Count -gt 1 }).Count -eq 0)
+    $bytes = [System.IO.File]::ReadAllBytes($talkJsPath) + [System.IO.File]::ReadAllBytes($talkHtmlPath)
+    Assert-Case 'talk page: ASCII only, no BOM' (@($bytes | Where-Object { $_ -gt 127 }).Count -eq 0)
+    Assert-Case 'talk page: no hardcoded port or CDN' ($talkJs -notmatch ':(8889|8554|8888)\b' -and ($talkJs + $talkHtml) -notmatch 'https?://(cdn|unpkg|cdnjs|fonts\.)')
+    Assert-Case 'talk page: uses the Voice API routes it needs' (@('/api/voice/ptt/start', '/api/voice/ptt/stop', '/api/voice/stop-all', '/api/voice/listen', '/api/voice/state', '/api/voice/config', '/api/voice/groups', '/api/voice/groups/member', '/api/voice/groups/delete') | Where-Object { $talkJs.Contains("'$_") } | Measure-Object | ForEach-Object { $_.Count -eq 9 })
+}
+
+# ------------------------------------------------------------------ remote push to talk (Stream Deck)
+Reset-Fakes
+$H1 = 'hold-aaaa-0001'; $H2 = 'hold-bbbb-0002'
+$r1 = Send-VoiceRemotePtt -Operator 'Manu D.' -Action down -HoldId $H1 -TargetType group -TargetId 2
+Assert-Case 'remote: a key down is queued' ($r1.Ok -and -not $r1.Disabled -and $r1.Seq -gt 0 -and $r1.Path -eq 'ptt/op-manu-d')
+$q1 = Get-VoiceRemotePtt -Operator 'manu-d'
+Assert-Case 'remote: the operator name is matched through its path, the holdId is kept' ($q1.Ok -and @($q1.Commands).Count -eq 1 -and $q1.Commands[0].Action -eq 'down' -and $q1.Commands[0].HoldId -eq $H1 -and $q1.Commands[0].TargetType -eq 'group' -and $q1.Commands[0].TargetId -eq 2 -and $q1.Seq -eq $r1.Seq)
+Assert-Case 'remote: another operator does not see it' (@((Get-VoiceRemotePtt -Operator 'someone').Commands).Count -eq 0)
+$r2 = Send-VoiceRemotePtt -Operator 'Manu D.' -Action up -HoldId $H1
+Assert-Case 'remote: a key up is queued after it, with a higher sequence' ($r2.Ok -and $r2.Seq -gt $r1.Seq)
+$q2 = Get-VoiceRemotePtt -Operator 'Manu D.'
+Assert-Case 'remote: commands come oldest first, up without target defaults to all' (@($q2.Commands).Count -eq 2 -and $q2.Commands[0].Action -eq 'down' -and $q2.Commands[1].Action -eq 'up' -and $q2.Commands[1].HoldId -eq $H1 -and $q2.Commands[1].TargetType -eq 'all')
+Assert-Case 'remote: -AfterSeq returns only newer commands' (@((Get-VoiceRemotePtt -Operator 'Manu D.' -AfterSeq $r1.Seq).Commands).Count -eq 1 -and @((Get-VoiceRemotePtt -Operator 'Manu D.' -AfterSeq $r2.Seq).Commands).Count -eq 0)
+Assert-Case 'remote: commands carry their age in ms' ($q2.Commands[0].AgeMs -ge 0 -and $q2.Commands[0].AgeMs -lt 60000)
+$bad = Send-VoiceRemotePtt -Operator '   ' -Action down -HoldId $H1 -TargetType all
+Assert-Case 'remote: an empty operator is refused and nothing is queued' ((-not $bad.Ok) -and $bad.Error -and (Get-VoiceRemotePtt -Operator 'operator').Commands.Count -eq 0)
+foreach ($badHold in '', 'short', ('x' * 65), 'has space 123456') {
+    $bh = Send-VoiceRemotePtt -Operator 'Manu D.' -Action hold -HoldId $badHold
+    Assert-Case ("remote: holdId '{0}' is refused" -f $badHold) (-not $bh.Ok)
+}
+Assert-Case 'remote: refused commands queued nothing' (@((Get-VoiceRemotePtt -Operator 'Manu D.').Commands).Count -eq 2)
+
+# heartbeat: one entry per holdId, replaced by the next one
+Reset-Fakes
+[void](Send-VoiceRemotePtt -Operator 'Hb' -Action down -HoldId $H1 -TargetType all)
+$hb1 = Send-VoiceRemotePtt -Operator 'Hb' -Action hold -HoldId $H1
+$hb2 = Send-VoiceRemotePtt -Operator 'Hb' -Action hold -HoldId $H1
+[void](Send-VoiceRemotePtt -Operator 'Hb' -Action hold -HoldId $H2)
+$hq = @((Get-VoiceRemotePtt -Operator 'Hb').Commands)
+Assert-Case 'remote: a heartbeat replaces the previous one of the same holdId' (@($hq | Where-Object { $_.Action -eq 'hold' -and $_.HoldId -eq $H1 }).Count -eq 1 -and @($hq | Where-Object { $_.Action -eq 'hold' -and $_.HoldId -eq $H2 }).Count -eq 1 -and $hb2.Seq -gt $hb1.Seq)
+Assert-Case 'remote: the heartbeat does not remove the key down' (@($hq | Where-Object { $_.Action -eq 'down' }).Count -eq 1)
+
+# disabled
+$global:PTT_enabled = $false
+$dis = Send-VoiceRemotePtt -Operator 'Dis' -Action down -HoldId $H1 -TargetType all
+$disHold = Send-VoiceRemotePtt -Operator 'Dis' -Action hold -HoldId $H1
+$disUp = Send-VoiceRemotePtt -Operator 'Dis' -Action up -HoldId $H1
+Remove-Variable -Name PTT_enabled -Scope Global -ErrorAction SilentlyContinue
+Assert-Case 'remote: a key down is refused while push to talk is disabled' ((-not $dis.Ok) -and $dis.Disabled)
+Assert-Case 'remote: heartbeat and key up are always queued, even when disabled' ($disHold.Ok -and $disUp.Ok -and @((Get-VoiceRemotePtt -Operator 'Dis').Commands).Count -eq 2)
+
+# per operator cap: heartbeats go first, an up is evicted last
+Reset-Fakes
+$keep = $script:VoiceRemoteKeep
+[void](Send-VoiceRemotePtt -Operator 'Cap' -Action up -HoldId $H1)
+1..($keep + 10) | ForEach-Object { [void](Send-VoiceRemotePtt -Operator 'Cap' -Action hold -HoldId ('hold-cap-{0:D4}' -f $_)) }
+[void](Send-VoiceRemotePtt -Operator 'Other' -Action up -HoldId $H2)
+$cap = @((Get-VoiceRemotePtt -Operator 'Cap').Commands)
+Assert-Case 'remote: the queue is capped per operator path' ($cap.Count -eq $keep)
+Assert-Case 'remote: an unread up survives a flood of heartbeats' (@($cap | Where-Object { $_.Action -eq 'up' -and $_.HoldId -eq $H1 }).Count -eq 1)
+Assert-Case 'remote: the newest heartbeat is kept, the oldest evicted' (@($cap | Where-Object { $_.HoldId -eq ('hold-cap-{0:D4}' -f ($keep + 10)) }).Count -eq 1 -and @($cap | Where-Object { $_.HoldId -eq 'hold-cap-0001' }).Count -eq 0)
+Assert-Case 'remote: another operator is not affected by the cap' (@((Get-VoiceRemotePtt -Operator 'Other').Commands).Count -eq 1)
+1..($keep + 5) | ForEach-Object { [void](Send-VoiceRemotePtt -Operator 'Cap' -Action down -HoldId ('hold-dwn-{0:D4}' -f $_) -TargetType all) }
+$cap2 = @((Get-VoiceRemotePtt -Operator 'Cap').Commands)
+Assert-Case 'remote: key downs are evicted before an up' ($cap2.Count -eq $keep -and @($cap2 | Where-Object { $_.Action -eq 'up' }).Count -eq 1)
+$seqs = @($cap2 | ForEach-Object { $_.Seq })
+Assert-Case 'remote: sequences strictly increase even within one millisecond' ((@($seqs | Sort-Object -Unique).Count -eq $seqs.Count) -and (($seqs -join ',') -eq ((@($seqs | Sort-Object)) -join ',')))
+
+# old commands, empty document, read error
+Reset-Fakes
+$oldMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - (($script:VoiceRemoteMaxAgeSec + 5) * 1000)
+$script:kv[$script:VoiceRemoteKey] = (ConvertTo-Json -InputObject @{ seq = ($oldMs + 99999999); cmds = @(@{ seq = $oldMs; path = 'ptt/op-old'; action = 'down'; holdId = $H1; targetType = 'all'; targetId = 0; atMs = $oldMs }) } -Depth 6 -Compress)
+$fresh = Send-VoiceRemotePtt -Operator 'Old' -Action down -HoldId $H2 -TargetType all
+Assert-Case 'remote: a command older than the maximum age is dropped on the next write' (@((Get-DbKeyValue -Key $script:VoiceRemoteKey).cmds).Count -eq 1)
+Assert-Case 'remote: the sequence never goes back below the stored one' ($fresh.Seq -gt ($oldMs + 99999999))
+Reset-Fakes
+$empty = Get-VoiceRemotePtt -Operator 'x'
+Assert-Case 'remote: no stored document reads as an empty queue' ($empty.Ok -and $empty.Seq -eq 0 -and @($empty.Commands).Count -eq 0 -and @($empty.Pages).Count -eq 0)
+$origGet = ${function:Get-DbKeyValue}
+function Get-DbKeyValue { param([string]$Key, $Default = $null) throw 'database unavailable' }
+$errRead = Get-VoiceRemotePtt -Operator 'x'
+$errSend = Send-VoiceRemotePtt -Operator 'x' -Action up -HoldId $H1
+${function:Get-DbKeyValue} = $origGet
+Assert-Case 'remote: a read error is reported as not ok, not as an empty queue' ((-not $errRead.Ok) -and $errRead.Error -and (-not $errSend.Ok))
+
+# pages: the oldest live page of an operator is the owner
+Reset-Fakes
+$pa = Get-VoiceRemotePtt -Operator 'Manu' -PageId 'aaa111'
+Assert-Case 'remote pages: the first page registers itself' ($pa.Ok -and @($pa.Pages).Count -eq 1 -and $pa.Pages[0] -eq 'aaa111')
+$before = $script:kv[$script:VoiceRemoteKey]
+[void](Get-VoiceRemotePtt -Operator 'manu' -PageId 'aaa111')
+Assert-Case 'remote pages: a page seen less than 4 s ago is not written again' ($script:kv[$script:VoiceRemoteKey] -eq $before)
+$pb = Get-VoiceRemotePtt -Operator 'MANU' -PageId 'bbb222'
+Assert-Case 'remote pages: two pages are listed oldest first' (@($pb.Pages).Count -eq 2 -and $pb.Pages[0] -eq 'aaa111' -and $pb.Pages[1] -eq 'bbb222')
+Assert-Case 'remote pages: another operator has its own pages' (@((Get-VoiceRemotePtt -Operator 'zed' -PageId 'ccc333').Pages).Count -eq 1)
+Assert-Case 'remote pages: a bad page id is not registered' (@((Get-VoiceRemotePtt -Operator 'manu' -PageId 'bad id!').Pages).Count -eq 2)
+[void](Send-VoiceRemotePtt -Operator 'manu' -Action up -HoldId $H1)
+Assert-Case 'remote pages: a command write keeps the pages' (@((Get-VoiceRemotePtt -Operator 'manu').Pages).Count -eq 2)
+$stale = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - (($script:VoiceRemotePageTtlSec + 5) * 1000)
+$doc = $script:kv[$script:VoiceRemoteKey] | ConvertFrom-Json
+$docH = @{ seq = [long]$doc.seq; cmds = @($doc.cmds); pages = @{ 'ptt/op-manu' = @{ aaa111 = $stale; bbb222 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } } }
+$script:kv[$script:VoiceRemoteKey] = (ConvertTo-Json -InputObject $docH -Depth 6 -Compress)
+$pc = Get-VoiceRemotePtt -Operator 'manu'
+Assert-Case 'remote pages: a page not seen for 10 s drops out, the next one becomes owner' (@($pc.Pages).Count -eq 1 -and $pc.Pages[0] -eq 'bbb222')
+
+# Static checks of the remote routes, their lane and the frontends that use them.
+$routesText = Get-Content -LiteralPath (Join-Path $root 'modules\Pode_WebServer\routes\routes_voice.ps1') -Raw -Encoding UTF8
+$webRoutes  = Get-Content -LiteralPath (Join-Path $root 'modules\Pode_WebServer\web_routes.ps1') -Raw -Encoding UTF8
+foreach ($fn in 'Invoke-RouteVoiceRemotePttPost', 'Invoke-RouteVoiceRemotePttGet') {
+    $m = [regex]::Match($routesText, "(?s)function $fn \{.*?\n\}\r?\n")
+    Assert-Case "remote route: $fn exists and closes its response in finally" ($m.Success -and $m.Value -match '(?s)finally \{\s*Close-HttpResponse -Response \$response')
+    Assert-Case "remote route: $fn is registered" ($webRoutes.Contains("'$fn'"))
+}
+Assert-Case 'remote route: POST validates the holdId and the GET passes the page id and answers 500 on a read error' ($routesText.Contains("`$holdId -notmatch") -and $routesText.Contains("-PageId ([string]`$request.QueryString['pageId'])") -and $routesText.Contains('queue unreadable'))
+Assert-Case 'remote route: POST and GET are registered on one path' ($webRoutes -match "'POST',\s+'/api/voice/remote-ptt'" -and $webRoutes -match "'GET',\s+'/api/voice/remote-ptt'")
+Assert-Case 'remote route: it runs in the priority lane' ($webRoutes -match "(?s)PriorityRoutes = @\{.*?'/api/voice/remote-ptt'\s*=\s*\`$true")
+if (Test-Path -LiteralPath (Join-Path $root 'website\assets\vrhm_talk.js')) {
+    $tjs = Get-Content -LiteralPath (Join-Path $root 'website\assets\vrhm_talk.js') -Raw -Encoding UTF8
+    Assert-Case 'talk page: reads the remote queue, subscribes to the app_kv counter and keeps its guards' ($tjs.Contains("/api/voice/remote-ptt") -and $tjs.Contains("subscribe('app_kv'") -and $tjs.Contains("talk.source !== 'remote'") -and $tjs.Contains('remoteGuard') -and $tjs.Contains('maxTalkSec'))
+    Assert-Case 'talk page: lease, link-lost and nudge constants are named' ($tjs -match 'REMOTE_LEASE_MS = 5000' -and $tjs -match 'REMOTE_LINK_LOST_MS = 7000' -and $tjs -match 'REMOTE_NUDGE_MIN_MS = 250')
+    Assert-Case 'talk page: a remote talk is stopped by the matching holdId only, heartbeats renew the lease' ($tjs.Contains('cmd.holdId === remote.holdId') -and $tjs.Contains("cmd.action === 'hold'") -and $tjs.Contains('remote.beatAt'))
+    Assert-Case 'talk page: the lease guard runs from a Worker timer and the page id / owner rule is present' ($tjs.Contains('new Worker(') -and $tjs.Contains('remoteIsOwner') -and $tjs.Contains('pageId') -and $tjs.Contains('ban-dup'))
+    Assert-Case 'talk page: the operator name field is frozen while talking' ($tjs.Contains('nameLock'))
+    Assert-Case 'talk page: loads the shared live event stream and has the duplicate-page banner' ((Get-Content -LiteralPath (Join-Path $root 'website\vrhm_talk.html') -Raw -Encoding UTF8) -match '(?s)assets/live_events\.js.*id="ban-dup"')
+}
+$sdDir = Join-Path $root 'StreamDeck\vrhm-plugin'
+if (Test-Path -LiteralPath $sdDir) {
+    $manifest = Get-Content -LiteralPath (Join-Path $sdDir 'com.lyonesport.vrhm.sdPlugin\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $pttAction = @($manifest.Actions | Where-Object { $_.UUID -eq 'com.lyonesport.vrhm.ptt' })
+    Assert-Case 'stream deck: the Push to talk action is in the manifest with its inspector and images' ($pttAction.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $sdDir ('com.lyonesport.vrhm.sdPlugin\' + $pttAction[0].PropertyInspectorPath))) -and (Test-Path -LiteralPath (Join-Path $sdDir 'com.lyonesport.vrhm.sdPlugin\imgs\actions\ptt\key.png')) -and (Test-Path -LiteralPath (Join-Path $sdDir 'com.lyonesport.vrhm.sdPlugin\imgs\actions\ptt\icon@2x.png')))
+    $pttTs = Get-Content -LiteralPath (Join-Path $sdDir 'src\actions\ptt.ts') -Raw -Encoding UTF8
+    $pluginTs = Get-Content -LiteralPath (Join-Path $sdDir 'src\plugin.ts') -Raw -Encoding UTF8
+    Assert-Case 'stream deck: the action is registered and sends key down / up to the remote route' ($pluginTs.Contains('new PttAction()') -and $pttTs.Contains('/api/voice/remote-ptt') -and $pttTs.Contains('onKeyDown') -and $pttTs.Contains('onKeyUp') -and $pttTs.Contains('fetchVoiceState'))
+    Assert-Case 'stream deck: each press is a lease (holdId, heartbeat, up with the stored cfg)' ($pttTs.Contains('randomUUID()') -and $pttTs.Contains('startBeat') -and $pttTs.Contains('BEAT_MS = 1500') -and $pttTs -match '(?s)private endHold.*?this\.sendUp\(id, c, holdId\)')
+    Assert-Case 'stream deck: the key up never depends on the key down result' ($pttTs -match '(?s)async onKeyUp.*?this\.endHold\(id, l\)')
+    Assert-Case 'stream deck: a key that disappears while held releases the talk, up retries back off to 2 s for 30 s' ($pttTs -match '(?s)disappeared\(id: string\).*?this\.endHold\(id, l\)' -and $pttTs.Contains('UP_RETRY_MAX_MS = 2000') -and $pttTs.Contains('UP_RETRY_TOTAL_MS = 30000'))
+}
+# ------------------------------------------------------------------ device list parsing
+$newStyle = @'
+[dshow @ 000001] "Integrated Camera" (video)
+[dshow @ 000001]   Alternative name "@device_pnp_x"
+[dshow @ 000001] "Microphone (Realtek Audio)" (audio)
+[dshow @ 000001]   Alternative name "@device_cm_{x}"
+[dshow @ 000001] "Headset (USB Audio)" (audio)
+'@
+$names = @(ConvertFrom-VoiceDeviceList -Text $newStyle)
+Assert-Case 'devices: new ffmpeg style lists audio devices only' ($names.Count -eq 2 -and $names[0] -eq 'Microphone (Realtek Audio)' -and $names[1] -eq 'Headset (USB Audio)')
+$oldStyle = @'
+[dshow @ 000001] DirectShow video devices
+[dshow @ 000001]  "Integrated Camera"
+[dshow @ 000001] DirectShow audio devices
+[dshow @ 000001]  "Mic One"
+[dshow @ 000001]     Alternative name "@device_cm_{y}"
+[dshow @ 000001]  "Mic Two"
+'@
+$names = @(ConvertFrom-VoiceDeviceList -Text $oldStyle)
+Assert-Case 'devices: old ffmpeg style lists the audio section only' ($names.Count -eq 2 -and $names[0] -eq 'Mic One' -and $names[1] -eq 'Mic Two')
+Assert-Case 'devices: empty text gives no device' (@(ConvertFrom-VoiceDeviceList -Text '').Count -eq 0)
+
+# ------------------------------------------------------------------ real HTTP fan-out
+# The real Invoke-CompanionPostMany (the fake above is replaced by re-dot-sourcing the module).
+. (Join-Path $root 'modules\companion_api.ps1')
+$port = 0
+$listener = $null
+foreach ($candidate in 38765..38780) {
+    try {
+        $l = New-Object System.Net.HttpListener
+        $l.Prefixes.Add(("http://127.0.0.1:{0}/" -f $candidate))
+        $l.Start()
+        $listener = $l; $port = $candidate; break
+    } catch { }
+}
+if (-not $listener) {
+    Write-Host '[SKIP] Invoke-CompanionPostMany: no local HTTP listener could be opened' -ForegroundColor Yellow
+} else {
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript({
+        param($l)
+        try {
+            while ($l.IsListening) {
+                $ctx = $l.GetContext()
+                $path = $ctx.Request.Url.AbsolutePath
+                $tok = [string]$ctx.Request.Headers['X-VRHM-Token']
+                $reader = New-Object System.IO.StreamReader($ctx.Request.InputStream)
+                $body = $reader.ReadToEnd()
+                if ($path -eq '/slow') { Start-Sleep -Seconds 3 }
+                $code = 200
+                $json = '{"ok":true,"tok":"' + $tok + '","len":' + $body.Length + '}'
+                if ($path -eq '/bad') { $code = 500; $json = '{"ok":false,"error":"boom"}' }
+                if ($path -eq '/notok') { $json = '{"ok":false,"error":"busy"}' }
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+                $ctx.Response.StatusCode = $code
+                $ctx.Response.ContentType = 'application/json'
+                $ctx.Response.ContentLength64 = $bytes.Length
+                $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                $ctx.Response.Close()
+            }
+        } catch { }
+    }).AddArgument($listener)
+    $async = $ps.BeginInvoke()
+    try {
+        $r = @(Invoke-CompanionPostMany -Token 'tok123' -CompanionPort $port -TimeoutMs 1500 -Requests @(
+            @{ Key = 1; IP = '127.0.0.1'; Path = '/voice/play'; Body = @{ path = 'ptt/op-x' } },
+            @{ Key = 2; IP = '127.0.0.1'; Path = '/bad'; Body = @{} },
+            @{ Key = 3; IP = '127.0.0.1'; Path = '/notok'; Body = @{} }))
+        $r1 = $r | Where-Object { $_.Key -eq 1 }; $r2 = $r | Where-Object { $_.Key -eq 2 }; $r3 = $r | Where-Object { $_.Key -eq 3 }
+        Assert-Case 'post many: three results, one per request' ($r.Count -eq 3)
+        Assert-Case 'post many: HTTP 200 ok=true is Ok and the token header is sent' ($r1.Ok -and $r1.Status -eq 200 -and $r1.Response.tok -eq 'tok123')
+        Assert-Case 'post many: HTTP 500 is not Ok and carries the error text' ((-not $r2.Ok) -and $r2.Status -eq 500 -and $r2.Error -eq 'boom')
+        Assert-Case 'post many: HTTP 200 with ok=false is not Ok' ((-not $r3.Ok) -and $r3.Error -eq 'busy')
+        Assert-Case 'post many: answered quickly' ($r1.Ms -ge 0 -and $r1.Ms -lt 1500)
+
+        $dead = @(Invoke-CompanionPostMany -Token 't' -CompanionPort 1 -TimeoutMs 1500 -Requests @(@{ Key = 9; IP = '127.0.0.1'; Path = '/voice/play'; Body = @{} }))
+        Assert-Case 'post many: a refused connection is reported, not thrown' ($dead.Count -eq 1 -and -not $dead[0].Ok -and $dead[0].Error)
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $slow = @(Invoke-CompanionPostMany -Token 't' -CompanionPort $port -TimeoutMs 600 -Requests @(@{ Key = 5; IP = '127.0.0.1'; Path = '/slow'; Body = @{} }))
+        $sw.Stop()
+        Assert-Case 'post many: a silent headset times out within the limit' ((-not $slow[0].Ok) -and $sw.ElapsedMilliseconds -lt 2500) ("{0} ms, error '{1}'" -f $sw.ElapsedMilliseconds, $slow[0].Error)
+        Assert-Case 'post many: empty request list gives an empty result' (@(Invoke-CompanionPostMany -Requests @()).Count -eq 0)
+    } finally {
+        try { $listener.Abort() } catch { }
+        try { $ps.Stop() } catch { }
+        try { $ps.Dispose() } catch { }
+    }
+}
+
+Write-Host ''
+Write-Host ("{0} case(s), {1} failure(s)" -f $script:count, $script:fails) -ForegroundColor $(if ($script:fails) { 'Red' } else { 'Green' })
+exit $(if ($script:fails) { 1 } else { 0 })

@@ -419,6 +419,16 @@
       <div class="acc-body" id="acc-recordings-body"></div>
     </div>
 
+    <!-- Push to talk -->
+    <div class="acc" id="acc-ptt">
+      <button class="acc-hdr" onclick="accToggle('acc-ptt')">
+        <svg class="acc-hdr-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+        Push to talk
+        <span class="acc-chevron">&#9654;</span>
+      </button>
+      <div class="acc-body" id="acc-ptt-body"></div>
+    </div>
+
     <!-- Kiosks -->
     <div class="acc" id="acc-kiosks">
       <button class="acc-hdr" onclick="accToggle('acc-kiosks')">
@@ -1172,6 +1182,30 @@
           desc: 'How often the DIAG page re-reads its sections while auto-refresh is on. Each refresh costs a few ADB round-trips, so keep it generous with many people watching.' },
         { path: 'Diag.cable_test_passes', label: 'Cable Test Passes', type: 'number', min: 1, max: 10,
           desc: 'How many push/pull passes the USB cable throughput test runs. The ADB shell command presets are edited in config.json (Diag.command_presets).' }
+      ],
+      'acc-ptt-body': [
+        { path: 'PTT.enabled', label: 'Enabled', type: 'boolean',
+          desc: 'Allow the operator to talk to players (push to talk) and to listen to their headset microphone. When off, talk requests are refused. Takes effect on the next request, no restart.' },
+        { path: 'PTT.chime', label: 'Chime', type: 'boolean',
+          desc: 'The headset plays a short tone when an operator starts talking.' },
+        { path: 'PTT.duck', label: 'Lower game audio while talking', type: 'boolean',
+          desc: 'Ask the headset to lower the game volume while the operator speaks.' },
+        { path: 'PTT.duck_level', label: 'Ducking level', type: 'number', min: 0, max: 100, unit: '%',
+          desc: 'Requested game volume while the operator speaks, in percent. This is only a request: the Companion app on the headset decides the real ducking depth.' },
+        { path: 'PTT.operator_voice_in_stream', label: 'Operator voice in the headset capture', type: 'boolean',
+          desc: 'Allow the operator voice to be captured with the headset audio (cast, recordings). Off by default: the voice stays private to the player.' },
+        { path: 'PTT.record_player_answers', label: 'Record player answers', type: 'boolean',
+          desc: 'While listening to a headset microphone, also save it to an audio file (.mka) in the headset recordings folder.' },
+        { path: 'PTT.latch_mode', label: 'Latch mode', type: 'boolean',
+          desc: 'The talk button stays on after one press and is released by a second press, instead of holding it.' },
+        { path: 'PTT.hotkey', label: 'Talk hotkey', type: 'text',
+          desc: 'Keyboard key held to talk on the Talk page. Default: Space.' },
+        { path: 'PTT.transport', label: 'Audio transport', type: 'select', options: ['tcp','udp'],
+          desc: 'RTSP transport used by the headset to receive the operator voice. TCP is safer on busy WiFi, UDP can have a little less delay.' },
+        { path: 'PTT.jitter_ms', label: 'Jitter buffer', type: 'number', min: 20, max: 300, unit: 'ms',
+          desc: 'Receive buffer on the headset. Lower = less delay, higher = fewer audio glitches on poor WiFi.' },
+        { path: 'PTT.companion_timeout_ms', label: 'Headset reply timeout', type: 'number', min: 300, max: 5000, unit: 'ms',
+          desc: 'How long VRHM waits for each headset to confirm a talk start or stop. A headset that does not answer in time is reported as failed.' }
       ],
       'acc-recordings-body': [
         { type: 'subgroup', label: 'Recording' },
