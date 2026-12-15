@@ -779,16 +779,14 @@ function Get-TalkHttpsStatus {
     }
 }
 
-# Where a request for the Talk page must be sent: '' = serve it here, else the trust page. Only a
-# device other than this PC is redirected, only while HTTPS is up, and never with ?http=1 (the
-# operator chose to go on without a microphone). Pure.
-# Example: Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50' -Query '' -Running $true   # -> /talk_trust.html
+# Where a plain HTTP request for the Talk page must be sent: '' = serve it here (this PC), else the
+# page that reopens it in HTTPS. Another device never gets the Talk page over HTTP, also while HTTPS
+# is down: the microphone cannot work there, and the redirect page then says what is wrong. Pure.
+# Example: Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50'   # -> /talk_trust.html
 function Get-TalkHttpsRedirect {
-    param($RemoteAddress, [string]$Query, [bool]$Running)
-    if (-not $Running) { return '' }
+    param($RemoteAddress)
     $a = $null
     if (-not [System.Net.IPAddress]::TryParse([string]$RemoteAddress, [ref]$a)) { return '' }
     if ([System.Net.IPAddress]::IsLoopback($a)) { return '' }
-    if ($Query -match '(^|[?&])http=1(&|$)') { return '' }
     return '/talk_trust.html'
 }

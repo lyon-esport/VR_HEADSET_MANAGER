@@ -40,12 +40,10 @@ try {
     foreach ($ip in '8.8.8.8', '172.32.0.1', '169.254.1.1', '::1', 'x') { Assert-Case "refused $ip" (-not (Test-TalkHttpsAddress -Ip $ip)) }
 
     Write-Host 'Redirect rule'
-    Assert-Case 'tablet is sent to the trust page' ((Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50' -Query '' -Running $true) -eq '/talk_trust.html')
-    Assert-Case 'localhost stays on http' ((Get-TalkHttpsRedirect -RemoteAddress '127.0.0.1' -Query '' -Running $true) -eq '')
-    Assert-Case 'localhost IPv6 stays on http' ((Get-TalkHttpsRedirect -RemoteAddress '::1' -Query '' -Running $true) -eq '')
-    Assert-Case 'no redirect while HTTPS is down' ((Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50' -Query '' -Running $false) -eq '')
-    Assert-Case '?http=1 stays on http' ((Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50' -Query '?http=1' -Running $true) -eq '')
-    Assert-Case '?xhttp=1 does not' ((Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50' -Query '?xhttp=1' -Running $true) -ne '')
+    Assert-Case 'tablet is sent to the HTTPS redirect page' ((Get-TalkHttpsRedirect -RemoteAddress '192.168.1.50') -eq '/talk_trust.html')
+    Assert-Case 'tablet IPv6 too' ((Get-TalkHttpsRedirect -RemoteAddress 'fe80::1') -eq '/talk_trust.html')
+    Assert-Case 'localhost stays on http' ((Get-TalkHttpsRedirect -RemoteAddress '127.0.0.1') -eq '')
+    Assert-Case 'localhost IPv6 stays on http' ((Get-TalkHttpsRedirect -RemoteAddress '::1') -eq '')
 
     Write-Host 'Certificates'
     $hs = @{ Ips = @('127.0.0.1', '192.168.1.20'); Names = @('localhost', 'vr-pc', 'vr-pc.local') }

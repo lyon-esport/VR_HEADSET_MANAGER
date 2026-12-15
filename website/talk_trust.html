@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Talk - VR Headset Manager</title>
-  <!-- Opened over plain HTTP by a tablet or phone that asked for the Talk page (ADR-0052). Goes
-       straight on when the device already accepts the VRHM certificate, else explains how. -->
+  <!-- What a tablet or phone gets when it asks for the Talk page over plain HTTP (ADR-0052): it goes
+       straight to the HTTPS copy when the device accepts the VRHM certificate, else one button does. -->
   <style>
     :root { --bg: #1a1a1a; --bg2: #242424; --bg3: #2e2e2e; --border: #3a3a3a; --text: #e8e8e8; --text2: #b0b0b0; --accent: #3b82f6; --ok: #22c55e; --warn: #f59e0b; }
     @media (prefers-color-scheme: light) { :root { --bg: #f0f0f0; --bg2: #fff; --bg3: #f5f5f5; --border: #d0d0d0; --text: #111; --text2: #555; --accent: #2563eb; --ok: #15803d; --warn: #b45309; } }
@@ -15,7 +15,6 @@
     .head { display: flex; align-items: center; gap: 14px; }
     .head svg { flex: none; color: var(--accent); }
     h1 { font-size: 22px; line-height: 1.25; margin: 0; }
-    h2 { font-size: 17px; margin: 0 0 6px; }
     h3 { font-size: 15px; margin: 14px 0 4px; }
     p { margin: 8px 0; color: var(--text2); }
     .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 16px; }
@@ -25,7 +24,8 @@
     #state { font-weight: 700; color: var(--text2); }
     #state.ok { color: var(--ok); } #state.bad { color: var(--warn); }
     code { display: block; font-family: Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; background: var(--bg3); border-radius: 6px; padding: 8px; margin-top: 6px; color: var(--text); }
-    a.plain { color: var(--accent); display: inline-block; padding: 14px 0; }
+    button.btn { width: 100%; font: inherit; font-weight: 700; cursor: pointer; }
+    summary { cursor: pointer; font-weight: 700; padding: 8px 0; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -35,17 +35,14 @@
     <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/><line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/></svg>
     <h1 data-t="TrustTitle">Use this device as a walkie-talkie</h1>
   </div>
-  <p data-t="TrustIntro">To use the microphone, the browser needs the secure (HTTPS) copy of the Talk page. Do this once on this device.</p>
+  <p data-t="TrustIntro">The Talk page only works in HTTPS on this device: browsers allow the microphone there only.</p>
   <p id="state" role="status" aria-live="polite" data-t="TrustChecking">Checking whether this device is ready...</p>
 
   <div id="steps" hidden>
-    <section class="card">
-      <h2 data-t="TrustQuickTitle">Quick way</h2>
-      <p data-t="TrustQuickBody">The browser shows a warning because the certificate comes from your own VRHM PC, not from a public company. Choose Advanced, then Proceed. It may ask again after some days.</p>
-      <a class="btn primary" id="open" href="#" data-t="TrustQuickButton">Open the secure Talk page</a>
-    </section>
-    <section class="card">
-      <h2 data-t="TrustCaTitle">Lasting way: trust the VRHM certificate</h2>
+    <a class="btn primary" id="open" href="#" data-t="TrustQuickButton">Reload in HTTPS</a>
+    <p data-t="TrustQuickBody">The browser shows a warning because the certificate comes from your own VRHM PC, not from a public company. Choose Advanced, then Proceed. It may ask again after some days.</p>
+    <details class="card">
+      <summary data-t="TrustCaTitle">Stop the warning on this device</summary>
       <p data-t="TrustCaBody">No more warnings on this device, also after the VRHM PC changes address.</p>
       <a class="btn" id="ca" href="/api/voice/ca.crt" data-t="TrustCaButton">Download the certificate</a>
       <div id="android">
@@ -69,9 +66,9 @@
       <p data-t="TrustLimits">This certificate can only vouch for addresses of a private network, never for public web sites.</p>
       <p data-t="TrustFingerprint">Certificate fingerprint (SHA-256). It must match the one shown on the VRHM PC, console menu Voice, key H:</p>
       <code id="fp">-</code>
-    </section>
+    </details>
   </div>
-  <a class="plain" href="/vrhm_talk.html?http=1" data-t="TrustNoMic">Continue without microphone (listen only)</a>
+  <button type="button" class="btn primary" id="retry" data-t="TrustRetry" hidden>Try again</button>
 </main>
 <script>
 (function () {
@@ -112,14 +109,15 @@
     var els = document.querySelectorAll('[data-t]');
     for (var i = 0; i < els.length; i++) { var x = texts[els[i].getAttribute('data-t')]; if (x) els[i].textContent = x; }
     var h = c.https || {};
-    if (!h.running) { setState('bad', 'TrustOff', 'The secure Talk page is not running on the VRHM PC. Restart VRHM on that PC and approve the firewall prompt, then reload this page.'); return; }
+    if (!h.running) { setState('bad', 'TrustOff', 'The secure Talk page is not running on the VRHM PC. Restart VRHM on that PC and approve the firewall prompt, then reload this page.'); $('retry').hidden = false; return; }
     port = h.port;
     $('open').href = secure('/vrhm_talk.html');
     $('fp').textContent = h.caFingerprint || '-';
     probe();
     setInterval(function () { if (!document.hidden) probe(); }, 5000);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) probe(); });
-  }).catch(function () { setState('bad', 'TrustOff', 'The VRHM server does not answer.'); });
+  }).catch(function () { setState('bad', 'TrustNoServer', 'The VRHM server does not answer.'); $('retry').hidden = false; });
+  $('retry').addEventListener('click', function () { location.reload(); });
 }());
 </script>
 </body>

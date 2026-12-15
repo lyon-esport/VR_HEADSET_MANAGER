@@ -29,7 +29,7 @@ function Invoke-RouteStaticFile {
         # HTTP, so go through the page that leads to the HTTPS copy (ADR-0052). This PC (loopback,
         # and the HTTPS front itself, which forwards from loopback) is served here as before.
         if ($urlPath -ieq 'vrhm_talk.html') {
-            $talkTo = Get-TalkHttpsRedirect -RemoteAddress $request.RemoteEndPoint.Address -Query $request.Url.Query -Running ([bool](Get-TalkHttpsProxy))
+            $talkTo = Get-TalkHttpsRedirect -RemoteAddress $request.RemoteEndPoint.Address
             if ($talkTo) {
                 $response.StatusCode = 302
                 $response.Headers.Add('Location', $talkTo)
