@@ -299,6 +299,9 @@ class TelemetryReporter(private val ctx: Context) {
                 j.get("hot")?.takeIf { it.isJsonPrimitive }?.asBoolean?.let { hot = it }
                 fullResendMs = (j.get("fullResendMin")?.takeIf { it.isJsonPrimitive }?.asInt?.coerceIn(1, 60) ?: 5) * 60_000L
                 applyProbeControl(j)
+                // Sent only while the PC holds a push-to-talk switch change this headset has not taken yet.
+                j.get("voiceEnabled")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+                    ?.let { com.vrheadsetmanager.companion.voice.VoiceManager.setEnabled(ctx, it) }
                 if (j.get("requestFull")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) needFull = true
                 serverAppsSig = j.get("appsSig")?.takeIf { it.isJsonPrimitive }?.asString
                 j.get("tokenEpoch")?.takeIf { it.isJsonPrimitive }?.asInt?.let { storeEpoch(it) }

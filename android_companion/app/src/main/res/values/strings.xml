@@ -9,6 +9,7 @@
     <string name="notification_title">VRHM Companion Active</string>
     <string name="label_auto_adb">Auto-enable ADB WiFi on boot</string>
     <string name="label_keep_awake">Keep headset awake</string>
+    <string name="label_voice">Push to talk (operator voice)</string>
     <string name="label_adb_status">ADB over WiFi</string>
     <string name="label_server">VRHM server</string>
     <string name="btn_enable_adb">Enable ADB WiFi</string>

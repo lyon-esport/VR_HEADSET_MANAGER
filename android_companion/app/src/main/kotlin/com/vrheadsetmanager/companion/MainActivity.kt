@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import com.vrheadsetmanager.companion.voice.VoiceManager
 
 /**
  * Companion main screen ("Spatial" design, one page): ADB over WiFi + VRHM server status on top,
@@ -41,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var etPort: EditText
     private lateinit var switchAutoAdb: Switch
     private lateinit var switchKeepAwake: Switch
+    private lateinit var switchVoice: Switch
     private lateinit var tvStatus: TextView
     private lateinit var btnGrantSettings: Button
     private lateinit var tvHint: TextView
@@ -71,6 +73,7 @@ class MainActivity : Activity() {
         etPort           = findViewById(R.id.et_port)
         switchAutoAdb    = findViewById(R.id.switch_auto_adb)
         switchKeepAwake  = findViewById(R.id.switch_keep_awake)
+        switchVoice      = findViewById(R.id.switch_voice)
         tvStatus         = findViewById(R.id.tv_status)
         btnGrantSettings = findViewById(R.id.btn_grant_settings)
         tvHint           = findViewById(R.id.tv_hint)
@@ -91,6 +94,11 @@ class MainActivity : Activity() {
 
         switchKeepAwake.isChecked = KeepAwake.isEnabled(this)
         switchKeepAwake.setOnCheckedChangeListener { _, checked -> KeepAwake.setEnabled(this, checked) }
+
+        switchVoice.isChecked = VoiceManager.isEnabled(this)
+        switchVoice.setOnCheckedChangeListener { _, checked ->
+            if (checked != VoiceManager.isEnabled(this)) VoiceManager.setEnabled(this, checked)
+        }
 
         // Boot mode: a tap stores the mode and applies it (setBootMode runs applyAsync itself).
         btnModeTls.setOnClickListener { selectMode(BootMode.TLS) }
@@ -204,6 +212,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateUi() {
+        // The VRHM server can switch push to talk too: follow it.
+        val voiceOn = VoiceManager.isEnabled(this)
+        if (switchVoice.isChecked != voiceOn) switchVoice.isChecked = voiceOn
+
         val ip = wifiIp()
         tvVersion.text = listOfNotNull(
             Build.MODEL,

@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.vrheadsetmanager.companion.BootReceiver
 import com.vrheadsetmanager.companion.SelfAdb
+import com.vrheadsetmanager.companion.TelemetryCollector
 import com.vrheadsetmanager.companion.TelemetryReporter
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -35,6 +36,12 @@ sealed interface PlayOutcome {
 object VoiceManager {
     private const val TAG = "VRHMVoice"
 
+    /** Push to talk on / off for this headset (default on). Device-protected prefs, like the other switches. */
+    const val PREF_VOICE_ENABLED = "voice_enabled"
+
+    /** HTTP status of a play refused because push to talk is off here: the PC maps it to its own text. */
+    const val HTTP_VOICE_OFF = 403
+
     /** Seconds without any RTP packet after which a session that has played is stopped. */
     @Volatile var idleSec = 30
 
@@ -50,6 +57,7 @@ object VoiceManager {
      * maxSec) without interrupting it. A different URL, transport or capture policy replaces it.
      */
     fun play(context: Context, request: VoicePlayRequest): PlayOutcome {
+        if (!isEnabled(context)) return PlayOutcome.Refused(HTTP_VOICE_OFF, "push to talk is off on this headset")
         val url = request.resolveUrl(reportHost(context))
             ?: return PlayOutcome.Refused(409, "no VRHM server host known (not reporting yet); pass \"url\" explicitly")
         synchronized(lock) {
@@ -59,16 +67,35 @@ object VoiceManager {
                 existing.url == url && existing.transport == request.transport && existing.allowCapture == request.allowCapture
             ) {
                 existing.update(request)
+                applyVolumeLocked()
                 return PlayOutcome.Started(existing.snapshot(), created = false)
             }
             existing?.stop()
             val session = VoiceSession(request.path, url, request) { onSessionChanged() }
             sessions[request.path] = session
+            applyVolumeLocked()
             session.start()
             ensureTicker()
             updateFocusLocked()
             return PlayOutcome.Started(session.snapshot(), created = true)
         }
+    }
+
+    private fun prefs(context: Context) =
+        SelfAdb.dpCtx(context.applicationContext).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(PREF_VOICE_ENABLED, true)
+
+    /**
+     * Turns push to talk on or off for this headset: off stops every voice at once and refuses the next
+     * ones. Called by the switch of the app, POST /voice/enabled and the telemetry answer of the PC.
+     */
+    fun setEnabled(context: Context, enabled: Boolean) {
+        val changed = isEnabled(context) != enabled
+        prefs(context).edit().putBoolean(PREF_VOICE_ENABLED, enabled).apply()
+        if (!enabled) stopAll()
+        if (changed) Log.i(TAG, "push to talk " + if (enabled) "on" else "off")
+        TelemetryCollector.voiceEnabledChanged(enabled)
     }
 
     /** Stops one path; returns whether there was one. */
@@ -110,7 +137,15 @@ object VoiceManager {
 
     private fun afterRemovalLocked() {
         updateFocusLocked()
+        applyVolumeLocked()
         if (sessions.isEmpty()) stopTickerLocked()
+    }
+
+    /** Keeps every voice at or above its minimum volume. Call with [lock] held. */
+    private fun applyVolumeLocked() {
+        val ctx = appContext ?: return
+        if (sessions.isEmpty()) VoiceVolume.talkEnded(ctx)
+        else sessions.values.sortedByDescending { it.minVolumePct }.forEach { it.boostDb = VoiceVolume.apply(ctx, it.minVolumePct) }
     }
 
     private fun ensureTicker() {

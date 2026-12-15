@@ -158,6 +158,7 @@ class TelemetryCollector(
                 thermalListener = l
                 put("thermalStatus", pm.currentThermalStatus)
             } catch (_: Throwable) {}
+            put("voiceEnabled", com.vrheadsetmanager.companion.voice.VoiceManager.isEnabled(ctx))
             refreshApps()
             readHeadroom(); readRssi()
             handler.postDelayed(periodicR, PERIODIC_MS)
@@ -176,6 +177,11 @@ class TelemetryCollector(
         try { thermalListener?.let { pm.removeThermalStatusListener(it) } } catch (_: Throwable) {}
         thermalListener = null
         ohbExec.shutdownNow()
+    }
+
+    /** Any thread: the push-to-talk switch of this headset moved, report it now. */
+    private fun postVoiceEnabled(on: Boolean) {
+        handler.post { if (!stopped && put("voiceEnabled", on)) onChange() }
     }
 
     // ---- latest-value map ---------------------------------------------------------------------
@@ -499,6 +505,9 @@ class TelemetryCollector(
 
         /** A probe state moved (cap.probes changed): wake the reporter so the cap goes out. */
         fun probeStateChangedLive() { try { instance?.let { c -> c.handler.post { if (!c.stopped) c.onChange() } } } catch (_: Throwable) {} }
+
+        /** The push-to-talk switch of this headset moved: report it now. */
+        fun voiceEnabledChanged(on: Boolean) { try { instance?.postVoiceEnabled(on) } catch (_: Throwable) {} }
 
         fun onWindowEvent(pkg: String?) { try { instance?.postWindow(pkg) } catch (_: Throwable) {} }
     }

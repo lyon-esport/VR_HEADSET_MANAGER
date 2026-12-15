@@ -31,6 +31,8 @@ data class VoicePlayRequest(
     val jitterMs: Int? = null,
     /** Hard cap on the session length, in seconds. */
     val maxSec: Int = DEFAULT_MAX_SEC,
+    /** The voice is never quieter than this percentage of the volume range; 0 = follow the game volume. */
+    val minVolumePct: Int = 0,
 ) {
     init {
         require(VoicePaths.isValid(path)) { "invalid path (allowed: letters, digits . _ / -, max 128, no '..')" }
@@ -38,6 +40,7 @@ data class VoicePlayRequest(
         require(rtspPort in 1..65535) { "rtspPort must be 1..65535" }
         require(jitterMs == null || jitterMs in 0..MAX_JITTER_MS) { "jitterMs must be 0..$MAX_JITTER_MS" }
         require(maxSec in 1..MAX_MAX_SEC) { "maxSec must be 1..$MAX_MAX_SEC" }
+        require(minVolumePct in 0..100) { "minVolumePct must be 0..100" }
     }
 
     /** The URL to play, or null when none was given and [host] (the VRHM server) is unknown. */
@@ -62,6 +65,7 @@ data class VoicePlayRequest(
                 allowCapture = j.bool("allowCapture") ?: d.allowCapture,
                 jitterMs = j.int("jitterMs"),
                 maxSec = j.int("maxSec") ?: d.maxSec,
+                minVolumePct = j.int("minVolumePct") ?: d.minVolumePct,
             )
         }
 

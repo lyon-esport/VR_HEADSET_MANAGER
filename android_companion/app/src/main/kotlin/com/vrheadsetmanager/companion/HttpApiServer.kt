@@ -27,9 +27,11 @@ import fi.iki.elonen.NanoHTTPD
  *   POST /settings     -> {"auto_adb_wifi":bool, "brightness":0-100, "keep_awake":bool}
  *   POST /wake         -> {"acquire":true|false}  - FULL_WAKE_LOCK for demo mode (max 30 min)
  *   POST /voice/play   -> {"path":"ptt/op-x","url"?,"rtspPort"?,"transport"?:"tcp|udp","chime"?,"duck"?,
- *                          "allowCapture"?,"jitterMs"?,"maxSec"?}  - play an RTSP voice path (409: no VRHM host known)
+ *                          "allowCapture"?,"jitterMs"?,"maxSec"?,"minVolumePct"?:0-100}  - play an RTSP voice path (409: no VRHM host known)
  *   POST /voice/stop   -> {"path":"..."}  - stop one path; path absent or "*" stops all
- *   GET  /voice/status -> {"sessions":[...],"focus":"...","version":"..."}
+ *                          (403: push to talk is off on this headset)
+ *   POST /voice/enabled -> {"enabled":true|false} - push to talk on / off for this headset; answers {"enabled":bool}
+ *   GET  /voice/status -> {"sessions":[...],"focus":"...","version":"...","enabled":bool}
  */
 class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
 
@@ -76,6 +78,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
             "/token"        -> serveToken(session)
             "/voice/play"   -> serveVoicePlay(session)
             "/voice/stop"   -> serveVoiceStop(session)
+            "/voice/enabled" -> serveVoiceEnabled(session)
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
         }
     }
@@ -92,6 +95,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         m["trustedCount"] = ApproveConfig.trustedFingerprints(context).size
         m["autoEnabled"] = AdbBootManager.autoEnabled(context)
         m["keepAwake"] = KeepAwake.status(context)
+        m["voiceEnabled"] = VoiceManager.isEnabled(context)
         m["watchdog"] = OnDeviceWatchdog.status()
         m["tokenSet"] = TokenConfig.hasToken(context)
         val tp = SelfAdb.dpCtx(context).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
@@ -218,9 +222,18 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         return jsonOk(mapOf("stopped" to if (VoiceManager.stop(path)) 1 else 0))
     }
 
+    private fun serveVoiceEnabled(session: IHTTPSession): Response {
+        val on = try {
+            bodyObj(session).get("enabled")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+        } catch (e: Exception) { null } ?: return jsonError(400, "enabled (true or false) required")
+        VoiceManager.setEnabled(context, on)
+        return jsonOk(mapOf("enabled" to on))
+    }
+
     private fun serveVoiceStatus(): Response {
         val m = LinkedHashMap<String, Any?>(VoiceManager.status())
         m["version"] = BuildConfig.VERSION_NAME
+        m["enabled"] = VoiceManager.isEnabled(context)
         return jsonOk(m)
     }
 

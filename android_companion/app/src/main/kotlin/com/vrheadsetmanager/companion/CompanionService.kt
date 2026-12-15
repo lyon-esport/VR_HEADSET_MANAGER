@@ -82,6 +82,7 @@ class CompanionService : Service() {
             var i = 0
             while (!stopping) {
                 try {
+                    com.vrheadsetmanager.companion.voice.VoiceVolume.recover(applicationContext)
                     val s = HttpApiServer(HTTP_PORT, applicationContext)
                     s.start()
                     httpServer = s

@@ -33,6 +33,8 @@ class VoiceSession(
         private set
     @Volatile var duck = request.duck
         private set
+    @Volatile var minVolumePct = request.minVolumePct
+        private set
     @Volatile private var maxSec = request.maxSec
 
     val isActive: Boolean get() = state != State.STOPPED && state != State.ERROR
@@ -58,6 +60,8 @@ class VoiceSession(
     @Volatile private var lastPacketAt = 0L
     /** Peak of the PCM written to the output over the last [LEVEL_WINDOW_MS] (0..32767) and when it was taken. */
     @Volatile private var levelPeak = 0
+    /** Gain of the voice in dB, set by [VoiceVolume]. */
+    @Volatile var boostDb = 0f
     @Volatile private var levelAt = 0L
     private var windowPeak = 0
     private var windowStart = 0L
@@ -85,6 +89,7 @@ class VoiceSession(
         chime = request.chime
         needChime = request.chime // the operator pressed again: chime before the next voice
         duck = request.duck
+        minVolumePct = request.minVolumePct
         maxSec = request.maxSec
         capStartedAt = SystemClock.elapsedRealtime() // a repeated play request extends the cap
         request.jitterMs?.let { applyJitter(it) }
@@ -140,6 +145,8 @@ class VoiceSession(
             "levelDb" to levelDb(now),
             "chime" to chime,
             "duck" to duck,
+            "minVolumePct" to minVolumePct,
+            "boostDb" to boostDb,
             "allowCapture" to allowCapture,
             "maxSec" to maxSec,
             "lastError" to lastError.ifEmpty { null },
@@ -267,7 +274,7 @@ class VoiceSession(
             decoder.release()
             throw t
         }
-        val sink = PcmSink { data, length -> measureLevel(data, length); output.write(data, length) }
+        val sink = PcmSink { data, length -> measureLevel(data, length); VoiceVolume.amplify(data, length, boostDb); output.write(data, length) }
 
         fun release() {
             decoder.release()
