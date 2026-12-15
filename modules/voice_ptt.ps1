@@ -29,7 +29,7 @@ $script:VoiceOperatorSafeMaxLen  = 32              # characters of the operator 
 $script:VoiceConsoleOperator     = 'console'       # operator name used by the console and the test tone
 $script:VoiceMicPathPrefix       = 'mic/'          # mediamtx path of a headset microphone
 $script:VoicePttMaxTalkSec       = 600             # an operator entry older than this is stale (10 min)
-$script:VoiceOperatorSafetyNetSec = 3600           # operator entry this old is dropped by maintenance (and its headsets stopped)
+$script:VoiceOperatorSafetyNetSec = 660            # operator entry this old is dropped by maintenance (and its headsets stopped): the Companion ends a talk by itself after maxTalkSec (600 s)
 $script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
 $script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
 $script:VoiceRemoteMaxAgeSec     = 30              # a remote command older than this is dropped
@@ -38,7 +38,7 @@ $script:VoiceRemotePageRefreshSec = 4               # a page registers itself at
 $script:VoiceListenClaimSec      = 60             # a 'starting' listen claim older than this is stale
 $script:VoiceStartToleranceTicks = 20000000        # process start time match tolerance (2 s)
 $script:VoiceListenDataWaitMs    = 15000           # first mic data arrives ~5 s after scrcpy starts
-$script:VoiceListenFfmpegCheckMs = 800             # ffmpeg that exits before this did not start
+$script:VoiceListenReadyWaitMs   = 2000            # wait for mediamtx to list mic/<headset> as published (ffmpeg exit ends it)
 $script:VoiceListenStopWaitMs    = 3000            # wait for ffmpeg to finish its file after scrcpy ends
 $script:VoiceToneFrequencyHz     = 1000            # test tone
 $script:VoiceToneDefaultSec      = 5
@@ -48,6 +48,11 @@ $script:VoiceOpusBitrate         = '32k'           # operator voice encode (mono
 $script:VoiceOpusRate            = '48000'
 $script:VoiceDshowBufferMs       = '50'            # DirectShow capture buffer (low latency)
 $script:VoiceDeviceListTimeoutMs = 8000
+$script:VoiceDeliveryTimeoutMs   = 800             # GET /voice/status of each target while talking (polled ~every 500 ms)
+$script:VoiceDeliveryFreshMs     = 1000            # a packet older than this: the headset is not receiving the voice
+$script:VoiceHeardLevelDb        = -45             # Companion output peak (dBFS) above which the voice counts as heard
+$script:VoiceDeliveryRetrySec    = 5               # a headset that did not answer is asked again only after this (keeps the poll short)
+$script:VoiceDeliveryDown        = @{}             # headset id -> time before which it is not asked again (this process)
 
 # Defaults of the PTT.* settings, used when a process never ran Get-Config (the loader already
 # applies the same defaults and clamps). Name = key under PTT in config.json.
@@ -573,8 +578,8 @@ function Get-VoiceState {
 
 # Stale-entry cleanup of the voice state (Get-VoiceState itself never writes). Dead listens
 # (a process gone, or a claim whose owner is gone) are stopped and removed, dead PC microphone
-# pushes removed, and an operator session older than the 1 h safety net is removed AFTER its
-# headsets were sent /voice/stop. Called by every start, by stops and by the console menu.
+# pushes removed, and an operator session older than the safety net is removed AFTER its
+# headsets were sent /voice/stop (660 s: the Companion ends a talk itself after 600 s). Called by every start, by stops and by the console menu.
 # Returns the number of entries removed. Never throws. Example: Invoke-VoiceStateMaintenance
 function Invoke-VoiceStateMaintenance {
     $removed = 0
@@ -615,10 +620,23 @@ function ConvertTo-VoiceResults {
             headsetId = [int]$_.Key
             name      = [string]$names[[string]$_.Key]
             ok        = [bool]$_.Ok
-            error     = [string]$_.Error
+            error     = (ConvertTo-VoiceCompanionError -Raw $_)
             ms        = [int]$_.Ms
         }
     })
+}
+
+# Operator text of a failed Companion call: an HTTP 404 means the Companion app answers but has
+# no voice API (installed version older than 1.5.0, or a build without it), which deserves a
+# clear "update the Companion" instead of "HTTP 404". Other errors are returned unchanged.
+# Example: ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 404; Error = 'HTTP 404' }
+function ConvertTo-VoiceCompanionError {
+    param($Raw)
+    if ($null -eq $Raw -or [bool]$Raw.Ok) { return '' }
+    if ([int]$Raw.Status -eq 404) {
+        return (Get-VoiceText -Key 'CompanionNoVoice' -Fallback 'The VRHM Companion on this headset has no voice support: update the Companion (headset settings, Install VRHM Companion).')
+    }
+    return [string]$Raw.Error
 }
 
 # Parallel POST of one body to the Companion of each row (default port of the companion calls,
@@ -633,6 +651,138 @@ function Send-VoiceCompanion {
     if (@($Rows).Count -eq 0) { return @() }
     $requests = @(@($Rows) | ForEach-Object { @{ Key = $_.Id; IP = $_.Ip; Path = $Path; Body = $Body } })
     return @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))
+}
+
+
+# ---- delivery feedback (is each headset really hearing the operator?) -------------------------
+
+# Pure. Delivery verdict of ONE headset from its Companion /voice/status session of the operator
+# path. Returns 'heard' (playing, packets arriving, output level above VoiceHeardLevelDb, or no
+# level reported by a Companion older than 1.5.1), 'silent' (playing and receiving, but the voice
+# is near silence: muted or wrong microphone, or the operator is not speaking), 'waiting'
+# (connecting, waiting for the stream, or no recent packet), 'error' (session failed),
+# 'idle' (the headset does not play this path), 'novoice' (Companion without voice API, HTTP 404)
+# or 'unreachable' (no answer).
+# Example: Get-VoiceDeliveryStatus -Session $sess -Status 200 -ErrorText ''
+function Get-VoiceDeliveryStatus {
+    param($Session, [int]$Status = 200, [string]$ErrorText = '')
+    if ($Status -eq 404) { return 'novoice' }
+    if ($ErrorText) { return 'unreachable' }
+    if ($null -eq $Session) { return 'idle' }
+    $state = [string]$Session.state
+    if ($state -eq 'ERROR') { return 'error' }
+    if ($state -ne 'PLAYING') { return 'waiting' }
+    $ago = $Session.lastPacketAgoMs
+    if ($null -eq $ago -or [double]$ago -gt $script:VoiceDeliveryFreshMs) { return 'waiting' }
+    $level = $null
+    if ($Session.PSObject -and $Session.PSObject.Properties['levelDb']) { $level = $Session.levelDb }
+    elseif ($Session -is [hashtable] -and $Session.ContainsKey('levelDb')) { $level = $Session['levelDb'] }
+    if ($null -ne $level -and [double]$level -lt $script:VoiceHeardLevelDb) { return 'silent' }
+    return 'heard'
+}
+
+# What each headset of an operator's talk session is receiving right now: one parallel
+# GET /voice/status per target headset (short timeout), reduced to a verdict per headset
+# (Get-VoiceDeliveryStatus) plus the raw counters. -Path overrides the operator path (the console
+# uses ptt/op-console). Returns @{ Ok; Active; Path; Headsets = @([ordered]@{ headsetId; name;
+# status; state; packets; lost; underruns; levelDb; lastPacketAgoMs; error }); Summary =
+# @{ heard; silent; waiting; failed; total } }. Active is $false when the operator is not talking.
+# Example: (Get-VoiceDelivery -Operator 'manu').Summary.heard
+function Get-VoiceDelivery {
+    param(
+        [string]$Operator = $script:VoiceOperatorDefault,
+        [string]$Path = ''
+    )
+    if (-not $Path) { $Path = ConvertTo-VoiceOperatorPath -Operator $Operator }
+    $out = @{ Ok = $true; Active = $false; Path = $Path; Headsets = @(); Summary = @{ heard = 0; silent = 0; waiting = 0; failed = 0; total = 0 } }
+    try {
+        $state = Get-VoiceStateData
+        $entry = $state.operators[$Path]
+        if (-not $entry) { return $out }
+        $ids = @(@($entry.headsetIds) | ForEach-Object { [string]$_ })
+        $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains [string]$_.Id })
+        $out.Active = $true
+        if ($rows.Count -eq 0) { return $out }
+        $timeout = [Math]::Min([int](Get-VoiceSetting -Name 'companion_timeout_ms'), $script:VoiceDeliveryTimeoutMs)
+        # A headset that did not answer recently is not asked again before VoiceDeliveryRetrySec:
+        # an offline headset would otherwise hold every poll for the whole timeout.
+        $now = Get-Date
+        $ask = @($rows | Where-Object { -not ($script:VoiceDeliveryDown.ContainsKey([string]$_.Id) -and $script:VoiceDeliveryDown[[string]$_.Id] -gt $now) })
+        $requests = @($ask | ForEach-Object { @{ Key = $_.Id; IP = $_.Ip; Path = '/voice/status'; Method = 'GET' } })
+        $raw = if ($requests.Count) { @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs $timeout) } else { @() }
+        $byKey = @{}
+        foreach ($r in $raw) {
+            $byKey[[string]$r.Key] = $r
+            if ([int]$r.Status -eq 0 -and -not [bool]$r.Ok) { $script:VoiceDeliveryDown[[string]$r.Key] = $now.AddSeconds($script:VoiceDeliveryRetrySec) }
+            else { [void]$script:VoiceDeliveryDown.Remove([string]$r.Key) }
+        }
+        $list = New-Object System.Collections.Generic.List[object]
+        foreach ($row in $rows) {
+            $r = $byKey[[string]$row.Id]
+            $sess = $null
+            $err = ''
+            $status = 0
+            if ($r) {
+                $status = [int]$r.Status
+                $err = if ([bool]$r.Ok) { '' } else { ConvertTo-VoiceCompanionError -Raw $r }
+                if ($r.Response -and $r.Response.PSObject.Properties['sessions']) {
+                    $sess = @(@($r.Response.sessions) | Where-Object { $_ -and [string]$_.path -eq $Path }) | Select-Object -First 1
+                }
+            } else { $err = (Get-VoiceText -Key 'DeliveryUnreachable' -Fallback 'no answer') }
+            $verdict = Get-VoiceDeliveryStatus -Session $sess -Status $status -ErrorText $err
+            $level = $null
+            if ($sess -and $sess.PSObject.Properties['levelDb']) { $level = $sess.levelDb }
+            $list.Add([ordered]@{
+                headsetId       = [int]$row.Id
+                name            = [string]$row.Name
+                status          = $verdict
+                state           = $(if ($sess) { [string]$sess.state } else { '' })
+                packets         = $(if ($sess) { [int64]$sess.packets } else { 0 })
+                lost            = $(if ($sess) { [int64]$sess.lost } else { 0 })
+                underruns       = $(if ($sess) { [int64]$sess.underruns } else { 0 })
+                levelDb         = $level
+                lastPacketAgoMs = $(if ($sess) { $sess.lastPacketAgoMs } else { $null })
+                error           = $err
+            })
+            switch ($verdict) {
+                'heard'   { $out.Summary.heard++ }
+                'silent'  { $out.Summary.silent++ }
+                'waiting' { $out.Summary.waiting++ }
+                default   { $out.Summary.failed++ }
+            }
+        }
+        $out.Summary.total = $list.Count
+        $out.Headsets = $list.ToArray()
+    } catch {
+        Write-Log ("Get-VoiceDelivery failed: {0}" -f $_.Exception.Message) -Level WARNING
+        $out.Ok = $false
+    }
+    return $out
+}
+
+# One line of text from a Get-VoiceDelivery result, for the console:
+# '1/2 headsets hear you - Q3 BLUE: hears you, Q3 RED: no answer'. '' when not talking.
+# Example: Format-VoiceDeliveryText -Delivery (Get-VoiceDelivery -Operator 'console')
+function Format-VoiceDeliveryText {
+    param($Delivery)
+    if ($null -eq $Delivery -or -not [bool]$Delivery.Active) { return '' }
+    $words = @{
+        heard       = (Get-VoiceText -Key 'DeliveryHeard' -Fallback 'hears you')
+        silent      = (Get-VoiceText -Key 'DeliverySilent' -Fallback 'receives silence')
+        waiting     = (Get-VoiceText -Key 'DeliveryWaiting' -Fallback 'waiting for audio')
+        error       = (Get-VoiceText -Key 'DeliveryError' -Fallback 'not receiving')
+        idle        = (Get-VoiceText -Key 'DeliveryIdle' -Fallback 'not playing')
+        novoice     = (Get-VoiceText -Key 'DeliveryNoVoice' -Fallback 'Companion without voice')
+        unreachable = (Get-VoiceText -Key 'DeliveryUnreachable' -Fallback 'no answer')
+    }
+    $s = $Delivery.Summary
+    $head = (Get-VoiceText -Key 'DeliverySummary' -Fallback '{0}/{1} headsets hear you') -f [int]$s.heard, [int]$s.total
+    $parts = @(@($Delivery.Headsets) | ForEach-Object {
+        $w = $words[[string]$_.status]; if (-not $w) { $w = [string]$_.status }
+        '{0}: {1}' -f $_.name, $w
+    })
+    if ($parts.Count -eq 0) { return $head }
+    return ('{0} - {1}' -f $head, ($parts -join ', '))
 }
 
 
@@ -717,8 +867,18 @@ function Start-VoicePtt {
     }
 }
 
-# Ends the talk session of an operator: POST /voice/stop to the headsets its last start reached,
-# in parallel. A headset that did not answer stays recorded so a second stop retries it. With no
+# Headset ids of a /voice/stop fan-out (Invoke-CompanionPostMany results) worth a retry: the
+# Companion answered with an HTTP error other than 404, so it may still be playing. A headset that
+# did not answer (Status 0: offline, timeout, refused) or has no voice feature (404) cannot be
+# playing and is not kept. Pure. Example: Get-VoiceStopRetryIds -Raw $raw
+function Get-VoiceStopRetryIds {
+    param([array]$Raw)
+    return @(@($Raw) | Where-Object { $_ -and -not [bool]$_.Ok -and [int]$_.Status -gt 0 -and [int]$_.Status -ne 404 } | ForEach-Object { [int]$_.Key })
+}
+
+# Ends the talk session of an operator: POST /voice/stop to the headsets its last start reached,# in parallel. A headset that answered with an error stays recorded so a second stop retries it;
+# one that did not answer at all (offline, timeout) or has no voice feature (HTTP 404) cannot be
+# playing and is dropped, so a talk aimed at offline headsets never lingers in the state. With no
 # recorded session it STILL sends the stop (the state may be lost): to -TargetType/-TargetId when
 # given, else to every headset with an address. Returns @{ Ok; Stopped; Results }.
 # Example: Stop-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
@@ -744,8 +904,9 @@ function Stop-VoicePtt {
         if ($PSBoundParameters.ContainsKey('TargetType')) { $ids += @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId | ForEach-Object { [int]$_.Id }) }
         $ids = @($ids | Select-Object -Unique)
         $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
-        $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path }) -Rows $rows)
-        $failedIds = @($results | Where-Object { -not $_.ok } | ForEach-Object { [int]$_.headsetId })
+        $raw = @(Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path })
+        $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
+        $failedIds = @(Get-VoiceStopRetryIds -Raw $raw)
         $voicePath = $path; $voiceFailed = $failedIds
         Edit-VoiceState -Edit {
             param($s)
@@ -1137,7 +1298,7 @@ function Send-VoiceTestTone {
 
 # ---- listen to a headset microphone ---------------------------------------------------------
 
-# Starts listening to a player: audio-only scrcpy capture of the headset microphone (Opus, next
+# Starts listening to a player: audio-only scrcpy capture of the headset microphone (raw PCM, next
 # to any running video capture) -> pipe bridge -> ffmpeg -> mediamtx path mic/<name>. With
 # PTT.record_player_answers the stream is also written to an .mka file in the headset recordings
 # folder. Needs MediaMTX on and a streaming capture mode. The listen entry is CLAIMED in the
@@ -1215,7 +1376,7 @@ function Start-VoiceListen {
 
         # --no-window with --no-video crashes scrcpy 5.0.1: never add it. No adb tunnel is used.
         $scrcpyArgs = @('-s', [string]$device.DeviceId, '--no-video', '--no-control', '--no-playback',
-            '--audio-source=mic', '--audio-codec=opus', ("--record=\\.\pipe\{0}" -f $names.In), '--record-format=mka')
+            '--audio-source=mic', '--audio-codec=raw', ("--record=\\.\pipe\{0}" -f $names.In), '--record-format=wav')
         $scrcpyLog = Get-HeadsetLogPath -SafeName $safe -Kind scrcpy
         if (-not (Initialize-PipeBridgeType)) { throw 'the log helper (VrhmStderrSink) is not available' }
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -1242,7 +1403,9 @@ function Start-VoiceListen {
         if (-not $gotData) { throw ((Get-VoiceText -Key 'ListenNoAudio' -Fallback 'No audio came from the headset microphone (see the scrcpy log of {0}).') -f $safe) }
 
         $push = Start-FfmpegAudioPush -SafeName $safe -RtspUrl $rtspUrl -RecordFile $recordFile
-        Start-Sleep -Milliseconds $script:VoiceListenFfmpegCheckMs
+        # Wait until mediamtx lists the path as published (the page then connects at its first WHEP
+        # try, instead of a 404 and a retry), at most VoiceListenReadyWaitMs; ffmpeg dying ends it.
+        [void](Wait-VoiceMicPathReady -MicPath $micPath -Process $push.Process -TimeoutMs $script:VoiceListenReadyWaitMs)
         if ($push.Process.HasExited) { throw ((Get-VoiceText -Key 'ListenPushFailed' -Fallback 'ffmpeg stopped right after it started (see {0}).') -f $push.ErrorLogPath) }
 
         $entry = @{
@@ -1285,8 +1448,24 @@ function Start-VoiceListen {
     }
 }
 
-# Stops listening to a headset (or cancels a start in progress): scrcpy is ended first so the
-# pipe closes and ffmpeg finishes its .mka file by itself; ffmpeg is killed only if it is still
+# Waits until mediamtx lists one path as published (Get-MediaMtxPathStates, one API read every
+# 50 ms), or -Process exits, or -TimeoutMs passes. $true when the path is ready; $false on
+# timeout, process exit or an unreadable API (the caller then goes on as before). Never throws.
+# Example: Wait-VoiceMicPathReady -MicPath 'mic/q3_red' -Process $push.Process -TimeoutMs 2000
+function Wait-VoiceMicPathReady {
+    param([Parameter(Mandatory)][string]$MicPath, [System.Diagnostics.Process]$Process, [int]$TimeoutMs = 2000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        try { if ($Process -and $Process.HasExited) { return $false } } catch { return $false }
+        $states = $null
+        try { $states = Get-MediaMtxPathStates -TimeoutMs 300 } catch { $states = $null }
+        if ($states -and $states[$MicPath] -and [bool]$states[$MicPath].Ready) { return $true }
+        Start-Sleep -Milliseconds 50
+    }
+    return $false
+}
+
+# Stops listening to a headset (or cancels a start in progress): scrcpy is ended first so the# pipe closes and ffmpeg finishes its .mka file by itself; ffmpeg is killed only if it is still
 # there after a few seconds. Processes are matched by name and start time. Works from any
 # process (pids from the voice state). Idempotent. Returns @{ Ok; WasListening }.
 # Example: Stop-VoiceListen -HeadsetId 3

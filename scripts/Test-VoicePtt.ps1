@@ -56,6 +56,7 @@ function Invoke-DbQuery { param([string]$Name, [hashtable]$Parameters) return @(
 # The Companion fan-out: records every call; headset ids in $script:failIds answer an error.
 $script:calls = New-Object System.Collections.Generic.List[object]
 $script:failIds = @()
+$script:failStatus = 0   # Status of a failing fake answer: 0 = no answer (timeout), else an HTTP code
 $script:onPlay = $null
 function Invoke-CompanionPostMany {
     param([array]$Requests, [string]$Token = '', [int]$CompanionPort = 8765, [int]$TimeoutMs = 1500)
@@ -64,7 +65,7 @@ function Invoke-CompanionPostMany {
     foreach ($r in $Requests) {
         $script:calls.Add(@{ Key = $r.Key; IP = $r.IP; Path = $r.Path; Body = $r.Body; Timeout = $TimeoutMs; Port = $CompanionPort })
         $ok = ($script:failIds -notcontains [int]$r.Key)
-        $out += @{ Key = $r.Key; Ok = $ok; Status = $(if ($ok) { 200 } else { 0 }); Error = $(if ($ok) { '' } else { 'timeout' }); Ms = 12; Response = $null }
+        $out += @{ Key = $r.Key; Ok = $ok; Status = $(if ($ok) { 200 } else { [int]$script:failStatus }); Error = $(if ($ok) { '' } elseif ($script:failStatus) { 'HTTP ' + $script:failStatus } else { 'timeout' }); Ms = 12; Response = $null }
     }
     return $out
 }
@@ -154,9 +155,13 @@ Assert-Case 'ptt stop: with no session and a target only that target is stopped'
 $script:calls.Clear()
 
 [void](Start-VoicePtt -Operator 'manu' -TargetType all)
-$script:calls.Clear(); $script:failIds = @(4)
+$script:calls.Clear(); $script:failIds = @(4); $script:failStatus = 500
 $stop = Stop-VoicePtt -Operator 'manu'
-Assert-Case 'ptt stop: a headset that did not answer stays recorded for a retry' ((-not $stop.Ok) -and @((Get-VoiceState).Operators[0].HeadsetIds).Count -eq 1 -and (Get-VoiceState).Operators[0].HeadsetIds[0] -eq 4)
+Assert-Case 'ptt stop: a headset that answered an error stays recorded for a retry' ((-not $stop.Ok) -and @((Get-VoiceState).Operators[0].HeadsetIds).Count -eq 1 -and (Get-VoiceState).Operators[0].HeadsetIds[0] -eq 4)
+$script:failStatus = 0
+$stop2 = Stop-VoicePtt -Operator 'manu'
+Assert-Case 'ptt stop: a headset that does not answer at all is dropped, the session ends' ($stop2.Ok -and @((Get-VoiceState).Operators).Count -eq 0)
+Assert-Case 'stop retry ids: only an HTTP error other than 404 is retried' ((@(Get-VoiceStopRetryIds -Raw @(@{ Key = 1; Ok = $false; Status = 0 }, @{ Key = 2; Ok = $false; Status = 404 }, @{ Key = 3; Ok = $false; Status = 500 }, @{ Key = 4; Ok = $true; Status = 200 })) -join ',') -eq '3')
 $script:failIds = @()
 [void](Stop-VoicePtt -Operator 'manu')
 Assert-Case 'ptt stop: the retry clears it' (@((Get-VoiceState).Operators).Count -eq 0)
@@ -200,10 +205,10 @@ Assert-Case 'stop all: every addressable headset gets path *' ($allStops.Count -
 Assert-Case 'stop all: the stop epoch was raised' ((Get-VoiceEpoch) -ge 1)
 Assert-Case 'stop all: sessions cleared' (@((Get-VoiceState).Operators).Count -eq 0)
 
-# Get-VoiceState is read only; maintenance drops an operator entry only past the 1 h safety net
-# and stops its headsets first. A 20 minute old session must survive.
+# Get-VoiceState is read only; maintenance drops an operator entry only past the safety net
+# (660 s) and stops its headsets first. A 5 minute old session must survive.
 Reset-Fakes
-$mid = [datetime]::UtcNow.AddSeconds(-1200).ToString('yyyy-MM-ddTHH:mm:ssZ')
+$mid = [datetime]::UtcNow.AddSeconds(-300).ToString('yyyy-MM-ddTHH:mm:ssZ')
 $old = [datetime]::UtcNow.AddSeconds(-($script:VoiceOperatorSafetyNetSec + 30)).ToString('yyyy-MM-ddTHH:mm:ssZ')
 Set-DbKeyValue -Key 'voice_state' -Value @{ epoch = 0; operators = @{
     'ptt/op-mid' = @{ operator = 'mid'; path = 'ptt/op-mid'; targetType = 'all'; targetId = 0; targetName = 'All'; headsetIds = @(1); startedAt = $mid }
@@ -420,6 +425,59 @@ $names = @(ConvertFrom-VoiceDeviceList -Text $oldStyle)
 Assert-Case 'devices: old ffmpeg style lists the audio section only' ($names.Count -eq 2 -and $names[0] -eq 'Mic One' -and $names[1] -eq 'Mic Two')
 Assert-Case 'devices: empty text gives no device' (@(ConvertFrom-VoiceDeviceList -Text '').Count -eq 0)
 
+# ------------------------------------------------------------------ delivery feedback
+$playing = [PSCustomObject]@{ path = 'ptt/op-x'; state = 'PLAYING'; packets = 100; lastPacketAgoMs = 20; levelDb = -18.0 }
+Assert-Case 'delivery: playing, fresh packets, loud -> heard' ((Get-VoiceDeliveryStatus -Session $playing) -eq 'heard')
+$quiet = [PSCustomObject]@{ path = 'ptt/op-x'; state = 'PLAYING'; packets = 100; lastPacketAgoMs = 20; levelDb = -90.0 }
+Assert-Case 'delivery: playing but near silence -> silent' ((Get-VoiceDeliveryStatus -Session $quiet) -eq 'silent')
+$old = [PSCustomObject]@{ path = 'ptt/op-x'; state = 'PLAYING'; packets = 100; lastPacketAgoMs = 20 }
+Assert-Case 'delivery: Companion without a level (older than 1.5.1) -> heard' ((Get-VoiceDeliveryStatus -Session $old) -eq 'heard')
+$stale = [PSCustomObject]@{ path = 'ptt/op-x'; state = 'PLAYING'; packets = 100; lastPacketAgoMs = 5000; levelDb = -18.0 }
+Assert-Case 'delivery: last packet too old -> waiting' ((Get-VoiceDeliveryStatus -Session $stale) -eq 'waiting')
+Assert-Case 'delivery: waiting for stream -> waiting' ((Get-VoiceDeliveryStatus -Session ([PSCustomObject]@{ state = 'WAITING_FOR_STREAM' })) -eq 'waiting')
+Assert-Case 'delivery: session error -> error' ((Get-VoiceDeliveryStatus -Session ([PSCustomObject]@{ state = 'ERROR' })) -eq 'error')
+Assert-Case 'delivery: no session for the path -> idle' ((Get-VoiceDeliveryStatus -Session $null) -eq 'idle')
+Assert-Case 'delivery: HTTP 404 -> novoice' ((Get-VoiceDeliveryStatus -Session $null -Status 404 -ErrorText 'x') -eq 'novoice')
+Assert-Case 'delivery: no answer -> unreachable' ((Get-VoiceDeliveryStatus -Session $null -Status 0 -ErrorText 'timeout') -eq 'unreachable')
+Assert-Case 'companion error: 404 becomes the update-the-Companion text' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 404; Error = 'HTTP 404' }) -match 'Companion')
+Assert-Case 'companion error: other errors unchanged' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 0; Error = 'timeout' }) -eq 'timeout')
+Assert-Case 'companion error: success gives empty text' ((ConvertTo-VoiceCompanionError -Raw @{ Ok = $true; Status = 200; Error = '' }) -eq '')
+
+# Get-VoiceDelivery over the fake fan-out: headset 1 plays the path, headset 2 does not answer.
+$script:kv.Remove('voice_state')
+$script:failIds = @(); $script:calls.Clear()
+$st = Start-VoicePtt -Operator 'deliv' -TargetType all
+$script:statusAnswer = { param($key) if ([int]$key -eq 1) { [PSCustomObject]@{ ok = $true; sessions = @([PSCustomObject]@{ path = 'ptt/op-deliv'; state = 'PLAYING'; packets = 50; lastPacketAgoMs = 10; levelDb = -20.0; lost = 0; underruns = 0 }) } } else { $null } }
+function Invoke-CompanionPostMany {
+    param([array]$Requests, [string]$Token = '', [int]$CompanionPort = 8765, [int]$TimeoutMs = 1500)
+    $script:calls.Add(@{ Count = $Requests.Count; Methods = @($Requests | ForEach-Object { $_.Method }); Timeout = $TimeoutMs })
+    return @($Requests | ForEach-Object {
+        $resp = & $script:statusAnswer $_.Key
+        if ($resp) { @{ Key = $_.Key; Ok = $true; Status = 200; Error = ''; Ms = 5; Response = $resp } }
+        else { @{ Key = $_.Key; Ok = $false; Status = 0; Error = 'timeout'; Ms = 800; Response = $null } }
+    })
+}
+$script:calls.Clear()
+$d = Get-VoiceDelivery -Operator 'deliv'
+$h1 = @($d.Headsets | Where-Object { $_.headsetId -eq 1 })[0]
+$h2 = @($d.Headsets | Where-Object { $_.headsetId -eq 2 })[0]
+Assert-Case 'delivery: active while the operator talks' ($d.Active -and $d.Ok)
+Assert-Case 'delivery: GET /voice/status sent with a short timeout' (@($script:calls[0].Methods | Where-Object { $_ -eq 'GET' }).Count -ge 2 -and $script:calls[0].Timeout -le 800)
+Assert-Case 'delivery: headset playing the path is heard with its level' ($h1.status -eq 'heard' -and [double]$h1.levelDb -eq -20.0)
+Assert-Case 'delivery: silent headset is unreachable' ($h2.status -eq 'unreachable')
+Assert-Case 'delivery: summary counts heard of total' ($d.Summary.heard -eq 1 -and $d.Summary.total -eq $d.Headsets.Count)
+$askedFirst = [int]$script:calls[0].Count
+$script:calls.Clear()
+[void](Get-VoiceDelivery -Operator 'deliv')
+Assert-Case 'delivery: an unreachable headset is not asked again right away' ([int]$script:calls[0].Count -lt $askedFirst) ("first {0}, then {1}" -f $askedFirst, $script:calls[0].Count)
+$txt = Format-VoiceDeliveryText -Delivery $d
+Assert-Case 'delivery text: summary then one entry per headset' ($txt -match '^1/\d+ headsets hear you - ' -and $txt -match 'Quest A: hears you' -and $txt -match 'Quest B: no answer') $txt
+Assert-Case 'delivery text: empty when not talking' ((Format-VoiceDeliveryText -Delivery @{ Active = $false }) -eq '')
+$script:statusAnswer = { param($key) [PSCustomObject]@{ ok = $true } }
+[void](Stop-VoicePtt -Operator 'deliv')
+$dOff = Get-VoiceDelivery -Operator 'deliv'
+Assert-Case 'delivery: not active after the stop' (-not $dOff.Active)
+
 # ------------------------------------------------------------------ real HTTP fan-out
 # The real Invoke-CompanionPostMany (the fake above is replaced by re-dot-sourcing the module).
 . (Join-Path $root 'modules\companion_api.ps1')
@@ -448,7 +506,7 @@ if (-not $listener) {
                 $body = $reader.ReadToEnd()
                 if ($path -eq '/slow') { Start-Sleep -Seconds 3 }
                 $code = 200
-                $json = '{"ok":true,"tok":"' + $tok + '","len":' + $body.Length + '}'
+                $json = '{"ok":true,"tok":"' + $tok + '","len":' + $body.Length + ',"method":"' + $ctx.Request.HttpMethod + '"}'
                 if ($path -eq '/bad') { $code = 500; $json = '{"ok":false,"error":"boom"}' }
                 if ($path -eq '/notok') { $json = '{"ok":false,"error":"busy"}' }
                 $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
@@ -476,6 +534,8 @@ if (-not $listener) {
         $dead = @(Invoke-CompanionPostMany -Token 't' -CompanionPort 1 -TimeoutMs 1500 -Requests @(@{ Key = 9; IP = '127.0.0.1'; Path = '/voice/play'; Body = @{} }))
         Assert-Case 'post many: a refused connection is reported, not thrown' ($dead.Count -eq 1 -and -not $dead[0].Ok -and $dead[0].Error)
 
+        $g = @(Invoke-CompanionPostMany -Token 'tg' -CompanionPort $port -TimeoutMs 1500 -Requests @(@{ Key = 7; IP = '127.0.0.1'; Path = '/voice/status'; Method = 'GET' }))
+        Assert-Case 'post many: a GET request is sent with no body and answered' ($g[0].Ok -and $g[0].Response.tok -eq 'tg' -and [int]$g[0].Response.len -eq 0 -and $g[0].Response.method -eq 'GET') (ConvertTo-Json -Compress -InputObject $g[0] -Depth 4)
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $slow = @(Invoke-CompanionPostMany -Token 't' -CompanionPort $port -TimeoutMs 600 -Requests @(@{ Key = 5; IP = '127.0.0.1'; Path = '/slow'; Body = @{} }))
         $sw.Stop()

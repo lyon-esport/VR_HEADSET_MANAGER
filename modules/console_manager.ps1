@@ -4556,6 +4556,19 @@ function Show-SubMenu-Voice {
                 Write-VoiceResults -Result $r
                 if ($r.Ok) {
                     Write-UiMessage -Text (Get-VoiceText -Key 'CliTalking' -Fallback 'You are talking. Press any key to stop.') -Kind info
+                    # Live "who hears you" line until a key is pressed (one GET /voice/status per target, ~every 700 ms).
+                    $lastLine = ''
+                    while ($true) {
+                        $keyDown = $false
+                        try { $keyDown = [Console]::KeyAvailable } catch { $keyDown = $true }
+                        if ($keyDown) { break }
+                        $line = Format-VoiceDeliveryText -Delivery (Get-VoiceDelivery -Operator 'console')
+                        $w = [Math]::Max(20, (Get-UiWidth) - 3)
+                        if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
+                        if ($line -ne $lastLine) { Write-Host ("`r  " + $line.PadRight($w)) -NoNewline -ForegroundColor Cyan; $lastLine = $line }
+                        Start-Sleep -Milliseconds 700
+                    }
+                    Write-Host ''
                     [void](Read-UiKey)
                 }
                 [void](Stop-VoicePtt -Operator 'console')

@@ -1524,10 +1524,14 @@ function Start-FfmpegStreamPush {
 }
 
 
-# Launches ffmpeg as a pipe-reader -> RTSP-publisher for an AUDIO-ONLY Matroska pipe (the headset
-# microphone captured by scrcpy, push-to-talk "listen"). The Opus packets are copied, never
-# decoded. Optional second output copies them to an .mka file (-RecordFile). Same pipe names,
-# process start and daily ffmpeg log as Start-FfmpegStreamPush (Start-FfmpegProcess). Returns
+# Launches ffmpeg as a pipe-reader -> RTSP-publisher for the AUDIO-ONLY pipe of the headset
+# microphone captured by scrcpy (push-to-talk "listen"). The pipe carries raw PCM in a WAV
+# container (scrcpy --audio-codec=raw --record-format=wav): scrcpy writes its recording through a
+# 32 KB output buffer, so a 16 KB/s Opus stream reached the pipe in one burst per second (about
+# 1 s of extra delay), while PCM (192 KB/s) fills it every ~170 ms. ffmpeg encodes it to low-delay
+# Opus (10 ms frames) and publishes it at once (no probing, packets flushed). Optional second
+# output writes the same Opus to an .mka file (-RecordFile). Same pipe names, process start and
+# daily ffmpeg log as Start-FfmpegStreamPush (Start-FfmpegProcess). Returns
 # @{ Process; ErrorWriter; ErrorLogPath }. Throws like Start-FfmpegProcess.
 # Example: $push = Start-FfmpegAudioPush -SafeName 'mic_Q3_RED' -RtspUrl 'rtsp://127.0.0.1:8554/mic/q3_red'
 function Start-FfmpegAudioPush {
@@ -1539,12 +1543,18 @@ function Start-FfmpegAudioPush {
     $names  = Get-HeadsetPipeNames -SafeName $SafeName
     $logErr = Get-HeadsetLogPath -SafeName $SafeName -Kind ffmpeg
     $ffLogLevel = if ($global:ffmpegLogLevel) { [string]$global:ffmpegLogLevel } else { 'warning' }
+    $opus = @('-c:a', 'libopus', '-b:a', '48k', '-application', 'lowdelay', '-frame_duration', '10')
     $argList = [System.Collections.Generic.List[string]]::new()
-    $argList.AddRange([string[]]@('-hide_banner', '-loglevel', $ffLogLevel, '-fflags', 'nobuffer',
-        '-f', 'matroska', '-i', "\\.\pipe\$($names.Out)",
-        '-map', '0:a', '-c', 'copy', '-f', 'rtsp', '-rtsp_transport', 'tcp', $RtspUrl))
+    $argList.AddRange([string[]]@('-hide_banner', '-loglevel', $ffLogLevel,
+        '-fflags', 'nobuffer', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0',
+        '-f', 'wav', '-i', "\\.\pipe\$($names.Out)",
+        '-map', '0:a'))
+    $argList.AddRange([string[]]$opus)
+    $argList.AddRange([string[]]@('-flush_packets', '1', '-max_delay', '0', '-muxdelay', '0', '-f', 'rtsp', '-rtsp_transport', 'tcp', $RtspUrl))
     if ($RecordFile) {
-        $argList.AddRange([string[]]@('-map', '0:a', '-c', 'copy', '-flush_packets', '1', '-y', $RecordFile))
+        $argList.AddRange([string[]]@('-map', '0:a'))
+        $argList.AddRange([string[]]$opus)
+        $argList.AddRange([string[]]@('-flush_packets', '1', '-y', $RecordFile))
     }
     $started = Start-FfmpegProcess -SafeName $SafeName -ArgList $argList -LogPath $logErr
     return @{ Process = $started.Process; ErrorWriter = $started.ErrorWriter; ErrorLogPath = $logErr }

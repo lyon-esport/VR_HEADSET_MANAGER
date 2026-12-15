@@ -199,7 +199,8 @@ function Invoke-CompanionPostMany {
     Ms is the time at which the answer was seen (about 5 ms granularity). The shared token
     goes in the X-VRHM-Token header (Get-CompanionHttpHeaders), the fleet token by default.
     .PARAMETER Requests
-    @{ Key; IP; Path; Body } items. Key is returned unchanged (e.g. the headset id).
+    @{ Key; IP; Path; Body; Method } items. Key is returned unchanged (e.g. the headset id).
+    Method is 'POST' (default) or 'GET' (no body sent, e.g. GET /voice/status).
     .EXAMPLE
     Invoke-CompanionPostMany -TimeoutMs 1500 -Requests @(@{ Key = 3; IP = '192.168.1.243'; Path = '/voice/stop'; Body = @{ path = 'ptt/op-manu' } })
     #>
@@ -228,10 +229,14 @@ function Invoke-CompanionPostMany {
         foreach ($r in $Requests) {
             $entry = @{ Key = $r.Key; Task = $null; Ms = -1; Error = ''; Done = $false }
             try {
-                $msgReq = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, ("http://{0}:{1}{2}" -f $r.IP, $CompanionPort, $r.Path))
+                $isGet = ([string]$r.Method -eq 'GET')
+                $verb = if ($isGet) { [System.Net.Http.HttpMethod]::Get } else { [System.Net.Http.HttpMethod]::Post }
+                $msgReq = New-Object System.Net.Http.HttpRequestMessage($verb, ("http://{0}:{1}{2}" -f $r.IP, $CompanionPort, $r.Path))
                 foreach ($hk in $headers.Keys) { [void]$msgReq.Headers.TryAddWithoutValidation([string]$hk, [string]$headers[$hk]) }
-                $json = ConvertTo-Json -Compress -InputObject $(if ($r.Body) { $r.Body } else { @{} })
-                $msgReq.Content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
+                if (-not $isGet) {
+                    $json = ConvertTo-Json -Compress -InputObject $(if ($r.Body) { $r.Body } else { @{} })
+                    $msgReq.Content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
+                }
                 $entry.Task = $client.SendAsync($msgReq, $cts.Token)
             } catch {
                 $entry.Error = $_.Exception.Message

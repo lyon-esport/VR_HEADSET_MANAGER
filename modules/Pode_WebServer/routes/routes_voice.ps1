@@ -437,6 +437,34 @@ function Invoke-RouteVoiceState {
     return
 }
 
+# API: GET /api/voice/delivery?operator=<name> -> {ok, active, path, headsets:[{headsetId, name,
+# status:'heard'|'silent'|'waiting'|'error'|'idle'|'novoice'|'unreachable', state, packets, lost,
+# underruns, levelDb, lastPacketAgoMs, error}], summary:{heard, silent, waiting, failed, total}}.
+# Polled by the Talk page (~every 500 ms) while the operator talks, to show which headsets really
+# hear the voice. One parallel GET /voice/status per target headset. Slow lane.
+function Invoke-RouteVoiceDelivery {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $op = Get-VoiceRouteOperator -Value $request.QueryString['operator']
+        if ($null -eq $op) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator too long (max 64 characters)' } -StatusCode 400
+            return
+        }
+        $d = Get-VoiceDelivery -Operator $op
+        Send-JsonResponse -Response $response -Body @{
+            ok = [bool]$d.Ok; active = [bool]$d.Active; path = [string]$d.Path
+            headsets = @($d.Headsets); summary = $d.Summary
+        } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: GET /api/voice/config[?operator=<name>] -> {ok, settings:{...}, operatorPath, rtspPort,
 # webrtcPort, whipBaseUrl, whepBaseUrl, micPathPrefix, mediamtxEnabled, texts:{key:text}}.
 # What the Talk page needs: the PTT settings, the mediamtx path to publish the operator voice to,

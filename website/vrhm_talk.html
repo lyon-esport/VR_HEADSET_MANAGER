@@ -147,6 +147,24 @@
     .listen.busy { opacity: 0.7; }
     .meter { width: 100%; height: 5px; background: var(--bg4); border-radius: 3px; overflow: hidden; }
     .meter > i { display: block; height: 100%; width: 0; background: var(--success); transition: width 0.08s linear; }
+    /* ---- operator microphone level, ON AIR, delivery ---- */
+    #mic-device { min-height: 36px; max-width: 260px; background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+    .micbar-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+    .micbar { flex: 1; min-width: 160px; height: 12px; background: var(--bg4); border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
+    .micbar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--success) 0%, var(--success) 70%, var(--warn) 85%, var(--danger) 100%); transition: width 0.06s linear; }
+    .micbar.dim > i { opacity: 0.45; }
+    .onair { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border); color: var(--text2); }
+    .onair.on { background: var(--danger); border-color: var(--danger); color: #fff; animation: onair-pulse 1s ease-in-out infinite; }
+    @keyframes onair-pulse { 50% { opacity: 0.6; } }
+    .mic-warn { display: block; margin-top: 6px; color: var(--warn); font-size: 12px; font-weight: 700; }
+    .heard-sum { display: block; margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--text2); }
+    .heard-sum.ok { color: var(--success); }
+    .heard-sum.bad { color: var(--danger); }
+    .heard { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
+    .heard[hidden] { display: none; }
+    .heard.ok { background: rgba(34,197,94,0.2); color: var(--success); }
+    .heard.warn { background: rgba(245,158,11,0.2); color: var(--warn); }
+    .heard.bad { background: rgba(239,68,68,0.2); color: var(--danger); }
     .ghost { position: fixed; z-index: 1000; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; box-shadow: 0 6px 20px rgba(0,0,0,0.4); opacity: 0.92; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .ghost.copy::before { content: '+ '; }
 
@@ -215,7 +233,14 @@
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <button class="btn primary" id="btn-mic" type="button" data-t="MicEnable">Enable microphone</button>
           <span class="pill" id="mic-pill" role="status" aria-live="polite"><span class="dot"></span><span id="mic-pill-text" data-t="MicOff">Microphone off</span></span>
+          <select id="mic-device" aria-label="Microphone device" data-t-title="MicDeviceLabel" title="Microphone device"><option value="" data-t="MicDeviceDefault">Default microphone</option></select>
         </div>
+        <div class="micbar-row">
+          <span class="onair" id="onair" aria-hidden="true" data-t="OnAir">ON AIR</span>
+          <span class="micbar" id="mic-meter-wrap" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Microphone level" data-t-title="MicLevel" title="Microphone level"><i id="mic-meter"></i></span>
+        </div>
+        <span class="mic-warn" id="mic-silent" hidden role="alert" data-t="MicSilentWarn">No sound from your microphone: check that it is not muted and that the right device is selected.</span>
+        <span class="heard-sum" id="heard-sum" aria-live="polite"></span>
       </div>
       <div class="field">
         <span class="lbl" data-t="OptionsLabel">Options</span>

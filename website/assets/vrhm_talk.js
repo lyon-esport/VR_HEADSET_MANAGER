@@ -92,7 +92,18 @@
     RemoteReleased: 'Remote talk released automatically (no key release received).',
     RemoteDuplicate: 'Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.',
     OnlineYes: 'online',
-    OnlineNo: 'offline'
+    OnlineNo: 'offline',
+    MicDeviceLabel: 'Microphone device',
+    MicDeviceDefault: 'Default microphone',
+    MicLevel: 'Microphone level',
+    OnAir: 'ON AIR',
+    MicSilentWarn: 'No sound from your microphone: check that it is not muted and that the right device is selected.',
+    HeardYes: 'Hears you',
+    HeardSilent: 'Receives silence',
+    HeardWaiting: 'Waiting for audio',
+    HeardNo: 'Not receiving',
+    HeardNoVoice: 'Companion too old',
+    HeardSummary: '{0}/{1} headsets hear you'
   };
   var texts = {};
   function t(key) {
@@ -327,7 +338,7 @@
     ensureAudioCtx();
     micStarting = true;
     mic.status = 'connecting'; mic.lastError = ''; renderMic();
-    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
+    navigator.mediaDevices.getUserMedia({ audio: micConstraints(), video: false })
       .then(function (stream) {
         micStarting = false;
         if (mic.stream) { mic.stream.getTracks().forEach(function (tr) { try { tr.onended = null; tr.stop(); } catch (e) {} }); }
@@ -340,6 +351,8 @@
         };
         mic.wantLive = true;
         mic.retryN = 0;
+        micMeterAttach(stream);
+        fillMicDevices();
         micConnect();
       })
       .catch(function (err) {
@@ -359,7 +372,165 @@
     micClosePc();
     if (mic.stream) { mic.stream.getTracks().forEach(function (tr) { try { tr.onended = null; tr.stop(); } catch (e) {} }); }
     mic.stream = null; mic.track = null; mic.status = 'off'; mic.retryN = 0;
+    micMeterDetach();
     renderMic();
+  }
+
+  // ---- operator microphone level meter, ON AIR, device picker -----------------------------------
+  // The meter analyses a CLONE of the microphone track: the published track is disabled while not
+  // talking (silence is sent), the clone stays enabled so the operator always sees the level.
+  var MIC_SILENT_RMS = 0.01;          // below this RMS (about -40 dBFS) the microphone counts as silent
+  var MIC_SILENT_WARN_MS = 2500;      // talking with a silent microphone this long shows the warning
+  var micMeter = { analyser: null, buf: null, src: null, clone: null, raf: 0, last: 0, silentSince: 0, level: 0 };
+
+  function micConstraints() {
+    var c = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    var dev = lsGet('vrhm-talk-micdevice') || '';
+    if (dev) c.deviceId = { exact: dev };
+    return c;
+  }
+
+  function micMeterAttach(stream) {
+    micMeterDetach();
+    var ctx = ensureAudioCtx();
+    if (!ctx || !stream) return;
+    try {
+      micMeter.clone = stream.clone();
+      micMeter.src = ctx.createMediaStreamSource(micMeter.clone);
+      micMeter.analyser = ctx.createAnalyser();
+      micMeter.analyser.fftSize = 1024;
+      micMeter.buf = new Uint8Array(micMeter.analyser.fftSize);
+      micMeter.src.connect(micMeter.analyser);
+      micMeter.silentSince = 0;
+      micMeter.raf = requestAnimationFrame(micMeterFrame);
+    } catch (e) { micMeterDetach(); }
+  }
+
+  function micMeterDetach() {
+    if (micMeter.raf) cancelAnimationFrame(micMeter.raf);
+    try { if (micMeter.src) micMeter.src.disconnect(); } catch (e) {}
+    if (micMeter.clone) micMeter.clone.getTracks().forEach(function (tr) { try { tr.stop(); } catch (e) {} });
+    micMeter.analyser = null; micMeter.buf = null; micMeter.src = null; micMeter.clone = null; micMeter.raf = 0; micMeter.silentSince = 0; micMeter.level = 0;
+    renderMicMeter(0);
+    var w = $('mic-silent'); if (w) w.hidden = true;
+  }
+
+  function micMeterFrame(ts) {
+    micMeter.raf = 0;
+    if (!micMeter.analyser) return;
+    if (ts - micMeter.last >= 50) {
+      micMeter.last = ts;
+      micMeter.analyser.getByteTimeDomainData(micMeter.buf);
+      var sum = 0;
+      for (var i = 0; i < micMeter.buf.length; i++) { var v = (micMeter.buf[i] - 128) / 128; sum += v * v; }
+      var rms = Math.sqrt(sum / micMeter.buf.length);
+      // dB-like scale: -60 dBFS = empty bar, 0 dBFS = full
+      var db = rms > 0 ? 20 * Math.log10(rms) : -100;
+      var level = Math.max(0, Math.min(1, (db + 60) / 60));
+      micMeter.level = level;
+      renderMicMeter(level);
+      // silent microphone while talking: muted mic, wrong device or input level at zero
+      var now = Date.now();
+      if (talk && rms < MIC_SILENT_RMS) { if (!micMeter.silentSince) micMeter.silentSince = now; }
+      else micMeter.silentSince = 0;
+      var warn = !!(talk && micMeter.silentSince && now - micMeter.silentSince >= MIC_SILENT_WARN_MS);
+      var w = $('mic-silent'); if (w && w.hidden === warn) w.hidden = !warn;
+    }
+    micMeter.raf = requestAnimationFrame(micMeterFrame);
+  }
+
+  function renderMicMeter(level) {
+    var bar = $('mic-meter'), wrap = $('mic-meter-wrap'), air = $('onair');
+    if (bar) bar.style.width = Math.round(level * 100) + '%';
+    if (wrap) { wrap.setAttribute('aria-valuenow', String(Math.round(level * 100))); wrap.classList.toggle('dim', !talk); }
+    if (air) air.classList.toggle('on', !!talk && mic.status === 'live');
+  }
+
+  // Lists the audio inputs (labels appear once the microphone was allowed) and keeps the saved choice.
+  function fillMicDevices() {
+    var sel = $('mic-device');
+    if (!sel || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) { if (sel) sel.hidden = true; return; }
+    navigator.mediaDevices.enumerateDevices().then(function (list) {
+      var saved = lsGet('vrhm-talk-micdevice') || '';
+      var cur = (mic.track && mic.track.getSettings) ? (mic.track.getSettings().deviceId || '') : '';
+      var html = '<option value="">' + esc(t('MicDeviceDefault')) + '</option>';
+      var n = 0;
+      list.forEach(function (d) {
+        if (d.kind !== 'audioinput' || !d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') return;
+        n++;
+        html += '<option value="' + esc(d.deviceId) + '">' + esc(d.label || (t('MicDeviceLabel') + ' ' + n)) + '</option>';
+      });
+      sel.innerHTML = html;
+      sel.value = saved && list.some(function (d) { return d.deviceId === saved; }) ? saved : '';
+      if (!saved && cur) sel.title = t('MicDeviceLabel');
+    }).catch(function () {});
+  }
+
+  // A device change while the microphone is on: reopen it on the new device (the WHIP session is rebuilt).
+  function onMicDeviceChange() {
+    lsSet('vrhm-talk-micdevice', $('mic-device').value || '');
+    if (!mic.wantLive) return;
+    var wasTalking = talk;
+    if (wasTalking) stopTalk();
+    micDisable();
+    micEnable();
+  }
+
+  // ---- delivery feedback: which target headsets really hear the operator -----------------------
+  var delivery = { timer: 0, busy: false, byId: {}, summary: null };
+  var DELIVERY_POLL_MS = 500;
+
+  function deliveryTick() {
+    delivery.timer = 0;
+    if (!talk || !opName) { deliveryClear(); return; }
+    if (!delivery.busy) {
+      delivery.busy = true;
+      api('GET', '/api/voice/delivery?operator=' + encodeURIComponent(opName), undefined, 3000).then(function (r) {
+        delivery.busy = false;
+        if (!talk) { deliveryClear(); return; }
+        var d = r.data || {};
+        if (!r.ok || !d.ok || !d.active) return;
+        var by = {};
+        (d.headsets || []).forEach(function (h) { by[h.headsetId] = h; });
+        delivery.byId = by; delivery.summary = d.summary || null;
+        renderDelivery();
+      }).catch(function () { delivery.busy = false; });
+    }
+    delivery.timer = setTimeout(deliveryTick, DELIVERY_POLL_MS);
+  }
+  function deliveryStart() { if (!delivery.timer) delivery.timer = setTimeout(deliveryTick, 300); }
+  function deliveryClear() {
+    if (delivery.timer) { clearTimeout(delivery.timer); delivery.timer = 0; }
+    delivery.byId = {}; delivery.summary = null;
+    renderDelivery();
+  }
+  function heardInfo(status) {
+    switch (status) {
+      case 'heard': return { cls: 'ok', txt: t('HeardYes') };
+      case 'silent': return { cls: 'warn', txt: t('HeardSilent') };
+      case 'waiting': return { cls: 'warn', txt: t('HeardWaiting') };
+      case 'novoice': return { cls: 'bad', txt: t('HeardNoVoice') };
+      default: return { cls: 'bad', txt: t('HeardNo') };
+    }
+  }
+  function renderDelivery() {
+    var els = document.querySelectorAll('[data-heard]');
+    for (var i = 0; i < els.length; i++) {
+      var h = delivery.byId[parseInt(els[i].getAttribute('data-heard'), 10)];
+      if (!h) { if (!els[i].hidden) els[i].hidden = true; continue; }
+      var info = heardInfo(h.status);
+      var cls = 'heard ' + info.cls;
+      if (els[i].className !== cls) els[i].className = cls;
+      if (els[i].textContent !== info.txt) els[i].textContent = info.txt;
+      els[i].title = h.error || (h.levelDb != null ? (h.levelDb + ' dBFS') : '');
+      els[i].hidden = false;
+    }
+    var sum = $('heard-sum');
+    if (!sum) return;
+    var s = delivery.summary;
+    if (!s || !s.total) { sum.textContent = ''; sum.className = 'heard-sum'; return; }
+    sum.textContent = t('HeardSummary', s.heard, s.total);
+    sum.className = 'heard-sum ' + (s.heard === s.total ? 'ok' : (s.heard ? '' : 'bad'));
   }
 
   // ---- talk (PTT) -----------------------------------------------------------------------------
@@ -384,6 +555,7 @@
     setTrackEnabled(true);
     applyHalfDuplex();
     updateDynamic();
+    deliveryStart();
     var body = { operator: opName, target: mine.target };
     chain = chain.then(function () { return api('POST', '/api/voice/ptt/start', body, 8000); }).then(function (r) {
       if (talk !== mine) {
@@ -411,6 +583,7 @@
     setTrackEnabled(false);
     applyHalfDuplex();
     updateDynamic();
+    deliveryClear();
     sendStop(mine.target);
     delayedStop(mine.target);
     if (pendingRender) { pendingRender = false; renderAll(); }
@@ -433,6 +606,7 @@
     setTrackEnabled(false);
     applyHalfDuplex();
     updateDynamic();
+    deliveryClear();
     sendStop(cur.target);
   }
 
@@ -718,7 +892,9 @@
     if (!l.want) return;
     listenTeardownMedia(l);
     l.retryN = (l.retryN || 0) + 1;
-    var delay = l.retryN <= 12 ? 1500 : 5000;
+    // Quick first retries: the server answers once the path is published, so a miss is usually a
+    // few hundred ms early; then the old pace for a publisher that really takes time.
+    var delay = l.retryN <= 5 ? 300 : (l.retryN <= 15 ? 1500 : 5000);
     l.retryTimer = setTimeout(function () { if (l.want && listens[hid] === l) listenConnect(hid, l); }, delay);
   }
 
@@ -732,6 +908,8 @@
     pc.addTransceiver('audio', { direction: 'recvonly' });
     pc.ontrack = function (evt) {
       if (my !== l.seq) return;
+      // Smallest browser jitter buffer: a LAN stream needs almost none, and the default adds delay.
+      try { if (evt.receiver) { if ('jitterBufferTarget' in evt.receiver) evt.receiver.jitterBufferTarget = 0; if ('playoutDelayHint' in evt.receiver) evt.receiver.playoutDelayHint = 0; } } catch (e) {}
       var stream = (evt.streams && evt.streams[0]) ? evt.streams[0] : new MediaStream([evt.track]);
       if (!l.audio) { l.audio = new Audio(); l.audio.autoplay = true; l.audio.setAttribute('playsinline', ''); }
       l.audio.srcObject = stream;
@@ -972,6 +1150,7 @@
       '<div class="tile-top">' +
         '<span class="odot" data-odot="' + esc(toDisplayName(h.name)) + '" title="' + esc(t('OnlineNo')) + '"></span>' +
         '<div class="grip" data-grip title="' + esc(t('GripTitle')) + '"><span class="gh">' + ICON_GRIP + '</span><span class="hname">' + nm + '</span></div>' +
+        '<span class="heard" data-heard="' + h.id + '" hidden></span>' +
         '<button type="button" class="icon-btn" data-menu aria-haspopup="true" aria-expanded="false" aria-label="' + esc(t('TileMenu')) + ': ' + nm + '" title="' + esc(t('TileMenu')) + '">&#8942;</button>' +
       '</div>' +
       '<div class="tile-actions">' +
@@ -1092,6 +1271,8 @@
       if (tx && tx.textContent !== txt) tx.textContent = txt;
     }
     renderStatus();
+    renderMicMeter(micMeter.level);
+    renderDelivery();
   }
 
   function fmtElapsed(s) {
@@ -1340,6 +1521,8 @@
   function applyStaticTexts() {
     var els = document.querySelectorAll('[data-t]');
     for (var i = 0; i < els.length; i++) els[i].textContent = t(els[i].getAttribute('data-t'));
+    var tts = document.querySelectorAll('[data-t-title]');
+    for (var ti = 0; ti < tts.length; ti++) { var tx = t(tts[ti].getAttribute('data-t-title')); tts[ti].title = tx; tts[ti].setAttribute('aria-label', tx); }
     $('page-title').textContent = t('PageTitle');
     document.title = t('PageTitle') + ' - VR Headset Manager';
     $('op-name').setAttribute('placeholder', t('OperatorPlaceholder'));
@@ -1356,6 +1539,7 @@
     Object.keys(listens).forEach(function (k) { listenStopLocal(parseInt(k, 10)); });
     applyHalfDuplex();
     updateDynamic();
+    deliveryClear();
     // The emergency stop goes out at once, and once more through the talk chain: a start still in flight
     // is then followed by a stop-all even when the server handled the two requests out of order.
     chain = chain.then(function () { return api('POST', '/api/voice/stop-all', {}, 15000); }).catch(function () {});
@@ -1380,6 +1564,8 @@
 
     $('btn-mic').addEventListener('click', function () { if (mic.wantLive) micDisable(); else micEnable(); });
     $('btn-stopall').addEventListener('click', stopAll);
+    $('mic-device').addEventListener('change', onMicDeviceChange);
+    fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
     $('chk-halfduplex').checked = lsGet('vrhm-talk-halfduplex') !== '0';
     $('chk-halfduplex').addEventListener('change', function () { lsSet('vrhm-talk-halfduplex', this.checked ? '1' : '0'); applyHalfDuplex(); });
