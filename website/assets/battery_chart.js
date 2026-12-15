@@ -97,7 +97,7 @@
   };
 
   /* Haptic accessories (OpenHaptic Bridge) are not a fixed key: each paired device records
-   * under 'acc:<accessory id>' (migration 012). They share one definition, built on demand,
+   * under 'acc:<accessory id>' (migration 013). They share one definition, built on demand,
    * and only the label differs - so they never appear in metricKeys() and the metric
    * dropdown adds the open one itself. */
   var ACC_PREFIX = 'acc:';

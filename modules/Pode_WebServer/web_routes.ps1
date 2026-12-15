@@ -286,7 +286,9 @@ function Send-JsonResponse {
         $Body = $null,
         [int]$StatusCode = 200,
         [string]$Raw = $null,
-        [int]$Depth = 6
+        [int]$Depth = 6,
+        # Leave Access-Control-Allow-Origin out (the firewall routes: no other site may read them).
+        [switch]$NoCors
     )
     try {
         $json = if ($Raw) { $Raw } else { ConvertTo-Json -InputObject $Body -Compress -Depth $Depth }
@@ -295,7 +297,7 @@ function Send-JsonResponse {
 
         $Response.StatusCode      = $StatusCode
         $Response.ContentType     = 'application/json; charset=utf-8'
-        $Response.Headers.Add('Access-Control-Allow-Origin', '*')
+        if (-not $NoCors) { $Response.Headers.Add('Access-Control-Allow-Origin', '*') }
         $Response.ContentLength64 = $bytes.Length
         Write-HttpBody -Response $Response -Bytes $bytes
     } catch {
@@ -468,6 +470,10 @@ function Get-PublishedUsbSnapshot {
 # anything else is 'fast' (inline). The default is deliberately fast, so a route added without
 # thinking about it keeps the pre-lane behaviour instead of queueing behind a download.
 $script:SlowRoutes = @{
+    '/api/voice/listen'                  = $true   # starts scrcpy + ffmpeg (about 5 s to first audio)
+    '/api/voice/delivery'                = $true   # GET /voice/status of each target headset (parallel, <= 800 ms)
+    '/api/firewall/blocks'               = $true   # GET: bulk read of the firewall rules through CIM (1-2 s on a cache miss)
+    '/api/firewall/blocks/remove'        = $true   # POST: Remove-NetFirewallRule per rule + a fresh read
     '/api/browse-folder'                 = $true   # FolderBrowserDialog: waits for a human
     '/api/ffmpeg-update'                 = $true   # GitHub download + unzip
     '/api/mediamtx-update'               = $true
@@ -533,6 +539,10 @@ $script:PriorityRoutes = @{
     '/api/restartwebserver' = $true
     '/api/stop-scrcpy'     = $true   # the kill button
     '/api/stop-scrcpy-all' = $true
+    '/api/voice/ptt/start' = $true   # operator push to talk: must not queue behind slow work
+    '/api/voice/ptt/stop'  = $true
+    '/api/voice/remote-ptt' = $true  # Stream Deck key down / up for a Talk page (one small kv write)
+    '/api/voice/stop-all'  = $true   # emergency stop of every voice session
 }
 
 # Paths after which config\config.json may have changed and Get-Config re-ran in the runspace
@@ -840,6 +850,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/logs/bundle/file',                  'Invoke-RouteLogsBundleFile')
     ,@('GET',   '/api/logs/search',                       'Invoke-RouteLogsSearch')
     ,@('GET',   '/api/logs',                              'Invoke-RouteLogs')
+    ,@('GET',   '/api/firewall/blocks',                   'Invoke-RouteFirewallBlocksGet')
+    ,@('POST',  '/api/firewall/blocks/remove',            'Invoke-RouteFirewallBlocksRemove')
     ,@('GET',   '/api/version',                           'Invoke-RouteVersion')
     ,@('GET',   '/api/appinfo',                           'Invoke-RouteAppinfo')
     ,@('GET',   '/api/appnames',                          'Invoke-RouteAppnames')
@@ -874,6 +886,21 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/scrcpy-switch-version',             'Invoke-RouteScrcpySwitchVersion')
     ,@('POST',  '/api/scrcpy-update',                     'Invoke-RouteScrcpyUpdate')
     ,@('GET',   '/api/timer',                             'Invoke-RouteTimer')
+    ,@('GET',   '/api/voice/groups',                      'Invoke-RouteVoiceGroupsGet')
+    ,@('POST',  '/api/voice/groups',                      'Invoke-RouteVoiceGroupsPost')
+    ,@('POST',  '/api/voice/groups/delete',               'Invoke-RouteVoiceGroupsDelete')
+    ,@('POST',  '/api/voice/groups/members',              'Invoke-RouteVoiceGroupsMembers')
+    ,@('POST',  '/api/voice/groups/member',               'Invoke-RouteVoiceGroupsMember')
+    ,@('POST',  '/api/voice/ptt/start',                   'Invoke-RouteVoicePttStart')
+    ,@('POST',  '/api/voice/ptt/stop',                    'Invoke-RouteVoicePttStop')
+    ,@('POST',  '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttPost')
+    ,@('GET',   '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttGet')
+    ,@('POST',  '/api/voice/stop-all',                    'Invoke-RouteVoiceStopAll')
+    ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
+    ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
+    ,@('GET',   '/api/voice/delivery',                    'Invoke-RouteVoiceDelivery')
+    ,@('GET',   '/api/voice/config',                      'Invoke-RouteVoiceConfig')
+    ,@('GET',   '/api/voice/ca.crt',                      'Invoke-RouteVoiceCaCertificate')
 )) { $script:RouteTable[$routeRow[0] + ' ' + $routeRow[1]] = $routeRow[2] }
 
 # Prefix routes, tried in this order after an exact miss. Method '' = any verb. Each entry
@@ -922,9 +949,12 @@ function Invoke-RouteCorsPreflight {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
 
-    $response.Headers.Add('Access-Control-Allow-Origin', '*')
-    $response.Headers.Add('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-    $response.Headers.Add('Access-Control-Allow-Headers', 'Content-Type')
+    # The firewall routes grant no cross-origin access at all: a bare 204, no CORS headers.
+    if ($Context.Request.Url.LocalPath -notlike '/api/firewall/*') {
+        $response.Headers.Add('Access-Control-Allow-Origin', '*')
+        $response.Headers.Add('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        $response.Headers.Add('Access-Control-Allow-Headers', 'Content-Type')
+    }
     $response.StatusCode = 204
     Close-HttpResponse -Response $response
     return
@@ -955,6 +985,7 @@ foreach ($routeFileName in @(
     'routes_binaries.ps1'
     'routes_timer.ps1'
     'routes_system.ps1'
+    'routes_voice.ps1'
     'routes_static.ps1'
 )) {
     $routeFilePath = Join-Path (Join-Path $PSScriptRoot 'routes') $routeFileName

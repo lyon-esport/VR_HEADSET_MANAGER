@@ -2097,7 +2097,7 @@ function Start-VRMonitor {
                         } catch {
                             Write-Log ("VRMonitor: live status write failed - " + $_.Exception.Message) -Level WARNING
                         }
-                        # Haptic accessories live in their own table (migration 012); only changed sets are written.
+                        # Haptic accessories live in their own table (migration 013); only changed sets are written.
                         Sync-HeadsetAccessories -Infos $knownHeadsetsInfo
 
                         # Own guard: an overlay write failure must not skip the kiosk snapshot below.

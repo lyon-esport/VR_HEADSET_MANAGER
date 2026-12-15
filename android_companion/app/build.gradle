@@ -14,8 +14,8 @@ android {
         applicationId "com.vrheadsetmanager.companion"
         minSdk 29
         targetSdk 34
-        versionCode 17
-        versionName "1.5.0"
+        versionCode 21
+        versionName "1.7.0"
     }
 
     buildFeatures {

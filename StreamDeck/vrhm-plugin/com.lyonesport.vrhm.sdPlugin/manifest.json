@@ -65,6 +65,15 @@
 			"PropertyInspectorPath": "ui/setting.html",
 			"Controllers": ["Keypad"],
 			"States": [{ "Image": "imgs/actions/setting/key", "ShowTitle": false }]
+		},
+		{
+			"Name": "Push to talk",
+			"UUID": "com.lyonesport.vrhm.ptt",
+			"Icon": "imgs/actions/ptt/icon",
+			"Tooltip": "Talk to all headsets, a group or one headset through the VRHM Talk page of an operator station. Hold the key to talk (or latch).",
+			"PropertyInspectorPath": "ui/ptt.html",
+			"Controllers": ["Keypad"],
+			"States": [{ "Image": "imgs/actions/ptt/key", "ShowTitle": false }]
 		}
 	],
 	"Profiles": [

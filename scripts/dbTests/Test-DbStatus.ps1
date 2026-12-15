@@ -54,7 +54,7 @@ function Get-HeadsetSitePath          { param($Name, $Kind) return (Join-Path $g
 # Only for Get-HeadsetInfosCsvColumn, the single source of truth for the status
 # column set. Dot-sourcing defines functions; nothing here starts the monitor.
 . (Join-Path $modulesRoot 'headsets_monitoring.ps1')
-# Set-HeadsetAccessories / Get-HeadsetAccessories (haptic accessories, migration 012).
+# Set-HeadsetAccessories / Get-HeadsetAccessories (haptic accessories, migration 013).
 . (Join-Path $modulesRoot 'openhaptic_bridge.ps1')
 
 function New-StatusSandbox {

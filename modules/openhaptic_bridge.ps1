@@ -3,7 +3,7 @@
 # Haptic accessories (bHaptics vest and sleeves, ProTube ProVolver...) paired to a
 # headset, read from the OpenHaptic Bridge (OHB) app running on it: normalisation,
 # ADB-forwarded read (fallback when the companion push does not carry them),
-# storage in headset_accessory (migration 012) and the web-facing lists.
+# storage in headset_accessory (migration 013) and the web-facing lists.
 # OHB listens on 127.0.0.1:47812 of the headset; GET /v1/devices needs no token.
 # Semantics per headset: $null = OHB unreachable (not installed / not running),
 # @() = OHB running with nothing paired, list = one entry per accessory.

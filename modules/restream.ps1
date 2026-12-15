@@ -372,11 +372,11 @@ function Sync-RestreamPaths {
     # Remove paths for headsets that no longer exist in the known headsets list.
     # Never remove what this sync does not own: the YAML's catch-all ('all_others', or any
     # '~regex' path) and the recording preview paths (playback_<token>, ADR-0029), which
-    # recordings_playback.ps1 adds and removes itself. Deleting 'all_others' here made every
+    # recordings_playback.ps1 adds and removes itself, and the push-to-talk audio paths (ptt/*, mic/*, voice_ptt.ps1). Deleting 'all_others' here made every
     # path that is not a headset name refused with "path is not configured".
     $expectedPaths = $headsets | ForEach-Object { ConvertTo-RestreamPathName -HeadsetName $_.Name }
     foreach ($path in $currentPaths) {
-        if ($path -eq 'all_others' -or $path -eq 'all' -or $path -like '~*' -or $path -like 'playback_*') { continue }
+        if ($path -eq 'all_others' -or $path -eq 'all' -or $path -like '~*' -or $path -like 'playback_*' -or $path -like 'ptt/*' -or $path -like 'mic/*') { continue }
         if ($path -notin $expectedPaths) { Remove-RestreamPath -PathName $path }
     }
 }
@@ -558,7 +558,7 @@ function Get-ExternalStreams {
         foreach ($name in @($states.Keys)) {
             $n = [string]$name
             if ($headsetPaths.ContainsKey($n.ToLower())) { continue }
-            if ($n -like 'playback_*' -or $n -eq 'all' -or $n -eq 'all_others' -or $n.StartsWith('~')) { continue }
+            if ($n -like 'playback_*' -or $n -like 'ptt/*' -or $n -like 'mic/*' -or $n -eq 'all' -or $n -eq 'all_others' -or $n.StartsWith('~')) { continue }
             $s = $states[$name]
             if (-not $s -or -not $s.Ready) { continue }
             $list.Add(@{

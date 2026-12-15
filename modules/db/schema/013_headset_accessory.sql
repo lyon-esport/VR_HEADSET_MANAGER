@@ -1,5 +1,5 @@
 -- ==================================================================
--- VR HEADSET MANAGER - haptic accessories (migration 012)
+-- VR HEADSET MANAGER - haptic accessories (migration 013)
 --
 -- The OpenHaptic Bridge (OHB) app on a headset lists the Bluetooth haptic
 -- accessories paired to it (bHaptics vest and sleeves, ProTube ProVolver...)

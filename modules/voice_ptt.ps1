@@ -1,0 +1,1537 @@
+###############################################################
+# voice_ptt.ps1
+# Push to talk: the operator talks to players (one headset, a group, everybody) and listens to
+# a player's headset microphone. Backend only: the web routes (routes_voice.ps1) and the console
+# menu (Show-SubMenu-Voice) are thin frontends over these functions. See docs\voice-ptt.md.
+#
+# Audio path:
+#   operator voice -> RTSP publish to mediamtx path ptt/op-<operator> (browser/WHIP elsewhere, or
+#   Start-VoicePcMicPush / Send-VoiceTestTone here) -> each headset Companion plays that path
+#   (POST /voice/play) -> POST /voice/stop ends it.
+#   player voice   -> scrcpy audio-only mic capture -> pipe bridge -> ffmpeg -> mediamtx path
+#   mic/<headset path name> (Start-VoiceListen).
+#
+# Cross-process state (web server, VRMonitor, console) lives in app_kv 'voice_state'.
+# Groups live in the voice_groups / voice_group_members tables (migration 012).
+# Requires: database.ps1, companion_api.ps1 (Invoke-CompanionPostMany), restream.ps1,
+#           scrcpy_launcher.ps1 (pipe bridge, Start-FfmpegAudioPush), headsets_manager.ps1.
+# No code runs at dot-source time. ASCII only.
+###############################################################
+
+# ---- constants -------------------------------------------------------------------------------
+$script:VoiceStateKey            = 'voice_state'   # app_kv key of the cross-process state document
+$script:VoiceGroupNameMaxLen     = 40              # characters, after trimming
+$script:VoiceGroupColorPattern   = '^#[0-9a-fA-F]{6}\z'   # \z, not $: $ would accept a trailing newline
+$script:VoiceGroupColorDefault   = '#3b82f6'
+$script:VoiceOperatorDefault     = 'operator'      # operator name when none is given
+$script:VoiceOperatorPathPrefix  = 'ptt/op-'       # mediamtx path of an operator voice
+$script:VoiceOperatorSafeMaxLen  = 32              # characters of the operator part of the path
+$script:VoiceConsoleOperator     = 'console'       # operator name used by the console and the test tone
+$script:VoiceMicPathPrefix       = 'mic/'          # mediamtx path of a headset microphone
+$script:VoicePttMaxTalkSec       = 600             # an operator entry older than this is stale (10 min)
+$script:VoiceOperatorSafetyNetSec = 660            # operator entry this old is dropped by maintenance (and its headsets stopped): the Companion ends a talk by itself after maxTalkSec (600 s)
+$script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
+$script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
+$script:VoiceRemoteMaxAgeSec     = 30              # a remote command older than this is dropped
+$script:VoiceRemotePageTtlSec     = 10              # a Talk page not seen for this long no longer counts for its operator
+$script:VoiceRemotePageRefreshSec = 4               # a page registers itself at most this often
+$script:VoiceListenClaimSec      = 60             # a 'starting' listen claim older than this is stale
+$script:VoiceStartToleranceTicks = 20000000        # process start time match tolerance (2 s)
+$script:VoiceListenDataWaitMs    = 15000           # first mic data arrives ~5 s after scrcpy starts
+$script:VoiceListenReadyWaitMs   = 2000            # wait for mediamtx to list mic/<headset> as published (ffmpeg exit ends it)
+$script:VoiceListenStopWaitMs    = 3000            # wait for ffmpeg to finish its file after scrcpy ends
+$script:VoiceToneFrequencyHz     = 1000            # test tone
+$script:VoiceToneDefaultSec      = 5
+$script:VoiceToneMaxSec          = 60
+$script:VoicePathReadyWaitMs     = 3000            # wait for the operator path to be published
+$script:VoiceOpusBitrate         = '32k'           # operator voice encode (mono speech)
+$script:VoiceOpusRate            = '48000'
+$script:VoiceDshowBufferMs       = '50'            # DirectShow capture buffer (low latency)
+$script:VoiceDeviceListTimeoutMs = 8000
+$script:VoiceDeliveryTimeoutMs   = 800             # GET /voice/status of each target while talking (polled ~every 500 ms)
+$script:VoiceDeliveryFreshMs     = 1000            # a packet older than this: the headset is not receiving the voice
+$script:VoiceHeardLevelDb        = -45             # Companion output peak (dBFS) above which the voice counts as heard
+$script:VoiceDeliveryRetrySec    = 5               # a headset that did not answer is asked again only after this (keeps the poll short)
+$script:VoiceDeliveryDown        = @{}             # headset id -> time before which it is not asked again (this process)
+
+# Defaults of the PTT.* settings, used when a process never ran Get-Config (the loader already
+# applies the same defaults and clamps). Name = key under PTT in config.json.
+$script:VoiceSettingDefaults = @{
+    enabled                  = $true
+    chime                    = $true
+    duck                     = $true
+    duck_level               = 30
+    operator_voice_in_stream = $false
+    record_player_answers    = $false
+    latch_mode               = $false
+    hotkey                   = 'Space'
+    transport                = 'tcp'
+    jitter_ms                = 40
+    companion_timeout_ms     = 1500
+}
+
+# Local (this process only) handles of the listen sessions and PC mic pushes, so a stop in the
+# same process can also release the pipe bridge and the stderr writer. Other processes use pids.
+$script:VoiceListenLocal = @{}
+$script:VoicePushLocal   = @{}
+
+
+# ---- small helpers ---------------------------------------------------------------------------
+
+# Operator text from the nested $msg.Voice group, with an English fallback for runspaces that
+# never loaded the translations. Example: Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled'
+function Get-VoiceText {
+    param([Parameter(Mandatory)][string]$Key, [string]$Fallback = '')
+    if (-not (Get-Command Get-MessageString -ErrorAction SilentlyContinue)) { return $Fallback }
+    return [string](Get-MessageString -Key ("Voice.{0}" -f $Key) -Fallback $Fallback)
+}
+
+# The Talk page texts: every string of the Voice.Talk translation group as one flat map
+# (key -> text) in the language of the app. Empty map when the translations are not loaded; the
+# page then keeps its own English texts. Example: (Get-VoiceTalkTexts)['Title']
+function Get-VoiceTalkTexts {
+    $texts = [ordered]@{}
+    try {
+        $node = $global:msg
+        foreach ($part in @('Voice', 'Talk')) {
+            if ($null -eq $node) { break }
+            if ($node -is [hashtable]) { $node = if ($node.ContainsKey($part)) { $node[$part] } else { $null } }
+            else { $p = $node.PSObject.Properties[$part]; $node = if ($p) { $p.Value } else { $null } }
+        }
+        if ($node -is [hashtable]) {
+            foreach ($k in @($node.Keys | Sort-Object)) {
+                if ($node[$k] -is [string] -and $node[$k] -ne '') { $texts[[string]$k] = [string]$node[$k] }
+            }
+        } elseif ($node -is [PSCustomObject]) {
+            foreach ($p in @($node.PSObject.Properties | Sort-Object Name)) {
+                if ($p.Value -is [string] -and $p.Value -ne '') { $texts[[string]$p.Name] = [string]$p.Value }
+            }
+        }
+    } catch { }
+    return $texts
+}
+
+# One PTT.* setting: the $global:PTT_<name> loaded by Get-Config, else the module default.
+# Example: Get-VoiceSetting -Name 'companion_timeout_ms'   # -> 1500
+function Get-VoiceSetting {
+    param([Parameter(Mandatory)][string]$Name)
+    $g = Get-Variable -Name ("PTT_{0}" -f $Name) -Scope Global -ErrorAction SilentlyContinue
+    if ($g -and $null -ne $g.Value) { return $g.Value }
+    return $script:VoiceSettingDefaults[$Name]
+}
+
+# The PTT settings as one object (for the web config route and the Talk page).
+# Example: (Get-VoiceSettings).duckLevel
+function Get-VoiceSettings {
+    return [ordered]@{
+        enabled               = [bool](Get-VoiceSetting -Name 'enabled')
+        chime                 = [bool](Get-VoiceSetting -Name 'chime')
+        duck                  = [bool](Get-VoiceSetting -Name 'duck')
+        duckLevel             = [int](Get-VoiceSetting -Name 'duck_level')
+        operatorVoiceInStream = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
+        recordPlayerAnswers   = [bool](Get-VoiceSetting -Name 'record_player_answers')
+        latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
+        hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
+        transport             = [string](Get-VoiceSetting -Name 'transport')
+        jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
+        companionTimeoutMs    = [int](Get-VoiceSetting -Name 'companion_timeout_ms')
+    }
+}
+
+# UTC timestamp text stored in the state document. Example: Get-VoiceNowText   # -> 2026-12-13T10:15:00Z
+function Get-VoiceNowText {
+    return [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# Seconds since a Get-VoiceNowText stamp; a large value when the stamp cannot be read (so the
+# entry reads as stale). Example: Get-VoiceAgeSec -Stamp '2026-12-13T10:15:00Z'
+function Get-VoiceAgeSec {
+    param([string]$Stamp)
+    try {
+        $t = [datetime]::Parse($Stamp, [System.Globalization.CultureInfo]::InvariantCulture,
+            ([System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal))
+        return [int][Math]::Max(0, ([datetime]::UtcNow - $t).TotalSeconds)
+    } catch { return [int]::MaxValue }
+}
+
+# Converts an operator name to its mediamtx path 'ptt/op-<safe>': accents dropped, lowercase,
+# only a-z 0-9 and '-', at most 32 characters, 'operator' when nothing is left.
+# Example: ConvertTo-VoiceOperatorPath -Operator 'Manu D.'   # -> ptt/op-manu-d
+function ConvertTo-VoiceOperatorPath {
+    param([string]$Operator = '')
+    $s = [string]$Operator
+    try {
+        $decomposed = $s.Normalize([System.Text.NormalizationForm]::FormD)
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($ch in $decomposed.ToCharArray()) {
+            if ([System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($ch) -ne [System.Globalization.UnicodeCategory]::NonSpacingMark) { [void]$sb.Append($ch) }
+        }
+        $s = $sb.ToString()
+    } catch { }
+    $s = ($s.ToLowerInvariant() -replace '[^a-z0-9-]+', '-') -replace '-{2,}', '-'
+    $s = $s.Trim('-')
+    if ($s.Length -gt $script:VoiceOperatorSafeMaxLen) { $s = $s.Substring(0, $script:VoiceOperatorSafeMaxLen).Trim('-') }
+    if (-not $s) { $s = $script:VoiceOperatorDefault }
+    return ($script:VoiceOperatorPathPrefix + $s)
+}
+
+# The mediamtx path prefix of every headset microphone ('mic/'). Example: Get-VoiceMicPathPrefix
+function Get-VoiceMicPathPrefix {
+    return $script:VoiceMicPathPrefix
+}
+
+# The mediamtx path of a headset microphone: 'mic/<restream path name>'.
+# Example: Get-VoiceMicPath -HeadsetName 'Quest 3 Manu'   # -> mic/quest_3_manu
+function Get-VoiceMicPath {
+    param([Parameter(Mandatory)][string]$HeadsetName)
+    return ($script:VoiceMicPathPrefix + (ConvertTo-RestreamPathName -HeadsetName $HeadsetName))
+}
+
+# $true for a group name of 1 to 40 characters (after trimming) without control characters.
+# Example: Test-VoiceGroupName -Name 'Team red'   # -> $true
+function Test-VoiceGroupName {
+    param([string]$Name)
+    if ($null -eq $Name) { return $false }
+    $n = $Name.Trim()
+    if ($n.Length -lt 1 -or $n.Length -gt $script:VoiceGroupNameMaxLen) { return $false }
+    if ($n -match '[\x00-\x1F\x7F]') { return $false }
+    return $true
+}
+
+# $true for a '#rrggbb' colour. Example: Test-VoiceGroupColor -Color '#3b82f6'   # -> $true
+function Test-VoiceGroupColor {
+    param([string]$Color)
+    if ($null -eq $Color) { return $false }
+    return ($Color -match $script:VoiceGroupColorPattern)
+}
+
+# Registry row (ID, Name, IPAddress) -> @{ Id; Name; Ip }, or $null when the headset has no real
+# address (placeholder 127.0.0.x or empty). Example: ConvertTo-VoiceTargetRow -Row $headsetRow
+function ConvertTo-VoiceTargetRow {
+    param($Row)
+    if (-not $Row) { return $null }
+    $ip = [string]$Row.IPAddress
+    $unknown = $false
+    if (Get-Command Test-UnknownIp -ErrorAction SilentlyContinue) { $unknown = [bool](Test-UnknownIp -IPAddress $ip) }
+    elseif (-not $ip.Trim()) { $unknown = $true }
+    if ($unknown) { return $null }
+    return [PSCustomObject]@{ Id = [int]$Row.ID; Name = [string]$Row.Name; Ip = $ip }
+}
+
+
+# ---- groups ----------------------------------------------------------------------------------
+
+# All voice groups in display order with their members:
+# @{ Id; Name; Color; SortOrder; HeadsetIds; Headsets = @(@{ Id; Name }) }. Wrap in @().
+# Example: @(Get-VoiceGroups) | ForEach-Object { '{0}: {1}' -f $_.Name, ($_.HeadsetIds -join ',') }
+function Get-VoiceGroups {
+    $groups  = @(Invoke-DbQuery -Name 'voice_groups.list')
+    $members = @(Invoke-DbQuery -Name 'voice_group_members.list')
+    $byGroup = @{}
+    foreach ($m in $members) {
+        $gid = [string][int]$m.group_id
+        if (-not $byGroup.ContainsKey($gid)) { $byGroup[$gid] = New-Object System.Collections.Generic.List[object] }
+        $byGroup[$gid].Add([PSCustomObject]@{ Id = [int]$m.headset_id; Name = [string]$m.headset_name })
+    }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($g in $groups) {
+        $gid = [string][int]$g.id
+        $list = if ($byGroup.ContainsKey($gid)) { $byGroup[$gid].ToArray() } else { @() }
+        $out.Add([PSCustomObject]@{
+            Id         = [int]$g.id
+            Name       = [string]$g.name
+            Color      = [string]$g.color
+            SortOrder  = [int]$g.sort_order
+            HeadsetIds = @($list | ForEach-Object { $_.Id })
+            Headsets   = $list
+        })
+    }
+    return $out.ToArray()
+}
+
+# Creates a voice group. Returns @{ Ok; Id; Error }.
+# Example: New-VoiceGroup -Name 'Team red' -Color '#ef4444'
+function New-VoiceGroup {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Name,
+        [string]$Color = $script:VoiceGroupColorDefault
+    )
+    $n = ([string]$Name).Trim()
+    if (-not (Test-VoiceGroupName -Name $n)) {
+        return @{ Ok = $false; Id = 0; Error = (Get-VoiceText -Key 'GroupNameInvalid' -Fallback 'The group name must be 1 to 40 characters.') }
+    }
+    if (-not (Test-VoiceGroupColor -Color $Color)) {
+        return @{ Ok = $false; Id = 0; Error = (Get-VoiceText -Key 'GroupColorInvalid' -Fallback 'The group colour must look like #3b82f6.') }
+    }
+    try {
+        if (@(Invoke-DbQuery -Name 'voice_groups.find_by_name' -Parameters @{ name = $n }).Count -gt 0) {
+            return @{ Ok = $false; Id = 0; Error = (Get-VoiceText -Key 'GroupExists' -Fallback 'A group with this name already exists.') }
+        }
+        $next = [int](Invoke-DbScalar -Name 'voice_groups.next_sort')
+        Invoke-DbNonQuery -Name 'voice_groups.insert' -Parameters @{ name = $n; color = $Color.ToLowerInvariant(); sort_order = $next } | Out-Null
+        $row = @(Invoke-DbQuery -Name 'voice_groups.find_by_name' -Parameters @{ name = $n }) | Select-Object -First 1
+        Write-Log ("Voice group '{0}' created" -f $n) -Level INFO
+        return @{ Ok = $true; Id = [int]$row.id; Error = '' }
+    } catch {
+        Write-Log ("New-VoiceGroup failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Id = 0; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Changes the name, colour and/or display order of a group (only the given parameters change).
+# Returns @{ Ok; Error }. Example: Set-VoiceGroup -Id 2 -Name 'Team blue' -Color '#3b82f6'
+function Set-VoiceGroup {
+    param(
+        [Parameter(Mandatory)][int]$Id,
+        [string]$Name,
+        [string]$Color,
+        [int]$SortOrder
+    )
+    try {
+        $cur = @(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $Id }) | Select-Object -First 1
+        if (-not $cur) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') } }
+        $newName  = if ($PSBoundParameters.ContainsKey('Name'))  { ([string]$Name).Trim() } else { [string]$cur.name }
+        $newColor = if ($PSBoundParameters.ContainsKey('Color')) { [string]$Color } else { [string]$cur.color }
+        $newSort  = if ($PSBoundParameters.ContainsKey('SortOrder')) { [int]$SortOrder } else { [int]$cur.sort_order }
+        if (-not (Test-VoiceGroupName -Name $newName)) {
+            return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupNameInvalid' -Fallback 'The group name must be 1 to 40 characters.') }
+        }
+        if (-not (Test-VoiceGroupColor -Color $newColor)) {
+            return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupColorInvalid' -Fallback 'The group colour must look like #3b82f6.') }
+        }
+        $other = @(Invoke-DbQuery -Name 'voice_groups.find_by_name' -Parameters @{ name = $newName }) | Select-Object -First 1
+        if ($other -and [int]$other.id -ne $Id) {
+            return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupExists' -Fallback 'A group with this name already exists.') }
+        }
+        Invoke-DbNonQuery -Name 'voice_groups.update' -Parameters @{ id = $Id; name = $newName; color = $newColor.ToLowerInvariant(); sort_order = $newSort } | Out-Null
+        return @{ Ok = $true; Error = '' }
+    } catch {
+        Write-Log ("Set-VoiceGroup failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Deletes a group (its member rows go by ON DELETE CASCADE). Returns @{ Ok; Error }.
+# Example: Remove-VoiceGroup -Id 2
+function Remove-VoiceGroup {
+    param([Parameter(Mandatory)][int]$Id)
+    try {
+        $cur = @(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $Id }) | Select-Object -First 1
+        if (-not $cur) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') } }
+        Invoke-DbNonQuery -Name 'voice_groups.delete' -Parameters @{ id = $Id } | Out-Null
+        Write-Log ("Voice group '{0}' deleted" -f $cur.name) -Level INFO
+        return @{ Ok = $true; Error = '' }
+    } catch {
+        Write-Log ("Remove-VoiceGroup failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Replaces the member set of a group in one transaction. Ids of unknown headsets are ignored.
+# Returns @{ Ok; Count; Error }. Example: Set-VoiceGroupMembers -GroupId 2 -HeadsetIds @(1, 4, 7)
+function Set-VoiceGroupMembers {
+    param(
+        [Parameter(Mandatory)][int]$GroupId,
+        [AllowEmptyCollection()][int[]]$HeadsetIds = @()
+    )
+    try {
+        if (@(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $GroupId }).Count -eq 0) {
+            return @{ Ok = $false; Count = 0; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') }
+        }
+        $ids = @($HeadsetIds | Sort-Object -Unique)
+        $voiceGroupId = $GroupId
+        $voiceIds = $ids
+        Invoke-DbTransaction -Script {
+            Invoke-DbNonQuery -Name 'voice_group_members.clear' -Parameters @{ group_id = $voiceGroupId } | Out-Null
+            foreach ($hid in $voiceIds) {
+                Invoke-DbNonQuery -Name 'voice_group_members.add' -Parameters @{ group_id = $voiceGroupId; headset_id = [int]$hid } | Out-Null
+            }
+        } | Out-Null
+        $count = @(@(Get-VoiceGroups) | Where-Object { $_.Id -eq $GroupId } | ForEach-Object { $_.HeadsetIds }).Count
+        return @{ Ok = $true; Count = $count; Error = '' }
+    } catch {
+        Write-Log ("Set-VoiceGroupMembers failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Count = 0; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Adds one headset to a group (a headset may be in several groups). Returns @{ Ok; Error };
+# an unknown group or headset is refused. Example: Add-VoiceGroupMember -GroupId 2 -HeadsetId 5
+function Add-VoiceGroupMember {
+    param([Parameter(Mandatory)][int]$GroupId, [Parameter(Mandatory)][int]$HeadsetId)
+    try {
+        if (@(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $GroupId }).Count -eq 0) {
+            return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') }
+        }
+        $changed = [int](Invoke-DbNonQuery -Name 'voice_group_members.add' -Parameters @{ group_id = $GroupId; headset_id = $HeadsetId })
+        # 0 rows = already a member (fine) or an unknown headset (refused).
+        if ($changed -eq 0 -and @(Invoke-DbQuery -Name 'headsets.get_by_id' -Parameters @{ id = $HeadsetId }).Count -eq 0) {
+            return @{ Ok = $false; Error = (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.') }
+        }
+        return @{ Ok = $true; Error = '' }
+    } catch {
+        Write-Log ("Add-VoiceGroupMember failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Removes one headset from one group. Returns @{ Ok; Error }.
+# Example: Remove-VoiceGroupMember -GroupId 2 -HeadsetId 5
+function Remove-VoiceGroupMember {
+    param([Parameter(Mandatory)][int]$GroupId, [Parameter(Mandatory)][int]$HeadsetId)
+    try {
+        Invoke-DbNonQuery -Name 'voice_group_members.remove' -Parameters @{ group_id = $GroupId; headset_id = $HeadsetId } | Out-Null
+        return @{ Ok = $true; Error = '' }
+    } catch {
+        Write-Log ("Remove-VoiceGroupMember failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Error = [string]$_.Exception.Message }
+    }
+}
+
+
+# ---- target resolution -----------------------------------------------------------------------
+
+# The headsets a talk request addresses, as @(@{ Id; Name; Ip }) (headsets without a real
+# address are left out). -Type headset|group|all. -Headsets overrides the registry list (tests).
+# Wrap in @(). Example: @(Resolve-VoiceTarget -Type group -Id 2) | ForEach-Object { $_.Name }
+function Resolve-VoiceTarget {
+    param(
+        [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$Type,
+        [int]$Id = 0,
+        [array]$Headsets = $null
+    )
+    $rows = @()
+    switch ($Type) {
+        'group' {
+            $rows = @(Invoke-DbQuery -Name 'voice_group_members.targets' -Parameters @{ group_id = $Id })
+        }
+        'headset' {
+            $all = if ($null -ne $Headsets) { @($Headsets) } else { @(Get-KnownHeadsets) }
+            $rows = @($all | Where-Object { [string]$_.ID -eq [string]$Id })
+        }
+        default {
+            $rows = if ($null -ne $Headsets) { @($Headsets) } else { @(Get-KnownHeadsets) }
+        }
+    }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $rows) {
+        $t = ConvertTo-VoiceTargetRow -Row $r
+        if ($t) { $out.Add($t) }
+    }
+    return $out.ToArray()
+}
+
+# Display name of a talk target: the headset name, the group name, or 'All headsets'.
+# Example: Get-VoiceTargetLabel -Type group -Id 2
+function Get-VoiceTargetLabel {
+    param(
+        [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$Type,
+        [int]$Id = 0,
+        [array]$Rows = @()
+    )
+    switch ($Type) {
+        'all'   { return (Get-VoiceText -Key 'TargetAll' -Fallback 'All headsets') }
+        'group' {
+            $g = @(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $Id }) | Select-Object -First 1
+            if ($g) { return [string]$g.name }
+            return ('#{0}' -f $Id)
+        }
+        default {
+            $r = @($Rows) | Select-Object -First 1
+            if ($r) { return [string]$r.Name }
+            return ('#{0}' -f $Id)
+        }
+    }
+}
+
+
+# ---- cross-process state ---------------------------------------------------------------------
+
+# Reads the voice_state document as @{ epoch; operators; listens; pushes }; the three sections
+# are hashtables of hashtable entries keyed by operator path / headset id / operator path.
+# epoch counts emergency stops (see Stop-VoiceAll). Internal. Example: $s = Get-VoiceStateData; $s.listens.Count
+function Get-VoiceStateData {
+    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{} }
+    $raw = $null
+    try { $raw = Get-DbKeyValue -Key $script:VoiceStateKey } catch { $raw = $null }
+    if (-not $raw) { return $state }
+    if ($raw.PSObject.Properties['epoch'] -and $null -ne $raw.epoch) { $state.epoch = [int]$raw.epoch }
+    foreach ($section in @('operators', 'listens', 'pushes')) {
+        $prop = $raw.PSObject.Properties[$section]
+        if (-not $prop -or -not $prop.Value) { continue }
+        foreach ($p in $prop.Value.PSObject.Properties) {
+            $entry = @{}
+            foreach ($f in $p.Value.PSObject.Properties) { $entry[[string]$f.Name] = $f.Value }
+            $state[$section][[string]$p.Name] = $entry
+        }
+    }
+    return $state
+}
+
+# The emergency-stop counter of the voice state. A start reads it before it spawns or calls
+# anything and checks it again when it records its work; a change means Stop-VoiceAll ran in
+# between and the start must undo what it did. Example: $e0 = Get-VoiceEpoch
+function Get-VoiceEpoch {
+    return [int](Get-VoiceStateData).epoch
+}
+
+# Writes the voice_state document. Internal. Example: Save-VoiceStateData -State $s
+function Save-VoiceStateData {
+    param([Parameter(Mandatory)][hashtable]$State)
+    Set-DbKeyValue -Key $script:VoiceStateKey -Value $State -Depth 6
+}
+
+# Read-modify-write of the state in ONE transaction: -Edit receives the state hashtable and
+# mutates it. Two runspaces editing at once cannot lose each other's change. Internal.
+# Example: Edit-VoiceState -Edit { param($s) $s.listens.Remove('3') }
+function Edit-VoiceState {
+    param([Parameter(Mandatory)][scriptblock]$Edit)
+    $voiceEdit = $Edit
+    Invoke-DbTransaction -Script {
+        $voiceState = Get-VoiceStateData
+        & $voiceEdit $voiceState
+        Save-VoiceStateData -State $voiceState
+    } | Out-Null
+}
+
+# $true when a process with this id exists, carries this name and (when -StartTicks is given)
+# started at that time (UTC ticks, 2 s tolerance): guards against a recycled pid.
+# Example: Test-VoiceProcessAlive -ProcessId 4321 -Name 'ffmpeg' -StartTicks 639000000000000000
+function Test-VoiceProcessAlive {
+    param([int]$ProcessId, [string]$Name, [long]$StartTicks = 0)
+    if ($ProcessId -le 0) { return $false }
+    try {
+        $p = [System.Diagnostics.Process]::GetProcessById($ProcessId)
+        if ($p.HasExited) { return $false }
+        if ($Name -and ($p.ProcessName -ne $Name)) { return $false }
+        if ($StartTicks -gt 0) {
+            if ([Math]::Abs($p.StartTime.ToUniversalTime().Ticks - $StartTicks) -gt $script:VoiceStartToleranceTicks) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
+# Start time of a process as UTC ticks (0 when unreadable), stored next to each pid.
+# Example: Get-VoiceProcessStamp -Process $proc
+function Get-VoiceProcessStamp {
+    param($Process)
+    try { return [long]$Process.StartTime.ToUniversalTime().Ticks } catch { return [long]0 }
+}
+
+# Kills a process only when its name AND start time still match what was recorded. Never throws.
+# Example: Stop-VoiceProcess -ProcessId 4321 -Name 'scrcpy' -StartTicks 639000000000000000
+function Stop-VoiceProcess {
+    param([int]$ProcessId, [string]$Name, [long]$StartTicks = 0)
+    if (-not (Test-VoiceProcessAlive -ProcessId $ProcessId -Name $Name -StartTicks $StartTicks)) { return }
+    try { [System.Diagnostics.Process]::GetProcessById($ProcessId).Kill() } catch { }
+}
+
+# $true when a listen entry of the voice state is alive: a 'starting' claim whose owner process
+# lives and is younger than 60 s, or an active entry whose scrcpy AND ffmpeg processes live.
+# Example: Test-VoiceListenEntryAlive -Entry $state.listens['3']
+function Test-VoiceListenEntryAlive {
+    param($Entry)
+    if (-not $Entry) { return $false }
+    if ([string]$Entry['state'] -eq 'starting') {
+        if ((Get-VoiceAgeSec -Stamp ([string]$Entry.startedAt)) -gt $script:VoiceListenClaimSec) { return $false }
+        return (Test-VoiceProcessAlive -ProcessId ([int]$Entry['ownerPid']))
+    }
+    return ((Test-VoiceProcessAlive -ProcessId ([int]$Entry.scrcpyPid) -Name 'scrcpy' -StartTicks ([long]$Entry['scrcpyStart'])) -and
+            (Test-VoiceProcessAlive -ProcessId ([int]$Entry.ffmpegPid) -Name 'ffmpeg' -StartTicks ([long]$Entry['ffmpegStart'])))
+}
+
+# Current voice state, READ ONLY (no write, no kill; stale cleanup is Invoke-VoiceStateMaintenance):
+# operator sessions, live listens (State 'starting' or 'active') and live PC microphone pushes.
+# Returns @{ Operators; Listens; Pushes; MaxTalkSec } with PascalCase objects. Never throws.
+# Example: (Get-VoiceState).Operators | ForEach-Object { $_.Operator }
+function Get-VoiceState {
+    $result = @{ Operators = @(); Listens = @(); Pushes = @(); MaxTalkSec = $script:VoicePttMaxTalkSec }
+    try {
+        $state = Get-VoiceStateData
+        $result.Operators = @($state.operators.Keys | Sort-Object | ForEach-Object {
+            $e = $state.operators[$_]
+            [PSCustomObject]@{
+                Operator = [string]$e.operator; Path = [string]$e.path
+                TargetType = [string]$e.targetType; TargetId = [int]$e.targetId; TargetName = [string]$e.targetName
+                HeadsetIds = @(@($e.headsetIds) | ForEach-Object { [int]$_ })
+                StartedAt = [string]$e.startedAt; ElapsedSec = (Get-VoiceAgeSec -Stamp ([string]$e.startedAt))
+            }
+        })
+        $result.Listens = @($state.listens.Keys | Where-Object { Test-VoiceListenEntryAlive -Entry $state.listens[$_] } | Sort-Object { [int]$_ } | ForEach-Object {
+            $e = $state.listens[$_]
+            [PSCustomObject]@{
+                HeadsetId = [int]$e.headsetId; Name = [string]$e.name; MicPath = [string]$e.micPath
+                State = $(if ([string]$e['state'] -eq 'starting') { 'starting' } else { 'active' })
+                ScrcpyPid = [int]$e.scrcpyPid; FfmpegPid = [int]$e.ffmpegPid
+                StartedAt = [string]$e.startedAt; RecordFile = [string]$e.recordFile
+            }
+        })
+        $result.Pushes = @($state.pushes.Keys | Where-Object { Test-VoiceProcessAlive -ProcessId ([int]$state.pushes[$_].pid) -Name 'ffmpeg' -StartTicks ([long]$state.pushes[$_]['pidStart']) } | Sort-Object | ForEach-Object {
+            $e = $state.pushes[$_]
+            [PSCustomObject]@{ Operator = [string]$e.operator; Path = [string]$e.path; Pid = [int]$e.pid; Source = [string]$e.source; StartedAt = [string]$e.startedAt }
+        })
+    } catch {
+        Write-Log ("Get-VoiceState failed: {0}" -f $_.Exception.Message) -Level WARNING
+    }
+    return $result
+}
+
+# Stale-entry cleanup of the voice state (Get-VoiceState itself never writes). Dead listens
+# (a process gone, or a claim whose owner is gone) are stopped and removed, dead PC microphone
+# pushes removed, and an operator session older than the safety net is removed AFTER its
+# headsets were sent /voice/stop (660 s: the Companion ends a talk itself after 600 s). Called by every start, by stops and by the console menu.
+# Returns the number of entries removed. Never throws. Example: Invoke-VoiceStateMaintenance
+function Invoke-VoiceStateMaintenance {
+    $removed = 0
+    try {
+        $state = Get-VoiceStateData
+        $staleOps = @($state.operators.Keys | Where-Object { (Get-VoiceAgeSec -Stamp ([string]$state.operators[$_].startedAt)) -gt $script:VoiceOperatorSafetyNetSec })
+        $deadListens = @($state.listens.Keys | Where-Object { -not (Test-VoiceListenEntryAlive -Entry $state.listens[$_]) })
+        $deadPushes = @($state.pushes.Keys | Where-Object { -not (Test-VoiceProcessAlive -ProcessId ([int]$state.pushes[$_].pid) -Name 'ffmpeg' -StartTicks ([long]$state.pushes[$_]['pidStart'])) })
+        if ($staleOps.Count -eq 0 -and $deadListens.Count -eq 0 -and $deadPushes.Count -eq 0) { return 0 }
+        foreach ($k in $staleOps) {
+            $ids = @(@($state.operators[$k].headsetIds) | ForEach-Object { [int]$_ })
+            $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
+            [void](Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = [string]$k })
+            Write-Log ("Voice: operator session {0} older than {1} s stopped and removed" -f $k, $script:VoiceOperatorSafetyNetSec) -Level WARNING
+        }
+        foreach ($k in $deadListens) {
+            [void](Stop-VoiceListen -HeadsetId ([int]$k))
+            Write-Log ("Voice: listen on headset {0} ended (a process is gone) - entry removed" -f $k) -Level INFO
+        }
+        foreach ($k in $deadPushes) { [void](Stop-VoicePcMicPush -Path ([string]$k)) }
+        $voiceOps = $staleOps
+        Edit-VoiceState -Edit { param($s) foreach ($k in $voiceOps) { [void]$s.operators.Remove($k) } }
+        $removed = $staleOps.Count + $deadListens.Count + $deadPushes.Count
+    } catch {
+        Write-Log ("Invoke-VoiceStateMaintenance failed: {0}" -f $_.Exception.Message) -Level WARNING
+    }
+    return $removed
+}
+
+# Converts Invoke-CompanionPostMany results to the per-headset result objects
+# @{ headsetId; name; ok; error; ms}. Internal. Example: ConvertTo-VoiceResults -Raw $r -Rows $rows
+function ConvertTo-VoiceResults {
+    param([array]$Raw, [array]$Rows)
+    $names = @{}
+    foreach ($r in $Rows) { $names[[string]$r.Id] = [string]$r.Name }
+    return @(@($Raw) | ForEach-Object {
+        [ordered]@{
+            headsetId = [int]$_.Key
+            name      = [string]$names[[string]$_.Key]
+            ok        = [bool]$_.Ok
+            error     = (ConvertTo-VoiceCompanionError -Raw $_)
+            ms        = [int]$_.Ms
+        }
+    })
+}
+
+# Operator text of a failed Companion call: an HTTP 404 means the Companion app answers but has
+# no voice API (installed version older than 1.5.0, or a build without it), which deserves a
+# clear "update the Companion" instead of "HTTP 404". Other errors are returned unchanged.
+# Example: ConvertTo-VoiceCompanionError -Raw @{ Ok = $false; Status = 404; Error = 'HTTP 404' }
+function ConvertTo-VoiceCompanionError {
+    param($Raw)
+    if ($null -eq $Raw -or [bool]$Raw.Ok) { return '' }
+    if ([int]$Raw.Status -eq 404) {
+        return (Get-VoiceText -Key 'CompanionNoVoice' -Fallback 'The VRHM Companion on this headset has no voice support: update the Companion (headset settings, Install VRHM Companion).')
+    }
+    return [string]$Raw.Error
+}
+
+# Operator text of a talk start no headset accepted. Pure. One reason shared by every headset (for
+# example "update the Companion") is shown as it is; different reasons are listed with the headset
+# name, at most 3. A reason that is not an answer of the Companion (timeout, refused) stays
+# "No headset answered.". -Results = the rows of ConvertTo-VoiceResults, -Raw = the same calls as
+# returned by Invoke-CompanionPostMany (HTTP status).
+# Example: Get-VoiceStartError -Results $results -Raw $raw
+function Get-VoiceStartError {
+    param([array]$Results, [array]$Raw)
+    $none = Get-VoiceText -Key 'NoHeadsetReached' -Fallback 'No headset answered.'
+    $answered = @{}
+    foreach ($x in @($Raw)) { if ($x -and [int]$x.Status -gt 0) { $answered[[string]$x.Key] = $true } }
+    $told = @(@($Results) | Where-Object { $_ -and -not $_.ok -and $_.error -and $answered.ContainsKey([string]$_.headsetId) })
+    if ($told.Count -eq 0) { return $none }
+    $reasons = @($told | ForEach-Object { [string]$_.error } | Select-Object -Unique)
+    if ($reasons.Count -eq 1 -and $told.Count -eq @($Results).Count) { return $reasons[0] }
+    return (@($told | Select-Object -First 3 | ForEach-Object { '{0}: {1}' -f $_.name, $_.error }) -join ' ')
+}
+
+# Parallel POST of one body to the Companion of each row (default port of the companion calls,
+# companion_timeout_ms timeout). Internal.
+# Example: Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = 'ptt/op-manu' }
+function Send-VoiceCompanion {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Rows,
+        [Parameter(Mandatory)][string]$Path,
+        [hashtable]$Body = @{}
+    )
+    if (@($Rows).Count -eq 0) { return @() }
+    $requests = @(@($Rows) | ForEach-Object { @{ Key = $_.Id; IP = $_.Ip; Path = $Path; Body = $Body } })
+    return @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))
+}
+
+
+# ---- delivery feedback (is each headset really hearing the operator?) -------------------------
+
+# Pure. Delivery verdict of ONE headset from its Companion /voice/status session of the operator
+# path. Returns 'heard' (playing, packets arriving, output level above VoiceHeardLevelDb, or no
+# level reported by a Companion older than 1.5.1), 'silent' (playing and receiving, but the voice
+# is near silence: muted or wrong microphone, or the operator is not speaking), 'waiting'
+# (connecting, waiting for the stream, or no recent packet), 'error' (session failed),
+# 'idle' (the headset does not play this path), 'novoice' (Companion without voice API, HTTP 404)
+# or 'unreachable' (no answer).
+# Example: Get-VoiceDeliveryStatus -Session $sess -Status 200 -ErrorText ''
+function Get-VoiceDeliveryStatus {
+    param($Session, [int]$Status = 200, [string]$ErrorText = '')
+    if ($Status -eq 404) { return 'novoice' }
+    if ($ErrorText) { return 'unreachable' }
+    if ($null -eq $Session) { return 'idle' }
+    $state = [string]$Session.state
+    if ($state -eq 'ERROR') { return 'error' }
+    if ($state -ne 'PLAYING') { return 'waiting' }
+    $ago = $Session.lastPacketAgoMs
+    if ($null -eq $ago -or [double]$ago -gt $script:VoiceDeliveryFreshMs) { return 'waiting' }
+    $level = $null
+    if ($Session.PSObject -and $Session.PSObject.Properties['levelDb']) { $level = $Session.levelDb }
+    elseif ($Session -is [hashtable] -and $Session.ContainsKey('levelDb')) { $level = $Session['levelDb'] }
+    if ($null -ne $level -and [double]$level -lt $script:VoiceHeardLevelDb) { return 'silent' }
+    return 'heard'
+}
+
+# What each headset of an operator's talk session is receiving right now: one parallel
+# GET /voice/status per target headset (short timeout), reduced to a verdict per headset
+# (Get-VoiceDeliveryStatus) plus the raw counters. -Path overrides the operator path (the console
+# uses ptt/op-console). Returns @{ Ok; Active; Path; Headsets = @([ordered]@{ headsetId; name;
+# status; state; packets; lost; underruns; levelDb; lastPacketAgoMs; error }); Summary =
+# @{ heard; silent; waiting; failed; total } }. Active is $false when the operator is not talking.
+# Example: (Get-VoiceDelivery -Operator 'manu').Summary.heard
+function Get-VoiceDelivery {
+    param(
+        [string]$Operator = $script:VoiceOperatorDefault,
+        [string]$Path = ''
+    )
+    if (-not $Path) { $Path = ConvertTo-VoiceOperatorPath -Operator $Operator }
+    $out = @{ Ok = $true; Active = $false; Path = $Path; Headsets = @(); Summary = @{ heard = 0; silent = 0; waiting = 0; failed = 0; total = 0 } }
+    try {
+        $state = Get-VoiceStateData
+        $entry = $state.operators[$Path]
+        if (-not $entry) { return $out }
+        $ids = @(@($entry.headsetIds) | ForEach-Object { [string]$_ })
+        $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains [string]$_.Id })
+        $out.Active = $true
+        if ($rows.Count -eq 0) { return $out }
+        $timeout = [Math]::Min([int](Get-VoiceSetting -Name 'companion_timeout_ms'), $script:VoiceDeliveryTimeoutMs)
+        # A headset that did not answer recently is not asked again before VoiceDeliveryRetrySec:
+        # an offline headset would otherwise hold every poll for the whole timeout.
+        $now = Get-Date
+        $ask = @($rows | Where-Object { -not ($script:VoiceDeliveryDown.ContainsKey([string]$_.Id) -and $script:VoiceDeliveryDown[[string]$_.Id] -gt $now) })
+        $requests = @($ask | ForEach-Object { @{ Key = $_.Id; IP = $_.Ip; Path = '/voice/status'; Method = 'GET' } })
+        $raw = if ($requests.Count) { @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs $timeout) } else { @() }
+        $byKey = @{}
+        foreach ($r in $raw) {
+            $byKey[[string]$r.Key] = $r
+            if ([int]$r.Status -eq 0 -and -not [bool]$r.Ok) { $script:VoiceDeliveryDown[[string]$r.Key] = $now.AddSeconds($script:VoiceDeliveryRetrySec) }
+            else { [void]$script:VoiceDeliveryDown.Remove([string]$r.Key) }
+        }
+        $list = New-Object System.Collections.Generic.List[object]
+        foreach ($row in $rows) {
+            $r = $byKey[[string]$row.Id]
+            $sess = $null
+            $err = ''
+            $status = 0
+            if ($r) {
+                $status = [int]$r.Status
+                $err = if ([bool]$r.Ok) { '' } else { ConvertTo-VoiceCompanionError -Raw $r }
+                if ($r.Response -and $r.Response.PSObject.Properties['sessions']) {
+                    $sess = @(@($r.Response.sessions) | Where-Object { $_ -and [string]$_.path -eq $Path }) | Select-Object -First 1
+                }
+            } else { $err = (Get-VoiceText -Key 'DeliveryUnreachable' -Fallback 'no answer') }
+            $verdict = Get-VoiceDeliveryStatus -Session $sess -Status $status -ErrorText $err
+            $level = $null
+            if ($sess -and $sess.PSObject.Properties['levelDb']) { $level = $sess.levelDb }
+            $list.Add([ordered]@{
+                headsetId       = [int]$row.Id
+                name            = [string]$row.Name
+                status          = $verdict
+                state           = $(if ($sess) { [string]$sess.state } else { '' })
+                packets         = $(if ($sess) { [int64]$sess.packets } else { 0 })
+                lost            = $(if ($sess) { [int64]$sess.lost } else { 0 })
+                underruns       = $(if ($sess) { [int64]$sess.underruns } else { 0 })
+                levelDb         = $level
+                lastPacketAgoMs = $(if ($sess) { $sess.lastPacketAgoMs } else { $null })
+                error           = $err
+            })
+            switch ($verdict) {
+                'heard'   { $out.Summary.heard++ }
+                'silent'  { $out.Summary.silent++ }
+                'waiting' { $out.Summary.waiting++ }
+                default   { $out.Summary.failed++ }
+            }
+        }
+        $out.Summary.total = $list.Count
+        $out.Headsets = $list.ToArray()
+    } catch {
+        Write-Log ("Get-VoiceDelivery failed: {0}" -f $_.Exception.Message) -Level WARNING
+        $out.Ok = $false
+    }
+    return $out
+}
+
+# One line of text from a Get-VoiceDelivery result, for the console:
+# '1/2 headsets hear you - Q3 BLUE: hears you, Q3 RED: no answer'. '' when not talking.
+# Example: Format-VoiceDeliveryText -Delivery (Get-VoiceDelivery -Operator 'console')
+function Format-VoiceDeliveryText {
+    param($Delivery)
+    if ($null -eq $Delivery -or -not [bool]$Delivery.Active) { return '' }
+    $words = @{
+        heard       = (Get-VoiceText -Key 'DeliveryHeard' -Fallback 'hears you')
+        silent      = (Get-VoiceText -Key 'DeliverySilent' -Fallback 'receives silence')
+        waiting     = (Get-VoiceText -Key 'DeliveryWaiting' -Fallback 'waiting for audio')
+        error       = (Get-VoiceText -Key 'DeliveryError' -Fallback 'not receiving')
+        idle        = (Get-VoiceText -Key 'DeliveryIdle' -Fallback 'not playing')
+        novoice     = (Get-VoiceText -Key 'DeliveryNoVoice' -Fallback 'Companion without voice')
+        unreachable = (Get-VoiceText -Key 'DeliveryUnreachable' -Fallback 'no answer')
+    }
+    $s = $Delivery.Summary
+    $head = (Get-VoiceText -Key 'DeliverySummary' -Fallback '{0}/{1} headsets hear you') -f [int]$s.heard, [int]$s.total
+    $parts = @(@($Delivery.Headsets) | ForEach-Object {
+        $w = $words[[string]$_.status]; if (-not $w) { $w = [string]$_.status }
+        '{0}: {1}' -f $_.name, $w
+    })
+    if ($parts.Count -eq 0) { return $head }
+    return ('{0} - {1}' -f $head, ($parts -join ', '))
+}
+
+
+# ---- push to talk ----------------------------------------------------------------------------
+
+# Starts a talk session: every target headset Companion is asked IN PARALLEL to play the
+# operator's path (POST /voice/play). The operator voice itself is published to that path by
+# the browser (web) or by Start-VoicePcMicPush / Send-VoiceTestTone. Returns
+# @{ Ok; Disabled; Path; Error; Results = @(@{ headsetId; name; ok; error; ms }) }; Ok when at
+# least one headset answered. Switching target without a stop first stops the headsets that
+# are no longer targeted. If an emergency stop (Stop-VoiceAll) happened while the requests were
+# in flight, the headsets reached are stopped again and nothing is recorded.
+# Example: Start-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
+function Start-VoicePtt {
+    param(
+        [string]$Operator = $script:VoiceOperatorDefault,
+        [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
+        [int]$TargetId = 0
+    )
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
+        return @{ Ok = $false; Disabled = $true; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
+    }
+    try {
+        [void](Invoke-VoiceStateMaintenance)
+        $rows = @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId)
+        if ($rows.Count -eq 0) {
+            return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'NoTarget' -Fallback 'No headset with a known address in this target.') }
+        }
+        # A previous session of this operator on other headsets must not keep playing.
+        $state = Get-VoiceStateData
+        $epoch0 = [int]$state.epoch
+        $prev = $state.operators[$path]
+        if ($prev) {
+            $newIds = @($rows | ForEach-Object { [string]$_.Id })
+            $oldIds = @(@($prev.headsetIds) | Where-Object { $newIds -notcontains [string]$_ } | ForEach-Object { [int]$_ })
+            if ($oldIds.Count -gt 0) {
+                $oldRows = @(Resolve-VoiceTarget -Type all | Where-Object { $oldIds -contains $_.Id })
+                [void](Send-VoiceCompanion -Rows $oldRows -Path '/voice/stop' -Body @{ path = $path })
+            }
+        }
+        $body = @{
+            path         = $path
+            rtspPort     = [int]$global:mediamtxRtspPort
+            transport    = [string](Get-VoiceSetting -Name 'transport')
+            chime        = [bool](Get-VoiceSetting -Name 'chime')
+            duck         = [bool](Get-VoiceSetting -Name 'duck')
+            duckLevel    = [int](Get-VoiceSetting -Name 'duck_level')
+            allowCapture = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
+            jitterMs     = [int](Get-VoiceSetting -Name 'jitter_ms')
+        }
+        $raw = Send-VoiceCompanion -Rows $rows -Path '/voice/play' -Body $body
+        $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
+        $reached = @($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId })
+        $label = Get-VoiceTargetLabel -Type $TargetType -Id $TargetId -Rows $rows
+        if ($reached.Count -gt 0) {
+            $entry = @{
+                operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
+                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); startedAt = (Get-VoiceNowText)
+            }
+            $fence = @{ Fenced = $false }
+            $voiceEntry = $entry; $voicePath = $path; $voiceEpoch = $epoch0; $voiceFence = $fence
+            Edit-VoiceState -Edit {
+                param($s)
+                if ([int]$s.epoch -ne $voiceEpoch) { $voiceFence.Fenced = $true } else { $s.operators[$voicePath] = $voiceEntry }
+            }
+            if ($fence.Fenced) {
+                $undo = @($rows)
+                [void](Send-VoiceCompanion -Rows $undo -Path '/voice/stop' -Body @{ path = $path })
+                Write-Log ("Voice: talk '{0}' undone, an emergency stop happened while it started" -f $Operator) -Level WARNING
+                return @{ Ok = $false; Disabled = $false; Path = $path; Results = $results; Error = (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
+            }
+        }
+        $failed = @($results | Where-Object { -not $_.ok })
+        Write-Log ("Voice: talk '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count) -Level $(if ($failed.Count) { 'WARNING' } else { 'INFO' })
+        $err = ''
+        if ($reached.Count -eq 0) { $err = (Get-VoiceStartError -Results $results -Raw $raw) }
+        return @{ Ok = ($reached.Count -gt 0); Disabled = $false; Path = $path; Results = $results; Error = $err }
+    } catch {
+        Write-Log ("Start-VoicePtt failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Error = [string]$_.Exception.Message }
+    }
+}
+
+# Headset ids of a /voice/stop fan-out (Invoke-CompanionPostMany results) worth a retry: the
+# Companion answered with an HTTP error other than 404, so it may still be playing. A headset that
+# did not answer (Status 0: offline, timeout, refused) or has no voice feature (404) cannot be
+# playing and is not kept. Pure. Example: Get-VoiceStopRetryIds -Raw $raw
+function Get-VoiceStopRetryIds {
+    param([array]$Raw)
+    return @(@($Raw) | Where-Object { $_ -and -not [bool]$_.Ok -and [int]$_.Status -gt 0 -and [int]$_.Status -ne 404 } | ForEach-Object { [int]$_.Key })
+}
+
+# Ends the talk session of an operator: POST /voice/stop to the headsets its last start reached,# in parallel. A headset that answered with an error stays recorded so a second stop retries it;
+# one that did not answer at all (offline, timeout) or has no voice feature (HTTP 404) cannot be
+# playing and is dropped, so a talk aimed at offline headsets never lingers in the state. With no
+# recorded session it STILL sends the stop (the state may be lost): to -TargetType/-TargetId when
+# given, else to every headset with an address. Returns @{ Ok; Stopped; Results }.
+# Example: Stop-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
+function Stop-VoicePtt {
+    param(
+        [string]$Operator = $script:VoiceOperatorDefault,
+        [ValidateSet('headset', 'group', 'all')][string]$TargetType,
+        [int]$TargetId = 0
+    )
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    try {
+        [void](Invoke-VoiceStateMaintenance)
+        $state = Get-VoiceStateData
+        $entry = $state.operators[$path]
+        if (-not $entry) {
+            $rows = if ($PSBoundParameters.ContainsKey('TargetType')) { @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId) } else { @(Resolve-VoiceTarget -Type all) }
+            $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path }) -Rows $rows)
+            $bad = @($results | Where-Object { -not $_.ok })
+            return @{ Ok = ($bad.Count -eq 0); Stopped = ($results.Count - $bad.Count); Results = $results }
+        }
+        # The recorded headsets AND the requested target: a start that timed out on the client may not be recorded yet.
+        $ids = @(@($entry.headsetIds) | ForEach-Object { [int]$_ })
+        if ($PSBoundParameters.ContainsKey('TargetType')) { $ids += @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId | ForEach-Object { [int]$_.Id }) }
+        $ids = @($ids | Select-Object -Unique)
+        $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
+        $raw = @(Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path })
+        $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
+        $failedIds = @(Get-VoiceStopRetryIds -Raw $raw)
+        $voicePath = $path; $voiceFailed = $failedIds
+        Edit-VoiceState -Edit {
+            param($s)
+            if ($voiceFailed.Count -eq 0) { [void]$s.operators.Remove($voicePath) }
+            elseif ($s.operators[$voicePath]) { $s.operators[$voicePath].headsetIds = $voiceFailed }
+        }
+        Write-Log ("Voice: talk '{0}' stopped ({1} stopped, {2} failed)" -f $Operator, ($results.Count - $failedIds.Count), $failedIds.Count) -Level INFO
+        return @{ Ok = ($failedIds.Count -eq 0); Stopped = ($results.Count - $failedIds.Count); Results = $results }
+    } catch {
+        Write-Log ("Stop-VoicePtt failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Stopped = 0; Results = @(); Error = [string]$_.Exception.Message }
+    }
+}
+
+# Emergency stop: every talk session, every PC mic push and every listen ends. The stop epoch of
+# the state is raised FIRST, so a start still in flight notices it and undoes its work. Besides
+# the recorded sessions, EVERY registered headset with an address receives POST /voice/stop with
+# path '*' (the Companion then stops whatever it plays), so a lost state cannot leave a headset
+# open. Returns @{ Ok; Results; ListensStopped }. Example: Stop-VoiceAll
+function Stop-VoiceAll {
+    try {
+        Edit-VoiceState -Edit { param($s) $s.epoch = [int]$s.epoch + 1; $s.operators.Clear() }
+        $rows = @(Resolve-VoiceTarget -Type all)
+        $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = '*' }) -Rows $rows)
+        $state = Get-VoiceStateData
+        foreach ($k in @($state.pushes.Keys)) { Stop-VoicePcMicPush -Path $k | Out-Null }
+        $listens = @($state.listens.Keys)
+        foreach ($k in $listens) { Stop-VoiceListen -HeadsetId ([int]$k) | Out-Null }
+        $failed = @($results | Where-Object { -not $_.ok })
+        Write-Log ("Voice: STOP ALL ({0} headsets asked, {1} failed, {2} listens ended)" -f $rows.Count, $failed.Count, $listens.Count) -Level WARNING
+        return @{ Ok = ($failed.Count -eq 0); Results = $results; ListensStopped = $listens.Count }
+    } catch {
+        Write-Log ("Stop-VoiceAll failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Results = @(); ListensStopped = 0; Error = [string]$_.Exception.Message }
+    }
+}
+
+
+# ---- remote push to talk (Stream Deck and other remote controls) -------------------------------
+#
+# A remote talk is a LEASE. The browser owns the microphone, so a remote control posts commands
+# here and the Talk page of that operator runs the same press / release code as its buttons. Every
+# key down carries a holdId (random, chosen by the control); the control repeats a 'hold'
+# heartbeat with that holdId while the key is held and ends with an 'up' with the same holdId. The
+# page only stops the talk whose holdId matches and drops it when the heartbeat stops, so a lost
+# 'up' or a dead control cannot leave a microphone open. The queue lives in app_kv
+# 'voice_remote_ptt': { seq; cmds:[{ seq; path; action; holdId; targetType; targetId; atMs }];
+# pages:{ <path>:{ <pageId>: lastSeenMs } } }. The write moves the app_kv counter (SSE nudge).
+# seq is a millisecond clock kept strictly increasing. A heartbeat replaces the previous heartbeat
+# of the same holdId; the queue is capped per operator path and evicts heartbeats first, then
+# key downs, and an 'up' only as the very last resort. Commands older than 30 s are dropped.
+
+# Reads the remote document (empty when none) with old commands and stale pages pruned.
+# Returns @{ Seq; Cmds = List of ordered entries; Pages = @{ path = @{ id = ms } } }. Throws on a
+# database error. Internal. Example: $doc = Read-VoiceRemoteDoc -NowMs $now
+function Read-VoiceRemoteDoc {
+    param([Parameter(Mandatory)][long]$NowMs)
+    $doc = @{ Seq = [long]0; Cmds = (New-Object System.Collections.Generic.List[object]); Pages = @{} }
+    $raw = Get-DbKeyValue -Key $script:VoiceRemoteKey
+    if (-not $raw) { return $doc }
+    if ($raw.PSObject.Properties['seq'] -and $null -ne $raw.seq) { $doc.Seq = [long]$raw.seq }
+    foreach ($c in @($raw.cmds)) {
+        if ($null -eq $c) { continue }
+        if (($NowMs - [long]$c.atMs) -gt ([long]$script:VoiceRemoteMaxAgeSec * 1000)) { continue }
+        $doc.Cmds.Add([ordered]@{ seq = [long]$c.seq; path = [string]$c.path; action = [string]$c.action; holdId = [string]$c.holdId; targetType = [string]$c.targetType; targetId = [int]$c.targetId; atMs = [long]$c.atMs })
+    }
+    $pp = $raw.PSObject.Properties['pages']
+    if ($pp -and $pp.Value) {
+        foreach ($p in $pp.Value.PSObject.Properties) {
+            $ids = @{}
+            foreach ($i in $p.Value.PSObject.Properties) {
+                if (($NowMs - [long]$i.Value) -le ([long]$script:VoiceRemotePageTtlSec * 1000)) { $ids[[string]$i.Name] = [long]$i.Value }
+            }
+            if ($ids.Count -gt 0) { $doc.Pages[[string]$p.Name] = $ids }
+        }
+    }
+    return $doc
+}
+
+# Writes the remote document. Internal. Example: Save-VoiceRemoteDoc -Doc $doc
+function Save-VoiceRemoteDoc {
+    param([Parameter(Mandatory)][hashtable]$Doc)
+    Set-DbKeyValue -Key $script:VoiceRemoteKey -Value @{ seq = [long]$Doc.Seq; cmds = @($Doc.Cmds.ToArray()); pages = $Doc.Pages } -Depth 6
+}
+
+# Queues a remote command for the Talk page open under an operator name. -Action down starts
+# (needs -TargetType/-TargetId, refused while push to talk is disabled), hold is the heartbeat of
+# a held key, up ends it (always queued). -HoldId (8 to 64 letters, digits or dashes) identifies
+# the key press. Returns @{ Ok; Disabled; Seq; Path; Error }.
+# Example: Send-VoiceRemotePtt -Operator 'manu' -Action down -HoldId 'k1-abcdef12' -TargetType group -TargetId 2
+function Send-VoiceRemotePtt {
+    param(
+        [string]$Operator = '',
+        [Parameter(Mandatory)][ValidateSet('down', 'up', 'hold')][string]$Action,
+        [string]$HoldId = '',
+        [ValidateSet('headset', 'group', 'all')][string]$TargetType = 'all',
+        [int]$TargetId = 0
+    )
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    if ([string]::IsNullOrWhiteSpace($Operator)) {
+        return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = (Get-VoiceText -Key 'RemoteOperatorRequired' -Fallback 'An operator name is required.') }
+    }
+    if ($HoldId -notmatch '^[A-Za-z0-9-]{8,64}\z') {
+        return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = 'holdId (8 to 64 letters, digits or dashes) required' }
+    }
+    if ($Action -eq 'down' -and -not [bool](Get-VoiceSetting -Name 'enabled')) {
+        return @{ Ok = $false; Disabled = $true; Seq = 0; Path = $path; Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
+    }
+    try {
+        $box = @{ Seq = [long]0 }
+        $remotePath = $path; $remoteAction = $Action; $remoteHold = $HoldId; $remoteType = $TargetType; $remoteId = [int]$TargetId; $remoteBox = $box
+        $remoteKeep = [int]$script:VoiceRemoteKeep
+        Invoke-DbTransaction -Script {
+            $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $doc = Read-VoiceRemoteDoc -NowMs $nowMs
+            if ($remoteAction -eq 'hold') {
+                for ($i = $doc.Cmds.Count - 1; $i -ge 0; $i--) {
+                    if ($doc.Cmds[$i].action -eq 'hold' -and $doc.Cmds[$i].holdId -eq $remoteHold -and $doc.Cmds[$i].path -eq $remotePath) { $doc.Cmds.RemoveAt($i) }
+                }
+            }
+            $newSeq = [Math]::Max($doc.Seq + 1, $nowMs)
+            $doc.Cmds.Add([ordered]@{ seq = $newSeq; path = $remotePath; action = $remoteAction; holdId = $remoteHold; targetType = $remoteType; targetId = $remoteId; atMs = $nowMs })
+            # Per operator cap: heartbeats go first, then key downs, an 'up' only when nothing else is left.
+            foreach ($victim in @('hold', 'down', 'up')) {
+                while (@($doc.Cmds | Where-Object { $_.path -eq $remotePath }).Count -gt $remoteKeep) {
+                    $idx = -1
+                    for ($i = 0; $i -lt $doc.Cmds.Count; $i++) { if ($doc.Cmds[$i].path -eq $remotePath -and $doc.Cmds[$i].action -eq $victim) { $idx = $i; break } }
+                    if ($idx -lt 0) { break }
+                    $doc.Cmds.RemoveAt($idx)
+                }
+            }
+            $doc.Seq = $newSeq
+            Save-VoiceRemoteDoc -Doc $doc
+            $remoteBox.Seq = $newSeq
+        } | Out-Null
+        if ($Action -ne 'hold') { Write-Log ("Voice: remote talk {0} for '{1}' ({2} {3})" -f $Action, $Operator, $TargetType, $TargetId) -Level INFO }
+        return @{ Ok = $true; Disabled = $false; Seq = [long]$box.Seq; Path = $path; Error = '' }
+    } catch {
+        Write-Log ("Send-VoiceRemotePtt failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = [string]$_.Exception.Message }
+    }
+}
+
+# The queued remote commands of one operator, oldest first, with their age. -AfterSeq keeps only
+# the newer ones. -PageId registers the calling Talk page as alive for this operator (written at
+# most every 4 s per page); Pages lists the live page ids of the operator, oldest first, so the
+# first one is the owner that answers key downs. Returns @{ Ok; Seq; Path; Pages;
+# Commands = @(@{ Seq; Action; HoldId; TargetType; TargetId; AgeMs }) }; Seq is the newest sequence
+# of ANY operator. Ok is $false (and Error set) when the queue could not be read; never throws.
+# Example: Get-VoiceRemotePtt -Operator 'manu' -AfterSeq 1765700000000 -PageId 'k1abc'
+function Get-VoiceRemotePtt {
+    param([string]$Operator = '', [long]$AfterSeq = 0, [string]$PageId = '')
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    $result = @{ Ok = $true; Error = ''; Seq = [long]0; Path = $path; Pages = @(); Commands = @() }
+    try {
+        $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $doc = Read-VoiceRemoteDoc -NowMs $nowMs
+        $result.Seq = [long]$doc.Seq
+        if ($PageId -match '^[A-Za-z0-9]{1,40}\z') {
+            $seen = if ($doc.Pages.ContainsKey($path) -and $doc.Pages[$path].ContainsKey($PageId)) { [long]$doc.Pages[$path][$PageId] } else { 0 }
+            if (($nowMs - $seen) -gt ([long]$script:VoiceRemotePageRefreshSec * 1000)) {
+                try {
+                    $remotePath = $path; $remotePage = $PageId; $remoteNow = $nowMs
+                    Invoke-DbTransaction -Script {
+                        $d2 = Read-VoiceRemoteDoc -NowMs $remoteNow
+                        if (-not $d2.Pages.ContainsKey($remotePath)) { $d2.Pages[$remotePath] = @{} }
+                        $d2.Pages[$remotePath][$remotePage] = $remoteNow
+                        Save-VoiceRemoteDoc -Doc $d2
+                    } | Out-Null
+                    if (-not $doc.Pages.ContainsKey($path)) { $doc.Pages[$path] = @{} }
+                    $doc.Pages[$path][$PageId] = $nowMs
+                } catch {
+                    Write-Log ("Get-VoiceRemotePtt page register failed: {0}" -f $_.Exception.Message) -Level WARNING
+                }
+            }
+        }
+        if ($doc.Pages.ContainsKey($path)) { $result.Pages = @($doc.Pages[$path].Keys | Sort-Object { [string]$_ } -CaseSensitive) }
+        $result.Commands = @($doc.Cmds | Where-Object { [string]$_.path -eq $path -and [long]$_.seq -gt $AfterSeq } | Sort-Object { [long]$_.seq } | ForEach-Object {
+            @{ Seq = [long]$_.seq; Action = [string]$_.action; HoldId = [string]$_.holdId; TargetType = [string]$_.targetType; TargetId = [int]$_.targetId; AgeMs = [int][Math]::Max(0, [Math]::Min(2000000000, $nowMs - [long]$_.atMs)) }
+        })
+    } catch {
+        Write-Log ("Get-VoiceRemotePtt failed: {0}" -f $_.Exception.Message) -Level WARNING
+        $result.Ok = $false
+        $result.Error = [string]$_.Exception.Message
+    }
+    return $result
+}
+
+# ---- operator voice sources on this PC (console / test) ---------------------------------------
+
+# Starts ffmpeg encoding an audio input to Opus (low delay, mono) and publishing it to the
+# operator's path on the local mediamtx. -InputArgs are the ffmpeg input options (everything up
+# to and including -i <source>). Registers the push in the voice state (pid + start time); the
+# ffmpeg is killed again if registering fails or an emergency stop happened meanwhile. Returns
+# @{ Ok; Pid; Path; Error }. Internal. Example: see Send-VoiceTestTone.
+function Start-VoiceOperatorPush {
+    param(
+        [Parameter(Mandatory)][string]$Operator,
+        [Parameter(Mandatory)][string[]]$InputArgs,
+        [Parameter(Mandatory)][string]$Source,
+        [int]$DurationSec = 0
+    )
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    if (-not $global:ffmpegFilePath -or -not (Test-Path -LiteralPath $global:ffmpegFilePath)) {
+        return @{ Ok = $false; Pid = 0; Path = $path; Error = (Get-VoiceText -Key 'FfmpegMissing' -Fallback 'ffmpeg.exe was not found.') }
+    }
+    $avail = Get-ExternalStreamAvailability
+    if (-not $avail.Available) {
+        return @{ Ok = $false; Pid = 0; Path = $path; Error = (Get-VoiceMediaMtxError -Reason $avail.Reason) }
+    }
+    [void](Invoke-VoiceStateMaintenance)
+    # One push per operator path: a second start replaces the first.
+    Stop-VoicePcMicPush -Path $path | Out-Null
+    $started = $null
+    try {
+        $epoch0 = Get-VoiceEpoch
+        $url = "rtsp://127.0.0.1:{0}/{1}" -f [int]$global:mediamtxRtspPort, $path
+        $ffLogLevel = if ($global:ffmpegLogLevel) { [string]$global:ffmpegLogLevel } else { 'warning' }
+        $argList = [System.Collections.Generic.List[string]]::new()
+        $argList.AddRange([string[]]@('-hide_banner', '-loglevel', $ffLogLevel))
+        $argList.AddRange([string[]]$InputArgs)
+        if ($DurationSec -gt 0) { $argList.AddRange([string[]]@('-t', [string]$DurationSec)) }
+        $argList.AddRange([string[]]@('-ac', '1', '-ar', $script:VoiceOpusRate, '-c:a', 'libopus', '-application', 'lowdelay',
+            '-b:a', $script:VoiceOpusBitrate, '-f', 'rtsp', '-rtsp_transport', 'tcp', $url))
+        $safe = 'ptt_' + ($path.Substring($script:VoiceOperatorPathPrefix.Length))
+        $started = Start-FfmpegProcess -SafeName $safe -ArgList $argList -LogPath (Get-HeadsetLogPath -SafeName $safe -Kind ffmpeg)
+        $procId = [int]$started.Process.Id
+        $entry = @{ operator = $Operator; path = $path; pid = $procId; pidStart = (Get-VoiceProcessStamp -Process $started.Process); source = $Source; startedAt = (Get-VoiceNowText) }
+        $fence = @{ Fenced = $false }
+        $voiceEntry = $entry; $voicePath = $path; $voiceEpoch = $epoch0; $voiceFence = $fence
+        Edit-VoiceState -Edit {
+            param($s)
+            if ([int]$s.epoch -ne $voiceEpoch) { $voiceFence.Fenced = $true } else { $s.pushes[$voicePath] = $voiceEntry }
+        }
+        if ($fence.Fenced) { throw (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
+        $script:VoicePushLocal[$path] = $started
+        Write-Log ("Voice: operator audio '{0}' publishing to {1} (ffmpeg pid {2}, source {3})" -f $Operator, $path, $procId, $Source) -Level INFO
+        return @{ Ok = $true; Pid = $procId; Path = $path; Error = '' }
+    } catch {
+        Write-Log ("Start-VoiceOperatorPush failed: {0}" -f $_.Exception.Message) -Level ERROR
+        if ($started) {
+            try { if (-not $started.Process.HasExited) { $started.Process.Kill() } } catch { }
+            try { if ($started.ErrorWriter) { $started.ErrorWriter.Dispose() } } catch { }
+        }
+        return @{ Ok = $false; Pid = 0; Path = $path; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Clear operator message for a mediamtx availability Reason (disabled / localwindow / down).
+# Example: Get-VoiceMediaMtxError -Reason 'localwindow'
+function Get-VoiceMediaMtxError {
+    param([string]$Reason)
+    switch ($Reason) {
+        'disabled'    { return (Get-VoiceText -Key 'NeedMediaMtx' -Fallback 'Streaming (MediaMTX) is disabled: enable it in the configuration to use push to talk.') }
+        'localwindow' { return (Get-VoiceText -Key 'NeedStreamMode' -Fallback 'The capture mode is LocalWindow, which has no streaming server: switch to a streaming mode.') }
+        default       { return (Get-VoiceText -Key 'MediaMtxDown' -Fallback 'The streaming server (MediaMTX) does not answer.') }
+    }
+}
+
+# Waits until mediamtx lists a path as published (at most -TimeoutMs); proceeds silently at the cap.
+# Example: Wait-VoicePathReady -Path 'ptt/op-console' -TimeoutMs 3000
+function Wait-VoicePathReady {
+    param([Parameter(Mandatory)][string]$Path, [int]$TimeoutMs = $script:VoicePathReadyWaitMs)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        try {
+            $states = Get-MediaMtxPathStates
+            if ($states -and $states.ContainsKey($Path) -and $states[$Path].Ready) { return $true }
+        } catch { }
+        Start-Sleep -Milliseconds 150
+    }
+    return $false
+}
+
+# Audio capture devices DirectShow offers to ffmpeg, as @(names). Wrap in @().
+# Example: @(Get-VoicePcMicDevices) | ForEach-Object { $_ }
+function Get-VoicePcMicDevices {
+    if (-not $global:ffmpegFilePath -or -not (Test-Path -LiteralPath $global:ffmpegFilePath)) { return @() }
+    $text = ''
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $global:ffmpegFilePath
+        $psi.Arguments = '-hide_banner -list_devices true -f dshow -i dummy'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $proc = [System.Diagnostics.Process]::new()
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($script:VoiceDeviceListTimeoutMs)) { try { $proc.Kill() } catch { } }
+        $text = [string]$errTask.GetAwaiter().GetResult()
+        $proc.Dispose()
+    } catch { return @() }
+    return @(ConvertFrom-VoiceDeviceList -Text $text)
+}
+
+# Parses the text of "ffmpeg -list_devices true -f dshow -i dummy" into audio device names. Both
+# output styles are handled: '"name" (audio)' (ffmpeg 5+) and the older "DirectShow audio
+# devices" section. Example: ConvertFrom-VoiceDeviceList -Text $stderrText
+function ConvertFrom-VoiceDeviceList {
+    param([string]$Text)
+    $names = New-Object System.Collections.Generic.List[string]
+    $inAudio = $false
+    foreach ($line in ($Text -split "`r?`n")) {
+        $m = [regex]::Match($line, '"([^"]+)"\s+\(audio\)')
+        if ($m.Success) { if (-not $names.Contains($m.Groups[1].Value)) { $names.Add($m.Groups[1].Value) }; continue }
+        if ($line -match 'DirectShow audio devices') { $inAudio = $true; continue }
+        if ($line -match 'DirectShow video devices') { $inAudio = $false; continue }
+        if ($inAudio -and $line -notmatch 'Alternative name') {
+            $m2 = [regex]::Match($line, '\]\s+"([^"]+)"\s*$')
+            if ($m2.Success -and -not $names.Contains($m2.Groups[1].Value)) { $names.Add($m2.Groups[1].Value) }
+        }
+    }
+    return $names.ToArray()
+}
+
+# Publishes a PC microphone (DirectShow device name) as the voice of an operator. Pair with
+# Start-VoicePtt (which tells the headsets to play it). Returns @{ Ok; Pid; Path; Error }.
+# Example: Start-VoicePcMicPush -Device 'Microphone (USB Audio)' -Operator 'console'
+function Start-VoicePcMicPush {
+    param(
+        [Parameter(Mandatory)][string]$Device,
+        [string]$Operator = $script:VoiceConsoleOperator
+    )
+    if ([string]::IsNullOrWhiteSpace($Device) -or $Device.Contains('"')) {
+        return @{ Ok = $false; Pid = 0; Path = (ConvertTo-VoiceOperatorPath -Operator $Operator); Error = (Get-VoiceText -Key 'DeviceInvalid' -Fallback 'Invalid audio device name.') }
+    }
+    return Start-VoiceOperatorPush -Operator $Operator -Source 'pcmic' -InputArgs @('-f', 'dshow', '-audio_buffer_size', $script:VoiceDshowBufferMs, '-i', ("audio={0}" -f $Device))
+}
+
+# Stops a PC mic / test tone push (by operator path or operator name). Idempotent. Returns
+# @{ Ok; Stopped }. Example: Stop-VoicePcMicPush -Operator 'console'
+function Stop-VoicePcMicPush {
+    param([string]$Operator = $script:VoiceConsoleOperator, [string]$Path = '')
+    if (-not $Path) { $Path = ConvertTo-VoiceOperatorPath -Operator $Operator }
+    $stopped = 0
+    try {
+        $state = Get-VoiceStateData
+        $entry = $state.pushes[$Path]
+        $local = $script:VoicePushLocal[$Path]
+        if ($entry) {
+            if (Test-VoiceProcessAlive -ProcessId ([int]$entry.pid) -Name 'ffmpeg' -StartTicks ([long]$entry['pidStart'])) { $stopped = 1 }
+            Stop-VoiceProcess -ProcessId ([int]$entry.pid) -Name 'ffmpeg' -StartTicks ([long]$entry['pidStart'])
+            $voicePath = $Path
+            Edit-VoiceState -Edit { param($s) [void]$s.pushes.Remove($voicePath) }
+        }
+        if ($local) {
+            try { if ($local.ErrorWriter) { $local.ErrorWriter.Dispose() } } catch { }
+            [void]$script:VoicePushLocal.Remove($Path)
+        }
+        return @{ Ok = $true; Stopped = $stopped }
+    } catch {
+        Write-Log ("Stop-VoicePcMicPush failed: {0}" -f $_.Exception.Message) -Level WARNING
+        return @{ Ok = $false; Stopped = $stopped }
+    }
+}
+
+# Plays a 1 kHz tone to a target for N seconds: publishes the tone to ptt/op-console, tells the
+# target headsets to play it (Start-VoicePtt), waits, then stops both. Blocks for the duration.
+# Returns the Start-VoicePtt result (Ok, Results, Error). The web can reuse it from a slow route.
+# Example: Send-VoiceTestTone -TargetType headset -TargetId 3 -DurationSec 5
+function Send-VoiceTestTone {
+    param(
+        [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
+        [int]$TargetId = 0,
+        [int]$DurationSec = $script:VoiceToneDefaultSec,
+        [string]$Operator = $script:VoiceConsoleOperator
+    )
+    $DurationSec = [Math]::Min($script:VoiceToneMaxSec, [Math]::Max(1, $DurationSec))
+    if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
+        return @{ Ok = $false; Disabled = $true; Results = @(); Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
+    }
+    $tone = Start-VoiceOperatorPush -Operator $Operator -Source 'tone' -DurationSec ($DurationSec + 2) `
+        -InputArgs @('-re', '-f', 'lavfi', '-i', ("sine=frequency={0}:sample_rate={1}" -f $script:VoiceToneFrequencyHz, $script:VoiceOpusRate))
+    if (-not $tone.Ok) { return @{ Ok = $false; Disabled = $false; Results = @(); Error = $tone.Error } }
+    try {
+        [void](Wait-VoicePathReady -Path $tone.Path)
+        $res = Start-VoicePtt -Operator $Operator -TargetType $TargetType -TargetId $TargetId
+        if ($res.Ok) { Start-Sleep -Seconds $DurationSec }
+        return $res
+    } finally {
+        Stop-VoicePtt -Operator $Operator | Out-Null
+        Stop-VoicePcMicPush -Operator $Operator | Out-Null
+    }
+}
+
+
+# ---- listen to a headset microphone ---------------------------------------------------------
+
+# Starts listening to a player: audio-only scrcpy capture of the headset microphone (raw PCM, next
+# to any running video capture) -> pipe bridge -> ffmpeg -> mediamtx path mic/<name>. With
+# PTT.record_player_answers the stream is also written to an .mka file in the headset recordings
+# folder. Needs MediaMTX on and a streaming capture mode. The listen entry is CLAIMED in the
+# voice state (state 'starting', owner pid) before anything is spawned, so a second start from
+# any process answers "already starting" or "already active"; the claim is released on failure.
+# An emergency stop during the start undoes it. Returns
+# @{ Ok; AlreadyRunning; MicPath; RecordFile; Error }. Example: Start-VoiceListen -HeadsetId 3
+function Start-VoiceListen {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    $fail = { param($text) return @{ Ok = $false; AlreadyRunning = $false; MicPath = ''; RecordFile = ''; Error = $text } }
+    if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
+        return (& $fail (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.'))
+    }
+    $avail = Get-ExternalStreamAvailability
+    if (-not $avail.Available) { return (& $fail (Get-VoiceMediaMtxError -Reason $avail.Reason)) }
+    $row = Get-HeadsetDiagTarget -Id $HeadsetId
+    if (-not $row) { return (& $fail (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.')) }
+    if (-not $global:scrcpyFilePath -or -not (Test-Path -LiteralPath $global:scrcpyFilePath)) {
+        return (& $fail (Get-VoiceText -Key 'ScrcpyMissing' -Fallback 'scrcpy.exe was not found.'))
+    }
+    if (-not $global:ffmpegFilePath -or -not (Test-Path -LiteralPath $global:ffmpegFilePath)) {
+        return (& $fail (Get-VoiceText -Key 'FfmpegMissing' -Fallback 'ffmpeg.exe was not found.'))
+    }
+    $device = Resolve-HeadsetAdbDevice -Headset $row
+    if (-not $device) { return (& $fail (Get-VoiceText -Key 'HeadsetNotReachable' -Fallback 'The headset is not reachable over USB or WiFi ADB.')) }
+
+    $display = Convert-Displayname -displayName ([string]$row.Name)
+    $safe    = 'mic_' + $display
+    $micPath = Get-VoiceMicPath -HeadsetName ([string]$row.Name)
+    $rtspUrl = "rtsp://127.0.0.1:{0}/{1}" -f [int]$global:mediamtxRtspPort, $micPath
+    $names   = Get-HeadsetPipeNames -SafeName $safe
+    $key     = [string]$HeadsetId
+
+    # Claim the entry (and read the stop epoch) in one transaction.
+    [void](Invoke-VoiceStateMaintenance)
+    $claim = @{ Won = $false; Reason = ''; Existing = $null; Epoch = 0 }
+    $voiceKey = $key; $voiceClaim = $claim
+    $voiceClaimEntry = @{
+        headsetId = $HeadsetId; name = [string]$row.Name; micPath = $micPath; safeName = $safe; state = 'starting'
+        ownerPid = [int]$PID; scrcpyPid = 0; ffmpegPid = 0; scrcpyStart = 0; ffmpegStart = 0
+        startedAt = (Get-VoiceNowText); recordFile = ''
+    }
+    Edit-VoiceState -Edit {
+        param($s)
+        $voiceClaim.Epoch = [int]$s.epoch
+        $e = $s.listens[$voiceKey]
+        if ($e -and (Test-VoiceListenEntryAlive -Entry $e)) {
+            $voiceClaim.Reason = $(if ([string]$e['state'] -eq 'starting') { 'starting' } else { 'active' })
+            $voiceClaim.Existing = $e
+            return
+        }
+        $s.listens[$voiceKey] = $voiceClaimEntry
+        $voiceClaim.Won = $true
+    }
+    if (-not $claim.Won) {
+        if ($claim.Reason -eq 'active') {
+            return @{ Ok = $true; AlreadyRunning = $true; MicPath = [string]$claim.Existing.micPath; RecordFile = [string]$claim.Existing.recordFile; Error = '' }
+        }
+        return (& $fail (Get-VoiceText -Key 'ListenAlreadyStarting' -Fallback 'Listening to this headset is already starting.'))
+    }
+
+    $recordFile = ''
+    $bridge = $null; $scrcpyProc = $null; $push = $null; $lock = $null; $errWriter = $null
+    try {
+        if ([bool](Get-VoiceSetting -Name 'record_player_answers') -and $global:scrcpyRecordFolder) {
+            $folder = Join-Path -Path $global:scrcpyRecordFolder -ChildPath ("{0}\{1}" -f (Get-Date -Format 'yyyy-MM-dd'), $display)
+            if (-not (Test-Path -LiteralPath $folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
+            $recordFile = Join-Path -Path $folder -ChildPath ("{0}_{1}_mic.mka" -f $display, (Get-Date -Format 'yyyyMMdd_HHmmss'))
+        }
+        # The bridge listens on both pipes before scrcpy starts writing to the input one.
+        $bridge = Start-HeadsetPipeBridge -SafeName $safe
+        if (-not (Wait-HeadsetPipeBridgeSignal -Bridge $bridge -Signal 'listening' -TimeoutMs 1000)) {
+            throw (Get-VoiceText -Key 'ListenBridgeFailed' -Fallback 'The audio relay could not start.')
+        }
+
+        # --no-window with --no-video crashes scrcpy 5.0.1: never add it. No adb tunnel is used.
+        $scrcpyArgs = @('-s', [string]$device.DeviceId, '--no-video', '--no-control', '--no-playback',
+            '--audio-source=mic', '--audio-codec=raw', ("--record=\\.\pipe\{0}" -f $names.In), '--record-format=wav')
+        $scrcpyLog = Get-HeadsetLogPath -SafeName $safe -Kind scrcpy
+        if (-not (Initialize-PipeBridgeType)) { throw 'the log helper (VrhmStderrSink) is not available' }
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $global:scrcpyFilePath
+        $psi.WorkingDirectory = (Split-Path -Parent $global:scrcpyFilePath)
+        $psi.Arguments = ($scrcpyArgs | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' '
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $scrcpyProc = [System.Diagnostics.Process]::new()
+        $scrcpyProc.StartInfo = $psi
+        # Same machine-wide lock as the video captures, held only around the process start: two
+        # scrcpy clients starting together can pick the same local port.
+        $lock = Enter-ScrcpyLaunchLock -Name $safe
+        try {
+            [void]$scrcpyProc.Start()
+            $errWriter = [VrhmStderrSink]::AttachAppend($scrcpyProc, $scrcpyLog, ("=== scrcpy mic session {0} | {1} | pid {2} ===" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'), $safe, $scrcpyProc.Id), $true)
+        } finally {
+            Exit-ScrcpyLaunchLock -Lock $lock; $lock = $null
+        }
+
+        $gotData = Wait-HeadsetPipeBridgeSignal -Bridge $bridge -Signal 'data' -TimeoutMs $script:VoiceListenDataWaitMs -PollMs 100 -Process $scrcpyProc
+        if (-not $gotData) { throw ((Get-VoiceText -Key 'ListenNoAudio' -Fallback 'No audio came from the headset microphone (see the scrcpy log of {0}).') -f $safe) }
+
+        $push = Start-FfmpegAudioPush -SafeName $safe -RtspUrl $rtspUrl -RecordFile $recordFile
+        # Wait until mediamtx lists the path as published (the page then connects at its first WHEP
+        # try, instead of a 404 and a retry), at most VoiceListenReadyWaitMs; ffmpeg dying ends it.
+        [void](Wait-VoiceMicPathReady -MicPath $micPath -Process $push.Process -TimeoutMs $script:VoiceListenReadyWaitMs)
+        if ($push.Process.HasExited) { throw ((Get-VoiceText -Key 'ListenPushFailed' -Fallback 'ffmpeg stopped right after it started (see {0}).') -f $push.ErrorLogPath) }
+
+        $entry = @{
+            headsetId = $HeadsetId; name = [string]$row.Name; micPath = $micPath; safeName = $safe; state = 'active'
+            ownerPid = [int]$PID
+            scrcpyPid = [int]$scrcpyProc.Id; scrcpyStart = (Get-VoiceProcessStamp -Process $scrcpyProc)
+            ffmpegPid = [int]$push.Process.Id; ffmpegStart = (Get-VoiceProcessStamp -Process $push.Process)
+            startedAt = (Get-VoiceNowText); recordFile = $recordFile
+        }
+        # Record it only if our claim is intact and no emergency stop happened since.
+        $fin = @{ Fenced = $false }
+        $voiceEntry = $entry; $voiceFin = $fin; $voiceEpoch = [int]$claim.Epoch
+        Edit-VoiceState -Edit {
+            param($s)
+            $c = $s.listens[$voiceKey]
+            if ([int]$s.epoch -ne $voiceEpoch -or -not $c -or [string]$c['state'] -ne 'starting' -or [int]$c['ownerPid'] -ne [int]$PID) { $voiceFin.Fenced = $true }
+            else { $s.listens[$voiceKey] = $voiceEntry }
+        }
+        if ($fin.Fenced) { throw (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
+        $script:VoiceListenLocal[$key] = @{ Bridge = $bridge; Scrcpy = $scrcpyProc; Ffmpeg = $push.Process; ScrcpyWriter = $errWriter; FfmpegWriter = $push.ErrorWriter; SafeName = $safe }
+        Write-Log ("Voice: listening to '{0}' on {1} (scrcpy pid {2}, ffmpeg pid {3}{4})" -f $row.Name, $micPath, $scrcpyProc.Id, $push.Process.Id, $(if ($recordFile) { ', recording' } else { '' })) -Level SUCCESS
+        return @{ Ok = $true; AlreadyRunning = $false; MicPath = $micPath; RecordFile = $recordFile; Error = '' }
+    } catch {
+        $why = [string]$_.Exception.Message
+        Write-Log ("Start-VoiceListen {0} failed: {1}" -f $row.Name, $why) -Level ERROR
+        if ($lock) { Exit-ScrcpyLaunchLock -Lock $lock }
+        if ($push -and $push.Process) { try { if (-not $push.Process.HasExited) { $push.Process.Kill() } } catch { } }
+        if ($scrcpyProc) { try { if (-not $scrcpyProc.HasExited) { $scrcpyProc.Kill() } } catch { } }
+        if ($bridge) { Stop-HeadsetPipeBridge -Bridge $bridge -SafeName $safe }
+        foreach ($w in @($errWriter, $(if ($push) { $push.ErrorWriter } else { $null }))) { try { if ($w) { $w.Dispose() } } catch { } }
+        # Release our claim (only if it is still ours).
+        try {
+            Edit-VoiceState -Edit {
+                param($s)
+                $c = $s.listens[$voiceKey]
+                if ($c -and [string]$c['state'] -eq 'starting' -and [int]$c['ownerPid'] -eq [int]$PID) { [void]$s.listens.Remove($voiceKey) }
+            }
+        } catch { }
+        return (& $fail $why)
+    }
+}
+
+# Waits until mediamtx lists one path as published (Get-MediaMtxPathStates, one API read every
+# 50 ms), or -Process exits, or -TimeoutMs passes. $true when the path is ready; $false on
+# timeout, process exit or an unreadable API (the caller then goes on as before). Never throws.
+# Example: Wait-VoiceMicPathReady -MicPath 'mic/q3_red' -Process $push.Process -TimeoutMs 2000
+function Wait-VoiceMicPathReady {
+    param([Parameter(Mandatory)][string]$MicPath, [System.Diagnostics.Process]$Process, [int]$TimeoutMs = 2000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        try { if ($Process -and $Process.HasExited) { return $false } } catch { return $false }
+        $states = $null
+        try { $states = Get-MediaMtxPathStates -TimeoutMs 300 } catch { $states = $null }
+        if ($states -and $states[$MicPath] -and [bool]$states[$MicPath].Ready) { return $true }
+        Start-Sleep -Milliseconds 50
+    }
+    return $false
+}
+
+# Stops listening to a headset (or cancels a start in progress): scrcpy is ended first so the# pipe closes and ffmpeg finishes its .mka file by itself; ffmpeg is killed only if it is still
+# there after a few seconds. Processes are matched by name and start time. Works from any
+# process (pids from the voice state). Idempotent. Returns @{ Ok; WasListening }.
+# Example: Stop-VoiceListen -HeadsetId 3
+function Stop-VoiceListen {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    $key = [string]$HeadsetId
+    $was = $false
+    try {
+        $state = Get-VoiceStateData
+        $entry = $state.listens[$key]
+        $local = $script:VoiceListenLocal[$key]
+        if ($entry) {
+            $was = $true
+            $ffId = [int]$entry.ffmpegPid; $ffStart = [long]$entry['ffmpegStart']
+            Stop-VoiceProcess -ProcessId ([int]$entry.scrcpyPid) -Name 'scrcpy' -StartTicks ([long]$entry['scrcpyStart'])
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ((Test-VoiceProcessAlive -ProcessId $ffId -Name 'ffmpeg' -StartTicks $ffStart) -and $sw.ElapsedMilliseconds -lt $script:VoiceListenStopWaitMs) { Start-Sleep -Milliseconds 100 }
+            Stop-VoiceProcess -ProcessId $ffId -Name 'ffmpeg' -StartTicks $ffStart
+        }
+        if ($local) {
+            if ($local.Bridge) { Stop-HeadsetPipeBridge -Bridge $local.Bridge -SafeName ([string]$local.SafeName) }
+            foreach ($w in @($local.ScrcpyWriter, $local.FfmpegWriter)) { try { if ($w) { $w.Dispose() } } catch { } }
+            [void]$script:VoiceListenLocal.Remove($key)
+        }
+        if ($entry) {
+            $voiceKey = $key
+            Edit-VoiceState -Edit { param($s) [void]$s.listens.Remove($voiceKey) }
+            Write-Log ("Voice: listen on headset {0} stopped" -f $HeadsetId) -Level INFO
+        }
+        return @{ Ok = $true; WasListening = $was }
+    } catch {
+        Write-Log ("Stop-VoiceListen failed: {0}" -f $_.Exception.Message) -Level WARNING
+        return @{ Ok = $false; WasListening = $was }
+    }
+}
+
+# Forgets everything voice-related about a removed headset (called by Remove-Headset): stops its
+# listen and drops it from every operator session. Group membership goes by ON DELETE CASCADE.
+# Example: Remove-VoiceHeadsetState -HeadsetId 3
+function Remove-VoiceHeadsetState {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    [void](Stop-VoiceListen -HeadsetId $HeadsetId)
+    $voiceId = $HeadsetId
+    Edit-VoiceState -Edit {
+        param($s)
+        foreach ($k in @($s.operators.Keys)) {
+            $left = @(@($s.operators[$k].headsetIds) | Where-Object { [int]$_ -ne $voiceId })
+            if ($left.Count -eq 0) { [void]$s.operators.Remove($k) } else { $s.operators[$k].headsetIds = $left }
+        }
+    }
+}

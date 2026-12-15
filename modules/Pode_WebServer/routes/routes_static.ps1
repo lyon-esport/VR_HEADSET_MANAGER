@@ -25,6 +25,20 @@ function Invoke-RouteStaticFile {
         $urlPath = [Uri]::UnescapeDataString($request.Url.LocalPath).TrimStart('/').Replace('/', [System.IO.Path]::DirectorySeparatorChar)
         if ([string]::IsNullOrEmpty($urlPath)) { $urlPath = 'video_monitor.html' }
 
+        # The Talk page opened from another device: the browser refuses its microphone over plain
+        # HTTP, so go through the page that leads to the HTTPS copy (ADR-0052). This PC (loopback,
+        # and the HTTPS front itself, which forwards from loopback) is served here as before.
+        if ($urlPath -ieq 'vrhm_talk.html') {
+            $talkTo = Get-TalkHttpsRedirect -RemoteAddress $request.RemoteEndPoint.Address -Query $request.Url.Query -Running ([bool](Get-TalkHttpsProxy))
+            if ($talkTo) {
+                $response.StatusCode = 302
+                $response.Headers.Add('Location', $talkTo)
+                $response.Headers.Add('Cache-Control', 'no-store')
+                Close-HttpResponse -Response $response
+                return
+            }
+        }
+
         if ($urlPath.StartsWith("data" + [System.IO.Path]::DirectorySeparatorChar)) {
             # The data folder is no longer web-readable. It used to serve
             # .csv/.json straight off disk, which is how the monitoring and

@@ -4,7 +4,12 @@ import android.content.Context
 import android.os.PowerManager
 import android.provider.Settings
 import com.google.gson.Gson
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.vrheadsetmanager.companion.voice.PlayOutcome
+import com.vrheadsetmanager.companion.voice.VoiceManager
+import com.vrheadsetmanager.companion.voice.VoicePaths
+import com.vrheadsetmanager.companion.voice.VoicePlayRequest
 import fi.iki.elonen.NanoHTTPD
 
 /**
@@ -21,6 +26,10 @@ import fi.iki.elonen.NanoHTTPD
  *   POST /adb/enable   -> {"enable":true|false}  - toggle ADB WiFi immediately
  *   POST /settings     -> {"auto_adb_wifi":bool, "brightness":0-100, "keep_awake":bool}
  *   POST /wake         -> {"acquire":true|false}  - FULL_WAKE_LOCK for demo mode (max 30 min)
+ *   POST /voice/play   -> {"path":"ptt/op-x","url"?,"rtspPort"?,"transport"?:"tcp|udp","chime"?,"duck"?,
+ *                          "allowCapture"?,"jitterMs"?,"maxSec"?}  - play an RTSP voice path (409: no VRHM host known)
+ *   POST /voice/stop   -> {"path":"..."}  - stop one path; path absent or "*" stops all
+ *   GET  /voice/status -> {"sessions":[...],"focus":"...","version":"..."}
  */
 class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
 
@@ -44,6 +53,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
                 session.method == Method.GET  && session.uri == "/apps"       -> serveApps()
                 session.method == Method.GET  && session.uri == "/status"     -> serveStatus()
                 session.method == Method.GET  && session.uri == "/key"        -> serveKey()
+                session.method == Method.GET  && session.uri == "/voice/status" -> serveVoiceStatus()
                 session.method == Method.POST -> servePost(session)
                 else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
             }
@@ -64,11 +74,17 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
             "/approve"      -> serveApprove(session)
             "/approve/trust" -> serveApproveTrust(session)
             "/token"        -> serveToken(session)
+            "/voice/play"   -> serveVoicePlay(session)
+            "/voice/stop"   -> serveVoiceStop(session)
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
         }
     }
 
-    private fun bodyObj(session: IHTTPSession) = JsonParser.parseString(readBody(session)).asJsonObject
+    /** The JSON body as an object; an empty body counts as {} (routes with required fields still answer 400). */
+    private fun bodyObj(session: IHTTPSession): JsonObject {
+        val body = readBody(session)
+        return if (body.isBlank()) JsonObject() else JsonParser.parseString(body).asJsonObject
+    }
 
     private fun serveStatus(): Response {
         val m = LinkedHashMap<String, Any?>(AdbBootManager.status(context))
@@ -173,6 +189,39 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
             if (!TokenConfig.setToken(context, t)) return jsonError(400, "empty token")
             jsonOk()
         } catch (e: Exception) { jsonError(400, "bad body") }
+    }
+
+    /** Starts (or updates) a voice session. Returns at once: the RTSP connect happens on the session's own thread. */
+    private fun serveVoicePlay(session: IHTTPSession): Response {
+        val request = try {
+            VoicePlayRequest.fromJson(bodyObj(session))
+        } catch (e: IllegalArgumentException) {
+            return jsonError(400, e.message ?: "bad request")
+        } catch (e: Exception) {
+            return jsonError(400, "bad body")
+        }
+        return when (val outcome = VoiceManager.play(context, request)) {
+            is PlayOutcome.Started -> jsonOk(mapOf("created" to outcome.created, "session" to outcome.session))
+            is PlayOutcome.Refused -> jsonError(outcome.httpCode, outcome.message)
+        }
+    }
+
+    private fun serveVoiceStop(session: IHTTPSession): Response {
+        val path = try {
+            val p = bodyObj(session).get("path")
+            if (p == null || p.isJsonNull) "*" else p.asString.trim()
+        } catch (e: Exception) {
+            return jsonError(400, "bad body")
+        }
+        if (path == "*") return jsonOk(mapOf("stopped" to VoiceManager.stopAll()))
+        if (!VoicePaths.isValid(path)) return jsonError(400, "invalid path")
+        return jsonOk(mapOf("stopped" to if (VoiceManager.stop(path)) 1 else 0))
+    }
+
+    private fun serveVoiceStatus(): Response {
+        val m = LinkedHashMap<String, Any?>(VoiceManager.status())
+        m["version"] = BuildConfig.VERSION_NAME
+        return jsonOk(m)
     }
 
     // Open endpoint: alive + version + the host:port of the VRHM server it reports to (no path, no
@@ -285,6 +334,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
             401 -> Response.Status.UNAUTHORIZED
             403 -> Response.Status.FORBIDDEN
             404 -> Response.Status.NOT_FOUND
+            409 -> Response.Status.CONFLICT
             else -> Response.Status.INTERNAL_ERROR
         }
         return newFixedLengthResponse(status, "application/json",

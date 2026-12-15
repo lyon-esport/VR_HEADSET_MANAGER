@@ -1,4 +1,4 @@
--- One haptic accessory in the device registry (migration 012), keyed by its
+-- One haptic accessory in the device registry (migration 013), keyed by its
 -- hardware id. Called for every accessory a headset reports, before its live
 -- link (accessory.link_upsert).
 --

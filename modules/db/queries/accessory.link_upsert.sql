@@ -1,5 +1,5 @@
 -- The live link of one accessory to the headset that reports it now
--- (migration 012). The accessory row must exist (accessory.upsert first). The
+-- (migration 013). The accessory row must exist (accessory.upsert first). The
 -- trigger set samples the battery into accessory_history when it changed.
 INSERT INTO headset_accessory (headset_id, accessory_id, connected, battery, zones, source, last_seen)
 VALUES (@headset_id, @accessory_id, @connected, @battery, @zones, @source, @last_seen)

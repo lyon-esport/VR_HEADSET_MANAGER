@@ -186,6 +186,122 @@ function Invoke-CompanionPost {
 }
 
 
+function Invoke-CompanionPostMany {
+    <#
+    .SYNOPSIS
+    POSTs a JSON body to the companion of SEVERAL headsets IN PARALLEL with one short timeout
+    (push to talk: the operator's voice must reach every player at the same moment).
+    Returns one result per request: @{ Key; Ok; Status; Error; Ms; Response }. Never throws.
+    .DESCRIPTION
+    Invoke-CompanionPost is sequential with a 4 s timeout, so 20 headsets with one asleep would
+    take over a minute. This one uses System.Net.Http.HttpClient: every request is sent at once
+    and each is cancelled after -TimeoutMs. Ok = HTTP 2xx and the body does not say ok=false.
+    Ms is the time at which the answer was seen (about 5 ms granularity). The shared token
+    goes in the X-VRHM-Token header (Get-CompanionHttpHeaders), the fleet token by default.
+    .PARAMETER Requests
+    @{ Key; IP; Path; Body; Method } items. Key is returned unchanged (e.g. the headset id).
+    Method is 'POST' (default) or 'GET' (no body sent, e.g. GET /voice/status).
+    .EXAMPLE
+    Invoke-CompanionPostMany -TimeoutMs 1500 -Requests @(@{ Key = 3; IP = '192.168.1.243'; Path = '/voice/stop'; Body = @{ path = 'ptt/op-manu' } })
+    #>
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Requests,
+        [string]$Token = '',
+        [int]$CompanionPort = 8765,
+        [int]$TimeoutMs = 1500
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    if ($Requests.Count -eq 0) { return @() }
+    $client = $null
+    $cts = $null
+    try {
+        Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+        if (-not $Token) { $Token = Get-CompanionToken }
+        $headers = Get-CompanionHttpHeaders -Token $Token
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.UseProxy = $false          # LAN addresses: never through a system proxy
+        $client = New-Object System.Net.Http.HttpClient($handler)
+        $client.Timeout = [TimeSpan]::FromMilliseconds($TimeoutMs + 500)
+        $cts = New-Object System.Threading.CancellationTokenSource($TimeoutMs)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+        $pending = New-Object System.Collections.Generic.List[object]
+        foreach ($r in $Requests) {
+            $entry = @{ Key = $r.Key; Task = $null; Ms = -1; Error = ''; Done = $false }
+            try {
+                $isGet = ([string]$r.Method -eq 'GET')
+                $verb = if ($isGet) { [System.Net.Http.HttpMethod]::Get } else { [System.Net.Http.HttpMethod]::Post }
+                $msgReq = New-Object System.Net.Http.HttpRequestMessage($verb, ("http://{0}:{1}{2}" -f $r.IP, $CompanionPort, $r.Path))
+                foreach ($hk in $headers.Keys) { [void]$msgReq.Headers.TryAddWithoutValidation([string]$hk, [string]$headers[$hk]) }
+                if (-not $isGet) {
+                    $json = ConvertTo-Json -Compress -InputObject $(if ($r.Body) { $r.Body } else { @{} })
+                    $msgReq.Content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
+                }
+                $entry.Task = $client.SendAsync($msgReq, $cts.Token)
+            } catch {
+                $entry.Error = $_.Exception.Message
+                $entry.Done = $true
+                $entry.Ms = $sw.ElapsedMilliseconds
+            }
+            $pending.Add($entry)
+        }
+
+        # Poll until every task finished or the timeout is over, noting when each one answered.
+        while ($true) {
+            $open = 0
+            foreach ($e in $pending) {
+                if ($e.Done) { continue }
+                if ($e.Task.IsCompleted) { $e.Done = $true; $e.Ms = $sw.ElapsedMilliseconds } else { $open++ }
+            }
+            if ($open -eq 0 -or $sw.ElapsedMilliseconds -ge ($TimeoutMs + 300)) { break }
+            Start-Sleep -Milliseconds 5
+        }
+
+        foreach ($e in $pending) {
+            $res = @{ Key = $e.Key; Ok = $false; Status = 0; Error = [string]$e.Error; Ms = [int]$e.Ms; Response = $null }
+            if (-not $e.Task) { $results.Add($res); continue }
+            if (-not $e.Done) { $res.Error = 'timeout'; $res.Ms = [int]$sw.ElapsedMilliseconds; $results.Add($res); continue }
+            try {
+                if ($e.Task.IsCanceled) { $res.Error = 'timeout' }
+                elseif ($e.Task.IsFaulted) {
+                    $inner = $e.Task.Exception.GetBaseException()
+                    $res.Error = [string]$inner.Message
+                } else {
+                    $resp = $e.Task.Result
+                    $res.Status = [int]$resp.StatusCode
+                    $body = ''
+                    try { $body = [string]$resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() } catch { }
+                    $parsed = $null
+                    if ($body) { try { $parsed = $body | ConvertFrom-Json } catch { $parsed = $null } }
+                    $res.Response = $parsed
+                    $okBody = $true
+                    if ($parsed -and $parsed.PSObject.Properties['ok'] -and $parsed.ok -eq $false) { $okBody = $false }
+                    $res.Ok = ($resp.IsSuccessStatusCode -and $okBody)
+                    if (-not $res.Ok) {
+                        $detail = if ($parsed -and $parsed.PSObject.Properties['error']) { [string]$parsed.error } else { '' }
+                        $res.Error = if ($detail) { $detail } else { "HTTP $($res.Status)" }
+                    }
+                    $resp.Dispose()
+                }
+            } catch {
+                $res.Error = $_.Exception.Message
+            }
+            $results.Add($res)
+        }
+    } catch {
+        Write-Log "Invoke-CompanionPostMany failed: $_" -Level WARNING
+        $done = @{}
+        foreach ($r in $results) { $done[[string]$r.Key] = $true }
+        foreach ($r in $Requests) {
+            if (-not $done.ContainsKey([string]$r.Key)) { $results.Add(@{ Key = $r.Key; Ok = $false; Status = 0; Error = [string]$_.Exception.Message; Ms = 0; Response = $null }) }
+        }
+    } finally {
+        if ($cts) { try { $cts.Dispose() } catch { } }
+        if ($client) { try { $client.Dispose() } catch { } }
+    }
+    return $results.ToArray()
+}
+
 function Set-CompanionBootMode {
     <#
     .SYNOPSIS
