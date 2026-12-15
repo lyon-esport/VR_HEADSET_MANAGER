@@ -13,4 +13,20 @@
     <color name="vrhm_text">#FFFFFF</color>
     <color name="vrhm_text_secondary">#9AA3B2</color>
     <color name="vrhm_text_dim">#6B7280</color>
+
+    <!-- Spatial redesign (Companion 1.6): soft slate panels, periwinkle accent, mint/rose/amber states -->
+    <color name="sp_bg">#171B24</color>
+    <color name="sp_panel">#222837</color>
+    <color name="sp_panel_ohb">#2A2F45</color>
+    <color name="sp_row">#2B3244</color>
+    <color name="sp_row_ohb">#353C56</color>
+    <color name="sp_stroke">#4B5875</color>
+    <color name="sp_accent">#A9C5FF</color>
+    <color name="sp_ok">#9BE3B0</color>
+    <color name="sp_off">#FF9E9E</color>
+    <color name="sp_warn">#FFD58A</color>
+    <color name="sp_ohb">#F2B8D9</color>
+    <color name="sp_text">#EEF1F7</color>
+    <color name="sp_text_2">#B9C2D6</color>
+    <color name="sp_ink">#171B24</color>
 </resources>

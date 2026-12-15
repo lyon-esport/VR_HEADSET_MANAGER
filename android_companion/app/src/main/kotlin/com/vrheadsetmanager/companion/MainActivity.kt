@@ -1,59 +1,84 @@
 package com.vrheadsetmanager.companion
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 
+/**
+ * Companion main screen ("Spatial" design, one page): ADB over WiFi + VRHM server status on top,
+ * boot behaviour and the OpenHaptic Bridge link below. Settings apply as soon as they change:
+ * there is no separate "apply" step, only Enable / Disable ADB over WiFi.
+ */
 class MainActivity : Activity() {
 
-    private lateinit var tvStatus: TextView
-    private lateinit var tvAdbPill: TextView
-    private lateinit var tvEngine: TextView
-    private lateinit var tvServer: TextView
     private lateinit var tvVersion: TextView
-    private lateinit var tvHint: TextView
-    private lateinit var switchAutoAdb: Switch
-    private lateinit var switchKeepAwake: Switch
+    private lateinit var ivAdbOrb: ImageView
+    private lateinit var tvAdbState: TextView
+    private lateinit var tvEngine: TextView
     private lateinit var btnEnableAdb: Button
-    private lateinit var btnGrantSettings: Button
-    private lateinit var spinnerMode: Spinner
+    private lateinit var ivServerOrb: ImageView
+    private lateinit var tvServerState: TextView
+    private lateinit var tvServer: TextView
+    private lateinit var btnModeTls: Button
+    private lateinit var btnModeClassic: Button
     private lateinit var rowPort: LinearLayout
     private lateinit var etPort: EditText
-    private lateinit var btnApply: Button
+    private lateinit var switchAutoAdb: Switch
+    private lateinit var switchKeepAwake: Switch
+    private lateinit var tvStatus: TextView
+    private lateinit var btnGrantSettings: Button
+    private lateinit var tvHint: TextView
+    private lateinit var tvOhbState: TextView
+    private lateinit var tvOhbBody: TextView
+    private lateinit var btnOpenOhb: Button
 
-    // spinner index -> engine BootMode (on/off is the auto-enable switch, so no "disabled" entry)
-    private val modes = listOf(BootMode.TLS, BootMode.CLASSIC)
+    private val ui = Handler(Looper.getMainLooper())
+    private val refresh = object : Runnable {
+        override fun run() { updateUi(); ui.postDelayed(this, REFRESH_MS) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        tvStatus         = findViewById(R.id.tv_status)
-        tvAdbPill        = findViewById(R.id.tv_adb_pill)
-        tvEngine         = findViewById(R.id.tv_engine)
-        tvServer         = findViewById(R.id.tv_server)
         tvVersion        = findViewById(R.id.tv_version)
-        tvVersion.text   = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
-        tvHint           = findViewById(R.id.tv_hint)
-        switchAutoAdb    = findViewById(R.id.switch_auto_adb)
-        switchKeepAwake  = findViewById(R.id.switch_keep_awake)
+        ivAdbOrb         = findViewById(R.id.iv_adb_orb)
+        tvAdbState       = findViewById(R.id.tv_adb_state)
+        tvEngine         = findViewById(R.id.tv_engine)
         btnEnableAdb     = findViewById(R.id.btn_enable_adb)
-        btnGrantSettings = findViewById(R.id.btn_grant_settings)
-        spinnerMode      = findViewById(R.id.spinner_mode)
+        ivServerOrb      = findViewById(R.id.iv_server_orb)
+        tvServerState    = findViewById(R.id.tv_server_state)
+        tvServer         = findViewById(R.id.tv_server)
+        btnModeTls       = findViewById(R.id.btn_mode_tls)
+        btnModeClassic   = findViewById(R.id.btn_mode_classic)
         rowPort          = findViewById(R.id.row_port)
         etPort           = findViewById(R.id.et_port)
-        btnApply         = findViewById(R.id.btn_apply_connect)
+        switchAutoAdb    = findViewById(R.id.switch_auto_adb)
+        switchKeepAwake  = findViewById(R.id.switch_keep_awake)
+        tvStatus         = findViewById(R.id.tv_status)
+        btnGrantSettings = findViewById(R.id.btn_grant_settings)
+        tvHint           = findViewById(R.id.tv_hint)
+        tvOhbState       = findViewById(R.id.tv_ohb_state)
+        tvOhbBody        = findViewById(R.id.tv_ohb_body)
+        btnOpenOhb       = findViewById(R.id.btn_open_ohb)
+
+        tvStatus.text = "HTTP :${CompanionService.HTTP_PORT}  ·  UDP :${CompanionService.UDP_PORT}"
 
         // master on/off is stored in device-protected prefs so the boot path reads the same value
         val prefs = SelfAdb.dpCtx(this).getSharedPreferences(BootReceiver.PREFS_NAME, MODE_PRIVATE)
@@ -67,54 +92,19 @@ class MainActivity : Activity() {
         switchKeepAwake.isChecked = KeepAwake.isEnabled(this)
         switchKeepAwake.setOnCheckedChangeListener { _, checked -> KeepAwake.setEnabled(this, checked) }
 
-        // Boot ADB mode dropdown (TLS / classic). On/off is the switch above.
-        val labels = listOf(getString(R.string.mode_tls), getString(R.string.mode_classic))
-        spinnerMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
-        spinnerMode.setSelection(modes.indexOf(AdbBootManager.getBootMode(this)).coerceAtLeast(0))
-        spinnerMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            private var first = true
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                val mode = modes[pos]
-                if (first) {   // the initial programmatic setSelection must not apply anything
-                    first = false
-                    rowPort.visibility = if (mode == BootMode.CLASSIC) View.VISIBLE else View.GONE
-                    return
-                }
-                AdbBootManager.setBootMode(this@MainActivity, mode)
-                rowPort.visibility = if (mode == BootMode.CLASSIC) View.VISIBLE else View.GONE
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
+        // Boot mode: a tap stores the mode and applies it (setBootMode runs applyAsync itself).
+        btnModeTls.setOnClickListener { selectMode(BootMode.TLS) }
+        btnModeClassic.setOnClickListener { selectMode(BootMode.CLASSIC) }
 
+        // Classic port: saved and applied when the operator confirms it or leaves the field.
         etPort.setText(AdbBootManager.getClassicPort(this).toString())
-        rowPort.visibility = if (AdbBootManager.getBootMode(this) == BootMode.CLASSIC) View.VISIBLE else View.GONE
-
-        btnApply.setOnClickListener {
-            val port = etPort.text.toString().toIntOrNull()
-            if (port != null && port in 1024..65535) AdbBootManager.setClassicPort(this, port)
-            when (modes[spinnerMode.selectedItemPosition]) {
-                BootMode.CLASSIC -> AdbBootManager.forceClassicNow(this)
-                BootMode.TLS -> AdbBootManager.forceTlsNow(this)
-                BootMode.NONE -> {}
-            }
-            tvEngine.postDelayed({ updateUi() }, 2500)
-            updateUi()
+        etPort.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { savePort(); etPort.clearFocus() }
+            false
         }
+        etPort.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) savePort() }
 
-        btnEnableAdb.setOnClickListener {
-            if (AdbBootManager.isPico()) {
-                tvHint.visibility = View.VISIBLE
-                tvHint.text = "Not supported on Pico."
-                return@setOnClickListener
-            }
-            try {
-                val cur = Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0)
-                Settings.Global.putInt(contentResolver, "adb_wifi_enabled", if (cur == 0) 1 else 0)
-            } catch (_: SecurityException) {
-                tvHint.text = "WRITE_SECURE_SETTINGS not granted - run the adb grant below."
-            }
-            updateUi()
-        }
+        btnEnableAdb.setOnClickListener { toggleAdb() }
 
         btnGrantSettings.setOnClickListener {
             startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
@@ -122,13 +112,70 @@ class MainActivity : Activity() {
             })
         }
 
+        btnOpenOhb.setOnClickListener {
+            packageManager.getLaunchIntentForPackage(OHB_PACKAGE)?.let { startActivity(it) }
+        }
+
         startForegroundService(Intent(this, CompanionService::class.java))
     }
 
     override fun onResume() {
         super.onResume()
+        ui.post(refresh)
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(refresh)
+        super.onPause()
+    }
+
+    private fun selectMode(mode: BootMode) {
+        if (mode == AdbBootManager.getBootMode(this)) return
+        if (mode == BootMode.CLASSIC) savePort(apply = false)
+        AdbBootManager.setBootMode(this, mode)
         updateUi()
     }
+
+    private fun savePort(apply: Boolean = true) {
+        val port = etPort.text.toString().toIntOrNull()
+        if (port == null || port !in 1024..65535) {
+            etPort.setText(AdbBootManager.getClassicPort(this).toString())
+            return
+        }
+        if (port == AdbBootManager.getClassicPort(this)) return
+        AdbBootManager.setClassicPort(this, port)
+        if (apply && AdbBootManager.getBootMode(this) == BootMode.CLASSIC) AdbBootManager.applyAsync(this)
+    }
+
+    /** Enable: bring ADB up in the selected boot mode now. Disable: turn wireless debugging off. */
+    private fun toggleAdb() {
+        if (AdbBootManager.isPico()) {
+            tvHint.visibility = View.VISIBLE
+            tvHint.text = "Not supported on Pico."
+            return
+        }
+        if (!hasSecureSettings()) {
+            tvHint.visibility = View.VISIBLE
+            tvHint.text = getString(R.string.hint_grant_adb)
+            return
+        }
+        if (adbEnabled()) {
+            try { Settings.Global.putInt(contentResolver, "adb_wifi_enabled", 0) } catch (_: SecurityException) {}
+        } else {
+            savePort(apply = false)
+            when (AdbBootManager.getBootMode(this)) {
+                BootMode.CLASSIC -> AdbBootManager.forceClassicNow(this)
+                else -> AdbBootManager.forceTlsNow(this)
+            }
+        }
+        updateUi()
+    }
+
+    private fun adbEnabled(): Boolean =
+        try { Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1 } catch (_: Exception) { false }
+
+    private fun hasSecureSettings(): Boolean =
+        checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
     // host:port of a report URL ("http://192.168.1.37:80/api/..." -> "192.168.1.37:80"); the default
     // port of the scheme is shown too, so the operator sees which of two servers it is. "" when invalid.
@@ -141,31 +188,89 @@ class MainActivity : Activity() {
         } catch (_: Exception) { "" }
     }
 
+    @Suppress("DEPRECATION")
+    private fun wifiIp(): String = try {
+        val ipInt = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo.ipAddress
+        if (ipInt == 0) "" else "${ipInt and 0xFF}.${(ipInt shr 8) and 0xFF}.${(ipInt shr 16) and 0xFF}.${(ipInt shr 24) and 0xFF}"
+    } catch (_: Exception) { "" }
+
+    private fun ago(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        return when {
+            s < 90 -> "${s} s ago"
+            s < 5400 -> "${s / 60} min ago"
+            else -> "${s / 3600} h ago"
+        }
+    }
+
     private fun updateUi() {
-        val adbEnabled = try { Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1 } catch (_: Exception) { false }
-        val canWrite = Settings.System.canWrite(this)
+        val ip = wifiIp()
+        tvVersion.text = listOfNotNull(
+            Build.MODEL,
+            ip.takeIf { it.isNotEmpty() },
+            "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
+        ).joinToString("  ·  ")
 
-        tvStatus.text = "HTTP :${CompanionService.HTTP_PORT}    UDP :${CompanionService.UDP_PORT}"
+        // ADB over WiFi
+        val adbOn = adbEnabled()
+        val st = AdbBootManager.status(this)
+        val mode = AdbBootManager.getBootMode(this)
+        val lc = st["lastConnect"] as? Map<*, *>
+        val conn = if (lc?.get("ok") == true) "connected (${lc["transport"]})" else "not connected"
+        ivAdbOrb.setBackgroundResource(if (adbOn) R.drawable.sp_orb_ok else R.drawable.sp_orb_off)
+        tvAdbState.text = if (adbOn) "Enabled" else "Disabled"
+        tvEngine.text = "mode=${st["bootMode"]}  ·  port ${st["classicPort"]}  ·  $conn"
+        btnEnableAdb.text = getString(if (adbOn) R.string.btn_disable_adb else R.string.btn_enable_adb)
+        btnEnableAdb.setBackgroundResource(if (adbOn) R.drawable.sp_btn_off else R.drawable.sp_btn_ok)
 
-        // The VRHM server this companion reports to (host:port of the report URL), or a hint.
+        // VRHM server: the report URL it was attached with, and whether reports still get through.
         val rUrl = SelfAdb.dpCtx(this).getSharedPreferences(BootReceiver.PREFS_NAME, MODE_PRIVATE)
             .getString(TelemetryReporter.PREF_REPORT_URL, "") ?: ""
         val hostPort = serverHostPort(rUrl)
-        tvServer.text = if (hostPort.isNotEmpty()) "VRHM server  $hostPort" else "VRHM server  not attached yet"
+        val lastOk = TelemetryReporter.Status.lastPushOk
+        val sinceOk = System.currentTimeMillis() - lastOk
+        val staleMs = maxOf(SERVER_STALE_MIN_MS, TelemetryReporter.Status.keepaliveSec * 3_000L)
+        val serverOk = hostPort.isNotEmpty() && lastOk > 0 && sinceOk <= staleMs
+        ivServerOrb.setBackgroundResource(if (serverOk) R.drawable.sp_orb_ok else R.drawable.sp_orb_warn)
+        tvServerState.text = when {
+            hostPort.isEmpty() -> "Not attached"
+            serverOk -> "Connected"
+            else -> "Not connected"
+        }
+        tvServer.text = when {
+            hostPort.isEmpty() -> "Waiting for a VRHM server to adopt this headset"
+            lastOk > 0 -> "$hostPort  ·  last report ${ago(sinceOk)}"
+            else -> "$hostPort  ·  no report yet"
+        }
 
-        tvAdbPill.text = if (adbEnabled) "ENABLED" else "DISABLED"
-        tvAdbPill.setBackgroundResource(if (adbEnabled) R.drawable.bg_pill_on else R.drawable.bg_pill_off)
-        tvAdbPill.setTextColor(getColor(if (adbEnabled) R.color.vrhm_green else R.color.vrhm_text_secondary))
+        // Boot behaviour
+        val classic = mode == BootMode.CLASSIC
+        btnModeTls.setBackgroundResource(if (!classic) R.drawable.sp_bg_seg_on else R.drawable.sp_bg_seg_off)
+        btnModeTls.setTextColor(getColor(if (!classic) R.color.sp_ink else R.color.sp_text))
+        btnModeClassic.setBackgroundResource(if (classic) R.drawable.sp_bg_seg_on else R.drawable.sp_bg_seg_off)
+        btnModeClassic.setTextColor(getColor(if (classic) R.color.sp_ink else R.color.sp_text))
+        rowPort.visibility = if (classic) View.VISIBLE else View.GONE
 
-        btnEnableAdb.text = if (adbEnabled) getString(R.string.btn_disable_adb) else getString(R.string.btn_enable_adb)
+        // Permissions: the grant button and the adb hint only show while something is missing.
+        val canWrite = Settings.System.canWrite(this)
+        val secure = hasSecureSettings()
+        btnGrantSettings.visibility = if (canWrite) View.GONE else View.VISIBLE
+        if (secure && canWrite) tvHint.visibility = View.GONE
+        else if (!secure) { tvHint.visibility = View.VISIBLE; tvHint.text = getString(R.string.hint_grant_adb) }
 
-        // Grant row only matters until WRITE_SETTINGS is granted; hide the button + hint once it is.
-        btnGrantSettings.visibility = if (canWrite) android.view.View.GONE else android.view.View.VISIBLE
-        tvHint.visibility = if (canWrite) android.view.View.GONE else android.view.View.VISIBLE
+        // OpenHaptic Bridge
+        val ohbVersion = try {
+            packageManager.getPackageInfo(OHB_PACKAGE, 0).versionName ?: "?"
+        } catch (_: PackageManager.NameNotFoundException) { null }
+        val ohbLaunch = ohbVersion != null && packageManager.getLaunchIntentForPackage(OHB_PACKAGE) != null
+        tvOhbState.text = if (ohbVersion != null) "Installed  ·  v$ohbVersion" else "Not installed"
+        tvOhbBody.text = getString(if (ohbVersion != null) R.string.ohb_installed_body else R.string.ohb_missing_body)
+        btnOpenOhb.visibility = if (ohbLaunch) View.VISIBLE else View.GONE
+    }
 
-        val st = AdbBootManager.status(this)
-        val lc = st["lastConnect"] as? Map<*, *>
-        val conn = if (lc?.get("ok") == true) "connected (${lc["transport"]})" else "not connected"
-        tvEngine.text = "engine  mode=${st["bootMode"]}  port=${st["classicPort"]}  $conn"
+    companion object {
+        const val OHB_PACKAGE = "fr.lyonesport.openhaptic"
+        private const val REFRESH_MS = 2_000L
+        private const val SERVER_STALE_MIN_MS = 15_000L
     }
 }
