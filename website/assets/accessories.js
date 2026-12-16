@@ -114,9 +114,46 @@
            '&label=' + encodeURIComponent(a.name || a.id);
   }
 
+  // Body order, as worn, left to right: left gun, left arm, left hand, left foot, head, vest, right foot,
+  // right hand, right arm, right gun; unknown types last. Connected devices come first.
+  var BODY_LEFT  = { gun: 0, arm: 1, hand: 2, foot: 3 };
+  var BODY_RIGHT = { foot: 6, hand: 7, arm: 8, gun: 9 };
+  var BODY_MID   = { head: 4, vest: 5 };
+
+  // 'left' / 'right' from the OHB id, the zones or the name (e.g. 'bhaptics:arm.left', 'gun.right', 'Sleeve L').
+  function sideOf(a) {
+    var txt = [a.ohbId, a.id, (a.zones || []).join(' '), a.name, a.ohbName].join(' ').toLowerCase();
+    if (/(^|[^a-z])(left|l)([^a-z]|$)/.test(txt.replace(/[.:_-]/g, ' '))) return 'left';
+    if (/(^|[^a-z])(right|r)([^a-z]|$)/.test(txt.replace(/[.:_-]/g, ' '))) return 'right';
+    return '';
+  }
+
+  function bodyRank(a) {
+    var t = TYPE_ALIAS[a.type] || a.type;
+    if (BODY_MID.hasOwnProperty(t)) return BODY_MID[t];
+    var side = sideOf(a);
+    if (side === 'left' && BODY_LEFT.hasOwnProperty(t)) return BODY_LEFT[t];
+    if (side === 'right' && BODY_RIGHT.hasOwnProperty(t)) return BODY_RIGHT[t];
+    if (BODY_RIGHT.hasOwnProperty(t)) return BODY_RIGHT[t];   // side unknown: right hand side, most guns are right
+    return 10;
+  }
+
+  // A copy of the list sorted for display: connected first, then body order, then name.
+  function sortBody(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (a) { return a && a.id; }).slice().sort(function (x, y) {
+      var cx = x.connected === false ? 1 : 0, cy = y.connected === false ? 1 : 0;
+      if (cx !== cy) return cx - cy;
+      var rx = bodyRank(x), ry = bodyRank(y);
+      if (rx !== ry) return rx - ry;
+      return String(x.name || x.id).localeCompare(String(y.name || y.id));
+    });
+  }
+
   function render(list, opts) {
     opts = opts || {};
     if (!Array.isArray(list) || !list.length) return '';
+    list = sortBody(list);
     var warn = opts.warn != null ? opts.warn : thresholds.warn;
     var crit = opts.crit != null ? opts.crit : thresholds.crit;
     var hid  = parseInt(opts.headsetId, 10) || 0;
@@ -180,6 +217,7 @@
     bindClicks: bindClicks,
     historyUrl: historyUrl,
     icon: iconSvg,
+    sortBody: sortBody,
     levelClass: function (a) { return levelClass(a || {}, thresholds.warn, thresholds.crit); }
   };
 })();

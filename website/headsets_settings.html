@@ -3292,7 +3292,7 @@
         var bs = bridgeState(st);
         html += bs ? 'bridge ' + esc(bs) : (st ? 'status unknown' : 'status not readable');
         html += '</div>';
-        var list = j.devices || [];
+        var list = (window.Accessories && Accessories.sortBody) ? Accessories.sortBody(j.devices || []) : (j.devices || []);
         if (!list.length) {
           html += '<div>' + muted('No haptic device paired in OpenHaptic Bridge.') + '</div>';
           body.innerHTML = html;
