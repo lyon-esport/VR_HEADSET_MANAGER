@@ -522,6 +522,8 @@ $script:SlowRoutes = @{
     '/api/headset-adb-tools-status'      = $true   # 2x dumpsys package over adb
     '/api/headset-companion-reattach'    = $true   # adb settoken + companion /settings
     '/api/headset-companion-approve'     = $true   # companion HTTP /status + /approve/trust (T4.2)
+    '/api/headset-haptics'               = $true   # adb forward + OHB GET
+    '/api/headset-haptics/ping'          = $true   # adb token read + OHB POST
     '/api/uninstall-headset-app'         = $true   # adb uninstall
     '/api/headsets/push-wifi'            = $true
     '/api/app-update/check'              = $true   # GitHub API
@@ -759,6 +761,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/metric-history',                    'Invoke-RouteMetricHistory')
     ,@('GET',   '/api/accessories',                       'Invoke-RouteAccessories')         # haptic accessory registry (DB only)
     ,@('POST',  '/api/accessory/rename',                  'Invoke-RouteAccessoryRename')     # friendly name edit (DB only)
+    ,@('GET',   '/api/headset-haptics',                   'Invoke-RouteHeadsetHaptics')      # OHB status + paired devices, over ADB
+    ,@('POST',  '/api/headset-haptics/ping',              'Invoke-RouteHeadsetHapticsPing')  # OHB test effect on one device, over ADB
     ,@('GET',   '/api/favoriteapps',                      'Invoke-RouteFavoriteapps')
     ,@('GET',   '/api/installedapps',                     'Invoke-RouteInstalledapps')
     ,@('POST',  '/api/uninstallapp',                      'Invoke-RouteUninstallapp')

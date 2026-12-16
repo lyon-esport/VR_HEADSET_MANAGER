@@ -10,6 +10,7 @@
   <script src="assets/topbar.js"></script>
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
+  <script src="assets/accessories.js"></script>
   <style>
     :root {
       --bg:                #111;
@@ -1061,6 +1062,7 @@
             <button type="button" class="adv-tab active" data-adv-tab="headset">Headset settings</button>
             <button type="button" class="adv-tab" data-adv-tab="display">Display quality</button>
             <button type="button" class="adv-tab" data-adv-tab="connectivity">Connectivity</button>
+            <button type="button" class="adv-tab" data-adv-tab="haptics" id="adv-haptics-tab" style="display:none">Haptic devices</button>
           </div>
 
           <!-- Tab: Headset settings -->
@@ -1210,6 +1212,14 @@
             <div class="adv-field adv-field-col" style="width:100%">
               <label title="Headset-side helper apps that re-enable ADB after a reboot. Acts on THIS headset over its own ADB link (USB or WiFi).">ADB helper apps</label>
               <div id="adv-adbtools-body" style="width:100%;font-size:.8rem;"></div>
+            </div>
+          </div>
+
+          <!-- Tab: Haptic devices (shown only when OpenHaptic Bridge answers on the headset) -->
+          <div class="adv-tab-panel" data-adv-panel="haptics">
+            <div class="adv-field adv-field-col" style="width:100%">
+              <label title="Haptic devices (bHaptics, ProTube...) paired in the OpenHaptic Bridge app on this headset. Read and driven over this headset's ADB link.">OpenHaptic Bridge</label>
+              <div id="adv-haptics-body" style="width:100%;font-size:.8rem;"></div>
             </div>
           </div>
         </div>
@@ -3164,8 +3174,10 @@
       // tab is first shown (not on every open - most opens land on the Headset settings tab).
       advResetAdbTools();
       advResetApprove();
+      advResetHaptics();
       advShowTab('headset');   // every open starts on the first tab
       refreshAdvSettings();
+      advLoadHaptics();   // silent probe: reveals the Haptic devices tab only when OHB answers
     }
 
     // Tabs of the Advanced Settings modal: show one panel at a time.
@@ -3181,6 +3193,8 @@
       // The ADB helper apps read is done lazily, the first time the Connectivity tab is viewed.
       if (name === 'connectivity' && typeof advLoadAdbTools === 'function') advLoadAdbTools();
       if (name === 'connectivity' && typeof advLoadApprove === 'function') advLoadApprove();
+      // The Haptic devices tab is refreshed each time it is shown (battery and connection change).
+      if (name === 'haptics') advLoadHaptics();
     }
     (function() {
       var modal = document.getElementById('advsettings-modal');
@@ -3248,6 +3262,110 @@
     // only (no ADB), read lazily when the Connectivity tab is shown, like the helper apps panel.
     var advLoadApprove = function() {};
     var advResetApprove = function() {};
+
+    // "Haptic devices" tab: OpenHaptic Bridge (OHB) on the headset, over ADB (GET /api/headset-haptics,
+    // POST /api/headset-haptics/ping). The tab is hidden until that GET answers ok, so a headset without
+    // OHB (or with OHB stopped / unreachable) never shows it. The probe runs once per dialog open; the tab
+    // re-reads when shown. Ping only: no shutdown, no pause.
+    var advLoadHaptics = function() {};
+    var advResetHaptics = function() {};
+    (function() {
+      var tab = document.getElementById('adv-haptics-tab');
+      var body = document.getElementById('adv-haptics-body');
+      if (!tab || !body) return;
+      var gen = 0;       // bumped at each dialog open: drops answers that belong to a previous headset
+      var busy = false;
+      function muted(t) { return '<span style="color:var(--muted,#888)">' + esc(t) + '</span>'; }
+      // OHB status: appVersion plus a running / stopped bridge. The bridge flag may come as a boolean or a
+      // word, flat or nested, so read it tolerantly.
+      function bridgeState(st) {
+        var v = st ? (st.bridgeRunning !== undefined ? st.bridgeRunning : (st.running !== undefined ? st.running : st.bridge)) : undefined;
+        if (v && typeof v === 'object') v = v.running !== undefined ? v.running : v.state;
+        if (v === undefined || v === null) return '';
+        if (typeof v === 'string') return /^(running|started|on|true|ok)$/i.test(v.trim()) ? 'running' : 'stopped';
+        return v ? 'running' : 'stopped';
+      }
+      function render(j) {
+        var st = j.status || null;
+        var html = '<div style="margin-bottom:6px">OHB ';
+        if (st && st.appVersion) html += esc(st.appVersion) + ' - ';
+        var bs = bridgeState(st);
+        html += bs ? 'bridge ' + esc(bs) : (st ? 'status unknown' : 'status not readable');
+        html += '</div>';
+        var list = j.devices || [];
+        if (!list.length) {
+          html += '<div>' + muted('No haptic device paired in OpenHaptic Bridge.') + '</div>';
+          body.innerHTML = html;
+          return;
+        }
+        var count = {};
+        list.forEach(function(a) { if (a.ohbId) count[a.ohbId] = (count[a.ohbId] || 0) + 1; });
+        list.forEach(function(a, i) {
+          var dup = !!a.ohbId && count[a.ohbId] > 1;
+          var acc = window.Accessories;
+          var lvl = acc ? acc.levelClass(a) : 'off';
+          var bat = (a.battery === null || a.battery === undefined) ? '-' : (Math.round(a.battery) + ' %');
+          var tip = [a.name || a.id, 'OHB id: ' + (a.ohbId || '-')];
+          if (a.ohbName && a.ohbName !== a.name) tip.push('OHB name: ' + a.ohbName);
+          if (a.serial) tip.push('Serial: ' + a.serial);
+          if (dup) tip.push('OHB gives these devices the same id, so the OHB name is sent with the test.');
+          var canPing = a.connected && !!a.ohbId;
+          html += '<div class="adv-hap-row" title="' + esc(tip.join('\n')) + '" style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--card-border)">' +
+            '<span class="acc-chip acc-' + lvl + '" style="border:0;background:none;padding:0">' + (acc ? acc.icon(a.type) : esc(a.type || '')) + '</span>' +
+            '<span style="flex:1;min-width:0">' + esc(a.name || a.id) + (dup ? ' *' : '') + '<br>' + muted(a.model || a.type || '') + '</span>' +
+            '<span style="white-space:nowrap' + (a.connected ? '' : ';color:var(--muted,#888)') + '">' + (a.connected ? 'Connected' : 'Disconnected') + '</span>' +
+            '<span class="acc-chip acc-' + lvl + '" style="border:0;background:none;min-width:3.2em;justify-content:flex-end">' + esc(bat) + '</span>' +
+            (canPing ? '<button class="hs-adv-btn" data-hap-ping="' + i + '" style="font-size:.78rem">Ping</button>' : '<span style="min-width:3.2em"></span>') +
+            '</div>';
+        });
+        body.innerHTML = html;
+        body._list = list;
+      }
+      function load() {
+        if (!_advId) return;
+        var g = gen;
+        body.innerHTML = muted('Reading from the headset...');
+        fetch('/api/headset-haptics?id=' + encodeURIComponent(_advId))
+          .then(function(r) { return r.json().catch(function() { return {}; }); })
+          .then(function(j) {
+            if (g !== gen) return;
+            if (!j.ok) {
+              tab.style.display = 'none';
+              if (tab.classList.contains('active')) advShowTab('headset');
+              return;
+            }
+            tab.style.display = '';
+            render(j);
+          })
+          .catch(function() {
+            if (g !== gen) return;
+            tab.style.display = 'none';
+            if (tab.classList.contains('active')) advShowTab('headset');
+          });
+      }
+      advResetHaptics = function() { gen++; busy = false; body.innerHTML = ''; body._list = null; tab.style.display = 'none'; };
+      // Called silently when the dialog opens (decides whether the tab exists) and when the tab is shown (refresh).
+      advLoadHaptics = load;
+      body.addEventListener('click', function(e) {
+        var btn = e.target.closest ? e.target.closest('[data-hap-ping]') : null;
+        if (!btn || btn.disabled || busy || !_advId || !body._list) return;
+        var a = body._list[parseInt(btn.dataset.hapPing, 10)];
+        if (!a || !a.ohbId) return;
+        var dup = body._list.filter(function(x) { return x.ohbId === a.ohbId; }).length > 1;
+        var payload = { id: parseInt(_advId, 10), ohbId: a.ohbId };
+        if (dup && a.ohbName) payload.name = a.ohbName;
+        var lbl = btn.textContent;
+        var g = gen;
+        busy = true; btn.disabled = true; btn.textContent = 'Pinging...';
+        fetch('/api/headset-haptics/ping', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })
+          .then(function(r) { return r.json().catch(function() { return {}; }); })
+          .then(function(j) { if (!j.ok) alert('Ping failed: ' + (j.error || 'unknown error')); })
+          .catch(function(err) { alert('Ping failed: ' + err); })
+          .then(function() { if (g !== gen) return; busy = false; btn.disabled = false; btn.textContent = lbl; });
+      });
+    })();
     (function() {
       var body = document.getElementById('adv-approve-body');
       if (!body) return;

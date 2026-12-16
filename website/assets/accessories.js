@@ -22,6 +22,8 @@
  *   setThresholds(warn, crit) / loadThresholds()   (loadThresholds reads /api/config; always resolves)
  *   bindClicks()         one delegated click handler: a chip opens metric_history.html
  *   historyUrl(headsetId, accessory)
+ *   icon(type)           -> inline SVG string of the type icon (settings dialog, Haptic devices tab)
+ *   levelClass(a)        -> 'ok' | 'warn' | 'crit' | 'off' with the loaded thresholds (the .acc-chip colour classes)
  *
  * opts: { headsetId, warn, crit, link (default true: chips are buttons), variant ('overlay' = big),
  *         connectedOnly (true: hide disconnected accessories) }
@@ -176,6 +178,8 @@
     setThresholds: setThresholds,
     loadThresholds: loadThresholds,
     bindClicks: bindClicks,
-    historyUrl: historyUrl
+    historyUrl: historyUrl,
+    icon: iconSvg,
+    levelClass: function (a) { return levelClass(a || {}, thresholds.warn, thresholds.crit); }
   };
 })();
