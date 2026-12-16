@@ -167,7 +167,7 @@
   // same name on different voice paths.
   var FUN_NAMES = ['God', 'Zeus', 'Odin', 'Thor', 'Athena', 'Apollo', 'Hermes', 'Poseidon', 'Anubis', 'Merlin', 'Gandalf',
     'The Master', 'The Architect', 'The Oracle', 'The Narrator', 'The Wizard', 'The Boss', 'The Chosen One', 'The Puppet Master', 'The Voice',
-    'Big Boss', 'Game Master', 'Dungeon Master', 'Grand Master', 'Overlord', 'Captain', 'Commander', 'Admiral',
+    'Big Boss', 'Game Master', 'Dungeon Master', 'Grand Master', 'Supreme Leader', 'Overlord', 'Captain', 'Commander', 'Admiral',
     'Mission Control', 'Ground Control', 'Control Tower', 'Voice From Above', 'Guardian Angel', 'Deus Ex Machina', 'Final Boss', 'Morpheus'];
   function funName(not) {
     var base = String(not || '').replace(/ \d+$/, ''), n;
