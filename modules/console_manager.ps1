@@ -1363,14 +1363,13 @@ function Show-MainMenu {
             # child of this one, so it does not depend on this console surviving (a restart asked
             # from the web closes this console while the new instance is still waiting for us).
             try {
-                Start-Process cmd.exe -ArgumentList @(
-                    "/c", "start", "`"VR HEADSET MANAGER`"",
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-ExecutionPolicy", "Bypass",
-                    "-File", "`"$mainScript`"",
-                    "-WaitForPid", $PID
-                ) -WindowStyle Hidden
+                # Through the launcher exe, like a normal start: the taskbar shows the icon of the
+                # program that owns the console, which would be PowerShell's otherwise. The exe hands
+                # its arguments over to main.ps1.
+                $launcher = Join-Path $global:ScriptPath 'START_VR_HEADSET_MANAGER.exe'
+                $program = if (Test-Path -LiteralPath $launcher) { @("`"$launcher`"") }
+                           else { @("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$mainScript`"") }
+                Start-Process cmd.exe -ArgumentList (@("/c", "start", "`"VR HEADSET MANAGER`"") + $program + @("-WaitForPid", $PID)) -WindowStyle Hidden
                 Write-RestartTrace -Step 'console 00: relaunch spawned'
             } catch {
                 Write-RestartTrace -Step ("console 00: relaunch FAILED: " + $_.Exception.Message)
