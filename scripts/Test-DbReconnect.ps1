@@ -78,15 +78,28 @@ try {
     Assert-Case "two runspaces ($cut handles lost): both recover" ($v -eq 2 -and $shared.Value -eq 2 -and -not $shared.Error)
     $shared.Stop = $true; [void]$ps.EndInvoke($async)
 
-    # A runspace that never lets go: refused for a while, then reopened anyway.
+    # A runspace that keeps its dead connection for ever (a busy or idle worker).
     $state = Get-DbReconnectState
-    $state['Open']['ghost'] = -1; $state['Since'] = [datetime]::UtcNow; Close-DbConnection
-    $script:DbReconnectWaitMs = 200
-    $refused = $false
-    try { [void](Invoke-DbScalar -Sql 'SELECT 1') } catch { $refused = $true }
-    $state['Since'] = [datetime]::UtcNow.AddSeconds(-60)
-    Assert-Case 'a runspace that never closes: waits, then goes on' ($refused -and (Invoke-DbScalar -Sql 'SELECT 1') -eq 1)
-    $state['Open'].Remove('ghost')
+    $rs2 = [runspacefactory]::CreateRunspace(); $rs2.Open()
+    $ps2 = [powershell]::Create(); $ps2.Runspace = $rs2
+    [void]$ps2.AddScript({
+        param($root, $db)
+        $global:ScriptPath = $root; $global:databaseFilePath = $db
+        . (Join-Path $root 'modules\database.ps1')
+        Invoke-DbScalar -Sql 'SELECT COUNT(*) FROM t'
+    }).AddArgument($root).AddArgument($global:databaseFilePath)
+    [void]$ps2.Invoke()
+    $good = 0
+    for ($i = 0; $i -lt 3; $i++) {
+        $cut = [HandleCutter]::Cut($leaf)
+        [void](Invoke-DbNonQuery -Sql 'INSERT INTO t VALUES (9)')
+        if ($cut -gt 0 -and (Invoke-DbScalar -Sql 'SELECT COUNT(*) FROM t') -eq (3 + $i)) { $good++ }
+    }
+    Assert-Case 'a runspace that never closes its dead connection: the others recover, three cuts in a row' ($good -eq 3)
+    for ($i = 0; $i -lt 22; $i++) { Reset-DbConnection; [void](Invoke-DbNonQuery -Sql 'INSERT INTO t VALUES (9)') }
+    Assert-Case 'every path spelling opens the same file' ((Invoke-DbScalar -Sql 'SELECT COUNT(*) FROM t') -eq 27)
+    $rs2.Dispose()
+    Assert-Case 'network path spelling' ((Get-DbOpenPath -DatabasePath '\\srv\share\a.db' -Generation 1) -eq '\\\\?\UNC\srv\share\a.db')
 
     # An ordinary SQL error must not reconnect.
     $before = [int]$state['Generation']

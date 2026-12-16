@@ -45,8 +45,6 @@ $script:DbTransactionDepth = 0
 $script:DbAssemblyLoaded  = $false
 $script:DbBusyWarned      = $false  # WARNING once per contention burst
 $script:DbConnGeneration  = 0       # drive-cut generation the connection was opened in (see Get-DbReconnectState)
-$script:DbReconnectWaitMs = 3000    # longest wait for the other runspaces to let go of their dead connection
-$script:DbReconnectMaxSec = 30      # after this long, reopen even when one of them never did
 
 
 # -------------------------------------------------------------------
@@ -227,23 +225,26 @@ function Get-DbConnection {
         New-Item -ItemType Directory -Path $dbFolder -Force | Out-Null
     }
 
-    Wait-DbReconnect
     $generation = [int](Get-DbReconnectState)['Generation']
-    $conn = New-Object System.Data.SQLite.SQLiteConnection((Get-DbConnectionString -DatabasePath $DatabasePath))
-    $conn.Open()
+    $conn = New-Object System.Data.SQLite.SQLiteConnection((Get-DbConnectionString -DatabasePath (Get-DbOpenPath -DatabasePath $DatabasePath -Generation $generation)))
+    $script:DbConnGeneration = $generation   # set first: a failed open is judged by it too
+    try {
+        $conn.Open()
 
-    # WAL is a persistent property of the file, the rest are per-connection.
-    $pragma = $conn.CreateCommand()
-    $pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;"
-    $pragma.ExecuteNonQuery() | Out-Null
-    $pragma.Dispose()
+        # WAL is a persistent property of the file, the rest are per-connection.
+        $pragma = $conn.CreateCommand()
+        $pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;"
+        $pragma.ExecuteNonQuery() | Out-Null
+        $pragma.Dispose()
+    } catch {
+        try { $conn.Dispose() } catch { }
+        throw
+    }
 
     $script:DbConn           = $conn
     $script:DbConnPath       = $DatabasePath
     $script:DbConnRunspaceId = [System.Management.Automation.Runspaces.Runspace]::DefaultRunspace.InstanceId
     $script:DbPrepared       = @{}   # prepared commands are bound to a connection
-    $script:DbConnGeneration = $generation
-    (Get-DbReconnectState)['Open'][[string]$script:DbConnRunspaceId] = $generation
     return $script:DbConn
 }
 
@@ -284,7 +285,6 @@ function Close-DbConnection {
         }
         try { $script:DbConn.Close() } catch { }
         try { $script:DbConn.Dispose() } catch { }
-        (Get-DbReconnectState)['Open'].Remove([string]$script:DbConnRunspaceId)
     }
 
     $script:DbConn           = $null
@@ -301,18 +301,20 @@ function Close-DbConnection {
 # dies while SQLiteConnection.State stays 'Open': each call then fails for good
 # with "locking protocol" (the WAL lock file) or a disk I/O error.
 #
-# Reopening this runspace's connection alone is not enough: SQLite shares ONE
-# handle on the -shm file between all connections of a process, and keeps it
-# until the last of them is closed. So a cut raises a process-wide generation,
-# every runspace closes its older connection (Sync-DbConnection, called on each
-# database call and by the idle loops of the web server), and a new connection
-# is opened only once no older one is left. Each runspace still touches only
-# its own connection.
+# Reopening this runspace's connection is not enough: SQLite shares ONE handle
+# on the -shm file between all connections of a process that use the same file
+# NAME, and keeps it until the last of them is closed - and an idle runspace may
+# never close its own. So a cut raises a process-wide generation, and each
+# generation opens the same file under another spelling of its path
+# (Get-DbOpenPath): SQLite then builds fresh handles and never meets the dead
+# ones. Windows file locks belong to a handle, so connections under different
+# spellings still exclude each other. Each runspace touches only its own
+# connection, and drops an old one on its next call or Sync-DbConnection.
 # -------------------------------------------------------------------
 
 <#
 .SYNOPSIS
-    Process-wide reconnection state: @{ Generation; Since; Open = @{ runspace id = generation } }.
+    Process-wide reconnection state: @{ Generation = number of drive cuts noticed }.
 .EXAMPLE
     $generation = (Get-DbReconnectState)['Generation']
 #>
@@ -324,7 +326,7 @@ function Get-DbReconnectState {
     try {
         $state = $domain.GetData('VrhmDbReconnect')
         if (-not $state) {
-            $state = [hashtable]::Synchronized(@{ Generation = 0; Since = [datetime]::MinValue; Open = [hashtable]::Synchronized(@{}) })
+            $state = [hashtable]::Synchronized(@{ Generation = 0 })
             $domain.SetData('VrhmDbReconnect', $state)
         }
     } finally { [System.Threading.Monitor]::Exit($domain) }
@@ -342,36 +344,38 @@ function Sync-DbConnection {
     if ($script:DbConnGeneration -lt [int](Get-DbReconnectState)['Generation']) { Close-DbConnection }
 }
 
-# Before opening: gives the other runspaces time to close the connections of an older generation.
-# Throws when one is still open after DbReconnectWaitMs (the next call tries again), except
-# DbReconnectMaxSec after the cut: a runspace that died without closing must not block the rest.
-function Wait-DbReconnect {
-    $state = Get-DbReconnectState
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $generation = [int]$state['Generation']
-        $older = @(@($state['Open'].Values) | Where-Object { [int]$_ -lt $generation })
-        if ($older.Count -eq 0) { return }
-        if (([datetime]::UtcNow - $state['Since']).TotalSeconds -ge $script:DbReconnectMaxSec) { return }
-        if ($watch.ElapsedMilliseconds -ge $script:DbReconnectWaitMs) {
-            throw "Database is reconnecting after its drive was disconnected."
-        }
-        Start-Sleep -Milliseconds 50
-    }
+<#
+.SYNOPSIS
+    The Data Source text of the database for one generation: the plain path for 0, then \\?\ spellings of the same file.
+.DESCRIPTION
+    20 spellings, then the first ones again. The doubled leading backslashes are what
+    System.Data.SQLite expects of a path that starts with two of them.
+.EXAMPLE
+    Get-DbOpenPath -DatabasePath 'L:\app\data\vrhm.db' -Generation 1
+#>
+function Get-DbOpenPath {
+    param([Parameter(Mandatory = $true)][string]$DatabasePath, [int]$Generation = 0)
+    $level = $Generation % 20
+    if ($level -le 0) { return $DatabasePath }
+    $path = [System.IO.Path]::GetFullPath($DatabasePath)
+    if ($path.StartsWith('\\')) { $path = 'UNC\' + $path.Substring(2) }
+    return ('\\\\?\' + ('GLOBALROOT\DosDevices\' * ($level - 1)) + $path)
 }
 
 <#
 .SYNOPSIS
     $true when an error means the database file handles are dead (protocol, I/O error, cannot open).
+    -Opening: for a failed open, where "cannot open" only means that the drive is not back yet.
 .EXAMPLE
     if (Test-DbConnectionLost -Exception $_.Exception) { Reset-DbConnection }
 #>
 function Test-DbConnectionLost {
-    param($Exception)
+    param($Exception, [switch]$Opening)
+    $codes = if ($Opening) { @(10, 15) } else { @(10, 14, 15) }
     # A .NET method call that throws reaches PowerShell wrapped in a MethodInvocationException.
     for ($ex = $Exception; $ex; $ex = $ex.InnerException) {
         if ($ex -is [System.Data.SQLite.SQLiteException]) {
-            return (@(10, 14, 15) -contains ([int]$ex.ResultCode -band 0xFF))
+            return ($codes -contains ([int]$ex.ResultCode -band 0xFF))
         }
     }
     return $false
@@ -389,7 +393,6 @@ function Reset-DbConnection {
     try {
         # Only the first runspace that notices a cut raises the generation.
         if ($script:DbConnGeneration -ge [int]$state['Generation']) {
-            $state['Since'] = [datetime]::UtcNow
             $state['Generation'] = [int]$state['Generation'] + 1
         }
     } finally { [System.Threading.Monitor]::Exit($state) }
@@ -588,7 +591,7 @@ function Invoke-DbWithRetry {
         } catch {
             $ex = $_.Exception
             # Dead file handles (drive cut): reconnect and replay once.
-            if (-not $reconnected -and $script:DbConn -and (Test-DbConnectionLost -Exception $ex)) {
+            if (-not $reconnected -and (Test-DbConnectionLost -Exception $ex -Opening:(-not $script:DbConn))) {
                 $reconnected = $true
                 Write-DbLog ("Database connection lost during {0} ({1}); reconnecting." -f $Operation, (([string]$ex.Message) -replace '\s+', ' ')) -Level WARNING
                 Reset-DbConnection
