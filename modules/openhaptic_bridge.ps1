@@ -31,8 +31,10 @@ function Test-AccessoryMetricKey {
 }
 
 # One OHB / companion device object to the VRHM accessory object, or $null when it has no usable id.
-# Returns [PSCustomObject]@{ id; brand; type; name; model; serial; connected; battery; zones }.
+# Returns [PSCustomObject]@{ id; ohbId; brand; type; name; model; serial; connected; battery; zones }.
 # type is never empty ('unknown'), serial is '' when absent, battery is $null or 0-100, zones an array.
+# ohbId is the id OHB itself uses (what its API takes, shared by two vests); '' when it is not a valid id.
+# It is only returned live (panel of the Advanced Settings), never stored.
 # Example: ConvertTo-HeadsetAccessory -Raw ($json.devices[0])
 function ConvertTo-HeadsetAccessory {
     param($Raw)
@@ -47,6 +49,7 @@ function ConvertTo-HeadsetAccessory {
     $text = { param($n, $max) $v = (& $get $n); if ($null -eq $v) { return '' }; $s = ([string]$v).Trim(); if ($s.Length -gt $max) { $s = $s.Substring(0, $max) }; return $s }
     $brand = (& $text 'brand' 32).ToLowerInvariant()
     $id = ([string](& $get 'id')).Trim()
+    $ohbId = $(if ($id -match $script:OhbIdPattern) { $id } else { '' })
     # OHB ids bHaptics devices by body position ('bhaptics:vest'), so two vests share one id. The
     # Bluetooth address is the hardware identity: it keys the row and the history when OHB gives it.
     $addr = (& $text 'address' 32).ToUpperInvariant()
@@ -72,6 +75,7 @@ function ConvertTo-HeadsetAccessory {
     }
     return [PSCustomObject]@{
         id        = $id
+        ohbId     = $ohbId
         brand     = $brand
         type      = $type
         name      = (& $text 'name' 64)
@@ -109,6 +113,14 @@ function Get-HeadsetAccessorySignature {
     return ($parts -join ';') + '@' + $Source
 }
 
+# The adb serial of a poll device object (DeviceId) or of an adb serial / "IP:port" string; '' when none.
+function Get-OpenHapticDeviceId {
+    param($Device)
+    if ($Device -is [string]) { return $Device.Trim() }
+    if ($Device -and $Device.PSObject.Properties['DeviceId']) { return ([string]$Device.DeviceId).Trim() }
+    return ''
+}
+
 # Creates an adb forward of the headset's OHB port on a free local port; returns the port, 0 on failure.
 function New-OpenHapticForward {
     param([Parameter(Mandatory = $true)][string]$DeviceId, [string]$Adb = $global:adbPath)
@@ -137,11 +149,13 @@ function Clear-OpenHapticForwards {
     foreach ($id in @($script:OhbForwards.Keys)) { Remove-OpenHapticForward -DeviceId $id -Adb $Adb }
 }
 
-# GET /v1/devices through a forwarded local port; the response body text. Throws on refusal or timeout.
+# GET <Path> (default /v1/devices, which needs no token) through a forwarded local port; the response body
+# text. -Token is sent as X-OHB-Token when given. Throws on refusal, timeout or a non-2xx answer.
 function Invoke-OpenHapticGet {
-    param([Parameter(Mandatory = $true)][int]$Port, [int]$TimeoutMs = 2000)
-    $req = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create(('http://127.0.0.1:{0}/v1/devices' -f $Port))
+    param([Parameter(Mandatory = $true)][int]$Port, [int]$TimeoutMs = 2000, [string]$Path = '/v1/devices', [string]$Token = '')
+    $req = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create(('http://127.0.0.1:{0}{1}' -f $Port, $Path))
     $req.Method = 'GET'
+    if ($Token) { $req.Headers.Add('X-OHB-Token', $Token) }
     $req.Timeout = $TimeoutMs
     $req.ReadWriteTimeout = $TimeoutMs
     $req.Proxy = $null
@@ -166,7 +180,7 @@ function Invoke-OpenHapticGet {
 function Get-OpenHapticAccessories {
     param([Parameter(Mandatory = $true)]$Device, [string]$Adb = $global:adbPath)
     try {
-        $id = if ($Device -is [string]) { $Device.Trim() } elseif ($Device -and $Device.PSObject.Properties['DeviceId']) { [string]$Device.DeviceId } else { '' }
+        $id = Get-OpenHapticDeviceId -Device $Device
         if (-not $id) { return $null }
         $fresh = $false
         $port = 0
@@ -189,6 +203,187 @@ function Get-OpenHapticAccessories {
         return ConvertTo-HeadsetAccessoryList -Raw $obj.devices
     } catch {
         return $null
+    }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Advanced Settings "Haptic devices" tab: live panel and test effect, over ADB only.
+# Commands need OHB's API token, which the app writes to a file readable over adb.
+# ---------------------------------------------------------------------------------------------
+
+# Adb serial -> OHB API token (memory only, never written to disk or returned to the web).
+$script:OhbTokens = @{}
+$script:OhbTokenPath = '/sdcard/Android/data/fr.lyonesport.openhaptic/files/api_token'
+
+# The OHB API token of a headset, read over adb and cached per headset. -Refresh re-reads it (after a 401).
+# '' when it cannot be read. Never throws.
+# Example: $tok = Get-OpenHapticToken -Device 'SERIAL123' -Refresh
+function Get-OpenHapticToken {
+    param([Parameter(Mandatory = $true)]$Device, [switch]$Refresh, [string]$Adb = $global:adbPath)
+    try {
+        $id = Get-OpenHapticDeviceId -Device $Device
+        if (-not $id) { return '' }
+        if (-not $Refresh -and $script:OhbTokens.ContainsKey($id)) { return [string]$script:OhbTokens[$id] }
+        $r = Invoke-Adb -Arguments @('-s', $id, 'shell', 'cat', $script:OhbTokenPath) -Adb $Adb -TimeoutSeconds 4
+        if (-not $r.Ok) { return '' }
+        $tok = ((@($r.StdOut) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1) -as [string])
+        # No whitespace and no control characters: the value goes into an HTTP header.
+        if (-not $tok -or $tok -notmatch '^[\x21-\x7E]{1,256}$') { return '' }
+        $script:OhbTokens[$id] = $tok
+        return $tok
+    } catch {
+        return ''
+    }
+}
+
+# One POST through a forwarded local port. Returns @{ Ok; Status; Error } (Status 0 = no HTTP answer).
+function Send-OpenHapticPostOnce {
+    param([Parameter(Mandatory = $true)][int]$Port, [Parameter(Mandatory = $true)][string]$Path, [string]$Body = '', [string]$Token = '', [int]$TimeoutMs = 3000)
+    $resp = $null
+    try {
+        $req = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create(('http://127.0.0.1:{0}{1}' -f $Port, $Path))
+        $req.Method = 'POST'
+        $req.Timeout = $TimeoutMs
+        $req.ReadWriteTimeout = $TimeoutMs
+        $req.Proxy = $null
+        $req.KeepAlive = $false
+        $req.ContentType = 'application/json'
+        if ($Token) { $req.Headers.Add('X-OHB-Token', $Token) }
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
+        $req.ContentLength = $bytes.Length
+        $stream = $req.GetRequestStream()
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        $resp = $req.GetResponse()
+        return @{ Ok = $true; Status = [int]$resp.StatusCode; Error = '' }
+    } catch [System.Net.WebException] {
+        $we = $_.Exception
+        if ($we.Response) {
+            $code = [int]([System.Net.HttpWebResponse]$we.Response).StatusCode
+            try { $we.Response.Close() } catch { }
+            return @{ Ok = $false; Status = $code; Error = ('HTTP {0}' -f $code) }
+        }
+        return @{ Ok = $false; Status = 0; Error = $we.Message }
+    } catch {
+        return @{ Ok = $false; Status = 0; Error = $_.Exception.Message }
+    } finally {
+        if ($resp) { $resp.Close() }
+    }
+}
+
+# POST <Path> with a JSON body to OHB on a headset, through the adb forward and with the API token.
+# One retry on a stale forward (no HTTP answer on a cached forward) and one on a 401 (token re-read).
+# -Device is the poll device object or an adb serial. Returns @{ Ok; Status; Error }. Never throws.
+# Example: Invoke-OpenHapticPost -Device $dev -Path '/v1/test' -Body '{"device":"protube:100000001"}'
+function Invoke-OpenHapticPost {
+    param([Parameter(Mandatory = $true)]$Device, [Parameter(Mandatory = $true)][string]$Path, [string]$Body = '', [string]$Adb = $global:adbPath)
+    try {
+        $id = Get-OpenHapticDeviceId -Device $Device
+        if (-not $id) { return @{ Ok = $false; Status = 0; Error = 'No ADB device' } }
+        $token = Get-OpenHapticToken -Device $id -Adb $Adb
+        if (-not $token) { return @{ Ok = $false; Status = 0; Error = 'OHB API token not readable over ADB (is OpenHaptic Bridge installed and started?)' } }
+        $fresh = $false
+        $port = 0
+        if ($script:OhbForwards.ContainsKey($id)) { $port = [int]$script:OhbForwards[$id] }
+        if ($port -le 0) { $port = New-OpenHapticForward -DeviceId $id -Adb $Adb; $fresh = $true }
+        if ($port -le 0) { return @{ Ok = $false; Status = 0; Error = 'OHB not reachable over ADB' } }
+        $r = Send-OpenHapticPostOnce -Port $port -Path $Path -Body $Body -Token $token
+        if ($r.Status -eq 0 -and -not $fresh) {
+            Remove-OpenHapticForward -DeviceId $id -Adb $Adb
+            $port = New-OpenHapticForward -DeviceId $id -Adb $Adb
+            if ($port -gt 0) { $r = Send-OpenHapticPostOnce -Port $port -Path $Path -Body $Body -Token $token }
+        }
+        if ($r.Status -eq 401) {
+            $token = Get-OpenHapticToken -Device $id -Refresh -Adb $Adb
+            if ($token -and $script:OhbForwards.ContainsKey($id)) {
+                $r = Send-OpenHapticPostOnce -Port ([int]$script:OhbForwards[$id]) -Path $Path -Body $Body -Token $token
+            }
+        }
+        return $r
+    } catch {
+        return @{ Ok = $false; Status = 0; Error = $_.Exception.Message }
+    }
+}
+
+# The JSON body of OHB POST /v1/test. -Duplicate (the OHB id is shared by several devices, e.g. two TactSuits
+# both 'bhaptics:vest') adds the OHB name so OHB can tell them apart; otherwise only the device id is sent.
+# Example: New-OpenHapticPingBody -OhbId 'bhaptics:vest' -Name 'Vest 1' -Duplicate   # {"device":"bhaptics:vest","name":"Vest 1"}
+function New-OpenHapticPingBody {
+    param([Parameter(Mandatory = $true)][string]$OhbId, [string]$Name = '', [switch]$Duplicate)
+    $o = [ordered]@{ device = $OhbId }
+    if ($Duplicate -and $Name) { $o['name'] = $Name }
+    return (ConvertTo-Json -InputObject $o -Compress)
+}
+
+# Plays OHB's test effect on one device (POST /v1/test). -OhbId is the raw OHB id of the accessory; pass -Name
+# (the OHB name) when several devices share that id. Returns @{ ok; error }. Never throws.
+# Example: Invoke-OpenHapticPing -Device $dev -OhbId 'bhaptics:vest' -Name 'Vest 1'
+function Invoke-OpenHapticPing {
+    param([Parameter(Mandatory = $true)]$Device, [Parameter(Mandatory = $true)][string]$OhbId, [string]$Name = '', [string]$Adb = $global:adbPath)
+    $cleanName = ([string]$Name).Trim()
+    if ($OhbId -notmatch $script:OhbIdPattern) { return @{ ok = $false; error = 'invalid device id' } }
+    if ($cleanName.Length -gt 64) { return @{ ok = $false; error = 'name longer than 64 characters' } }
+    if ($cleanName -match '[\x00-\x1F\x7F]') { return @{ ok = $false; error = 'invalid characters in name' } }
+    $body = New-OpenHapticPingBody -OhbId $OhbId -Name $cleanName -Duplicate:([bool]$cleanName)
+    $r = Invoke-OpenHapticPost -Device $Device -Path '/v1/test' -Body $body -Adb $Adb
+    if ($r.Ok) { return @{ ok = $true; error = '' } }
+    $msg = switch ([int]$r.Status) {
+        400 { 'OHB rejected the request' }
+        401 { 'OHB refused the API token' }
+        404 { 'OHB does not know this device' }
+        429 { 'Too many test requests, wait a moment' }
+        default { [string]$r.Error }
+    }
+    return @{ ok = $false; error = $msg }
+}
+
+# What the "Haptic devices" tab shows: @{ ok; status; devices }. ok is $false when OHB is unreachable (the tab
+# stays hidden). status is OHB's GET /v1/status object, or $null when it could not be read. devices is one
+# object per paired device: @{ id; ohbId; brand; type; name (friendly name of the registry, else the OHB name);
+# ohbName; model; serial; connected; battery; zones }. Read over adb (Get-OpenHapticAccessories). Never throws.
+# Example: Get-OpenHapticPanel -Device $dev
+function Get-OpenHapticPanel {
+    param([Parameter(Mandatory = $true)]$Device, [string]$Adb = $global:adbPath)
+    try {
+        $id = Get-OpenHapticDeviceId -Device $Device
+        if (-not $id) { return @{ ok = $false; status = $null; devices = @() } }
+        $acc = Get-OpenHapticAccessories -Device $id -Adb $Adb
+        if ($null -eq $acc) { return @{ ok = $false; status = $null; devices = @() } }
+        $status = $null
+        try {
+            if ($script:OhbForwards.ContainsKey($id)) {
+                $port = [int]$script:OhbForwards[$id]
+                $token = Get-OpenHapticToken -Device $id -Adb $Adb
+                $body = $null
+                try { $body = Invoke-OpenHapticGet -Port $port -Path '/v1/status' -Token $token }
+                catch {
+                    # A stale cached token answers 401: re-read it once.
+                    $token = Get-OpenHapticToken -Device $id -Refresh -Adb $Adb
+                    if ($token) { $body = Invoke-OpenHapticGet -Port $port -Path '/v1/status' -Token $token }
+                }
+                if (-not [string]::IsNullOrWhiteSpace($body)) { $status = $body | ConvertFrom-Json }
+            }
+        } catch { $status = $null }
+        $friendly = @{}
+        foreach ($r in @(Get-AccessoryRegistry)) { $friendly[[string]$r.id] = [string]$r.name }
+        $devices = @(@($acc) | ForEach-Object {
+            $shown = if ($friendly.ContainsKey([string]$_.id) -and $friendly[[string]$_.id]) { $friendly[[string]$_.id] } else { [string]$_.name }
+            @{
+                id        = [string]$_.id
+                ohbId     = [string]$_.ohbId
+                brand     = [string]$_.brand
+                type      = [string]$_.type
+                name      = $shown
+                ohbName   = [string]$_.name
+                model     = [string]$_.model
+                serial    = [string]$_.serial
+                connected = [bool]$_.connected
+                battery   = $_.battery
+                zones     = @($_.zones)
+            }
+        })
+        return @{ ok = $true; status = $status; devices = $devices }
+    } catch {
+        return @{ ok = $false; status = $null; devices = @() }
     }
 }
 

@@ -204,6 +204,19 @@ $pos = ConvertTo-HeadsetAccessoryList -Raw @(
 )
 Assert-Case 'accessories: two vests with one OHB id are keyed by address, dotted ids kept' (@($pos).Count -eq 3 -and $pos[0].id -eq 'bhaptics:AA:BB:CC:00:00:01' -and $pos[1].id -eq 'bhaptics:AA:BB:CC:00:00:03' -and $pos[2].id -eq 'bhaptics:arm.left')
 Assert-Case 'accessories: a dotted id is a valid metric key' ((Test-AccessoryMetricKey -Metric 'acc:bhaptics:arm.left') -eq 'bhaptics:arm.left')
+# ohbId is OHB's own id (shared by the two vests), whatever the VRHM id is re-keyed to; '' when OHB's id is not valid.
+Assert-Case 'accessories: ohbId keeps the raw OHB id when the id is re-keyed by address' ($pos[0].ohbId -eq 'bhaptics:vest' -and $pos[1].ohbId -eq 'bhaptics:vest' -and $pos[0].id -ne $pos[1].id -and $pos[2].ohbId -eq 'bhaptics:arm.left')
+$badRaw = ConvertTo-HeadsetAccessory -Raw ([PSCustomObject]@{ id = 'vest'; brand = 'bhaptics'; type = 'vest'; name = 'X'; address = 'AA:BB:CC:00:00:21'; connected = $true })
+Assert-Case 'accessories: an invalid OHB id gives an empty ohbId (no Ping) but the address key still works' ($badRaw.id -eq 'bhaptics:AA:BB:CC:00:00:21' -and $badRaw.ohbId -eq '')
+# Ping body: the OHB name is added only for an OHB id shared by several devices.
+$b1 = New-OpenHapticPingBody -OhbId 'protube:100000001' -Name 'ProVolver' | ConvertFrom-Json
+Assert-Case 'ping body: unique OHB id sends the device only' ($b1.device -eq 'protube:100000001' -and -not $b1.PSObject.Properties['name'])
+$b2 = New-OpenHapticPingBody -OhbId 'bhaptics:vest' -Name 'Vest 1' -Duplicate | ConvertFrom-Json
+Assert-Case 'ping body: duplicated OHB id sends device and OHB name' ($b2.device -eq 'bhaptics:vest' -and $b2.name -eq 'Vest 1')
+$b3 = New-OpenHapticPingBody -OhbId 'bhaptics:vest' -Duplicate | ConvertFrom-Json
+Assert-Case 'ping body: duplicated id without a name sends the device only' ($b3.device -eq 'bhaptics:vest' -and -not $b3.PSObject.Properties['name'])
+$pg = Invoke-OpenHapticPing -Device 'FAKESERIAL1' -OhbId 'bad id'
+Assert-Case 'ping: an invalid OHB id is refused before any adb call' (-not $pg.ok -and $pg.error -eq 'invalid device id')
 # Devices untested on hardware (Tactosy hands/feet/arms, Tactal, OWO): synthetic OHB shapes, type aliases.
 $untested = ConvertTo-HeadsetAccessoryList -Raw @(
     [PSCustomObject]@{ id = 'bhaptics:hand.left'; brand = 'bhaptics'; type = 'hand'; name = 'Tactosy for Hands L'; address = 'AA:BB:CC:00:00:11'; connected = $true; battery = 77 },

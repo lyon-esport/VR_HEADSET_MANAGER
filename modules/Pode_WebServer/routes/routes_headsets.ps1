@@ -1205,6 +1205,88 @@ function Invoke-RouteAccessories {
     return
 }
 
+# API: GET /api/headset-haptics?id=<headsetId>  - the "Haptic devices" tab of the Advanced Settings: the OHB
+# status and the paired devices of that headset, read live over its ADB link (adb forward to OHB).
+# Answers {ok,status,devices,error}; ok=false (error set) when the headset or OHB is unreachable, which keeps
+# the tab hidden. Slow lane (adb). Backend: Get-OpenHapticPanel.
+function Invoke-RouteHeadsetHaptics {
+    # GET /api/headset-haptics
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $hsId = 0
+        [void][int]::TryParse([string]$request.QueryString['id'], [ref]$hsId)
+        if ($hsId -le 0) {
+            Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id required' }
+            return
+        }
+        $r = Resolve-AdbToolsRouteDevice -Id $hsId
+        if (-not $r.Ok) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; status = $null; devices = @(); error = [string]$r.Error }
+            return
+        }
+        $panel = Get-OpenHapticPanel -Device $r.Device -Adb $adbPath
+        $err = if ($panel.ok) { '' } else { 'OpenHaptic Bridge not reachable on this headset' }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$panel.ok; status = $panel.status; devices = @($panel.devices); error = $err }
+    } catch {
+        try { Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' } } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/headset-haptics/ping  body: {"id":<headsetId>,"ohbId":"bhaptics:vest"[,"name":"<OHB name>"]}
+# Plays OHB's test effect on one device of that headset (OHB POST /v1/test, over ADB with the API token).
+# name is sent only when several devices share the OHB id. Answers {ok,error}. No shutdown / pause here by
+# design. Slow lane (adb). Backend: Invoke-OpenHapticPing.
+function Invoke-RouteHeadsetHapticsPing {
+    # POST /api/headset-haptics/ping
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = $null
+        try {
+            $body = Read-RequestBody -Request $request -Response $response -MaxBytes 4096
+            if ($body) { $json = $body | ConvertFrom-Json }
+        } catch [System.IO.InvalidDataException] { throw } catch { $json = $null }
+        $hsId = 0
+        $ohbId = ''
+        $name = ''
+        if ($json) {
+            [void][int]::TryParse([string]$json.id, [ref]$hsId)
+            if ($json.PSObject.Properties['ohbId']) { $ohbId = ([string]$json.ohbId).Trim() }
+            if ($json.PSObject.Properties['name'] -and $null -ne $json.name) { $name = ([string]$json.name).Trim() }
+        }
+        if ($hsId -le 0 -or -not $ohbId) {
+            Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id and ohbId required' }
+            return
+        }
+        if ($ohbId -notmatch $script:OhbIdPattern) {
+            Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'invalid ohbId' }
+            return
+        }
+        if ($name.Length -gt 64) {
+            Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'name longer than 64 characters' }
+            return
+        }
+        $r = Resolve-AdbToolsRouteDevice -Id $hsId
+        if (-not $r.Ok) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error }
+            return
+        }
+        $res = Invoke-OpenHapticPing -Device $r.Device -OhbId $ohbId -Name $name -Adb $adbPath
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$res.ok; error = [string]$res.error }
+    } catch {
+        try { Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' } } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: POST /api/accessory/rename  body: {"id":"bhaptics:AA:BB:CC:DD:EE:FF","name":"Vest 1"}
 # Friendly name of one haptic accessory, edited in VRHM; an empty name goes back to the OHB name.
 # Kept until OHB reports a different name. Backend: Set-AccessoryName.
