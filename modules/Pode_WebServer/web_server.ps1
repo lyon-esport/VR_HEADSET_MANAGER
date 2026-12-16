@@ -84,6 +84,24 @@ public class VrmConsoleInput {
         FreeConsole();
         return ok;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CONSOLE_SELECTION_INFO { public uint dwFlags; public short X; public short Y; public short Left; public short Top; public short Right; public short Bottom; }
+    [DllImport("kernel32.dll")] public static extern bool GetConsoleSelectionInfo(out CONSOLE_SELECTION_INFO info);
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    // Text selected with the mouse in a console window pauses the program that writes to it.
+    // Ends the selection (Esc to that window) and returns true when there was one.
+    public static bool CancelSelection(uint pid) {
+        FreeConsole();
+        if (!AttachConsole(pid)) return false;
+        CONSOLE_SELECTION_INFO info;
+        bool selecting = GetConsoleSelectionInfo(out info) && (info.dwFlags & 1) != 0;
+        IntPtr hWnd = GetConsoleWindow();
+        FreeConsole();
+        if (!selecting || hWnd == IntPtr.Zero) return false;
+        return PostMessage(hWnd, 0x0100, (IntPtr)0x1B, (IntPtr)0x00010001)
+            && PostMessage(hWnd, 0x0101, (IntPtr)0x1B, (IntPtr)unchecked((int)0xC0010001));
+    }
     // Writes every character of "text" (each as a down+up pair) plus an optional
     // trailing Enter, as ONE WriteConsoleInput call within a SINGLE
     // AttachConsole/FreeConsole cycle. Doing this in one shot (instead of one
@@ -99,7 +117,9 @@ public class VrmConsoleInput {
         int idx = 0;
         for (int i = 0; i < text.Length; i++) {
             char ch = text[i];
-            short vk = (short)VkKeyScan(ch);
+            // Low byte only: the high byte is the shift state (0x0130 for '0' on an AZERTY keyboard),
+            // and a key code above 255 makes [Console]::ReadKey throw in the target process.
+            short vk = (short)(VkKeyScan(ch) & 0xFF);
             records[idx].EventType = 1;
             records[idx].KeyEvent.bKeyDown = 1;
             records[idx].KeyEvent.wRepeatCount = 1;

@@ -17,14 +17,20 @@ function Send-AppCommandToMain {
     param([string]$Command, [uint32]$MainPid, [string]$InjectText)
     try {
         if (Set-AppCommandRequest -Command $Command) {
-            $deadline = (Get-Date).AddSeconds(4)
-            while ((Get-Date) -lt $deadline) {
+            $start = Get-Date
+            $checked = $false
+            while (((Get-Date) - $start).TotalSeconds -lt 8) {
                 if (-not (Test-AppCommandPending)) { Write-RestartTrace -Step "web: '$Command' consumed by the console loop"; return $true }
+                if (-not $checked -and ((Get-Date) - $start).TotalSeconds -ge 2) {
+                    # A text selection in the console window pauses main.ps1: end it.
+                    $checked = $true
+                    if ([VrmConsoleInput]::CancelSelection($MainPid)) { Write-RestartTrace -Step 'web: the console was paused by a text selection, selection ended' }
+                }
                 Start-Sleep -Milliseconds 100
             }
             Get-AppCommandRequest | Out-Null
         }
-        Write-RestartTrace -Step "web: '$Command' not consumed in 4 s, injecting '$InjectText' into the console"
+        Write-RestartTrace -Step "web: '$Command' not consumed in 8 s, injecting '$InjectText' into the console"
         return [bool][VrmConsoleInput]::InjectKeys($MainPid, $InjectText, $true)
     } catch { return $false }
 }

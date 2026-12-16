@@ -770,7 +770,11 @@ function Read-CockpitInput {
             Start-Sleep -Milliseconds 100
         }
 
-        $k = [Console]::ReadKey($true)
+        # ReadKey throws on a malformed injected key. Uncaught, it would leave the menu loop and
+        # main.ps1 would shut the application down.
+        $k = $null
+        try { $k = [Console]::ReadKey($true) } catch { }
+        if ($null -eq $k) { continue }
         if ($k.Key -eq [ConsoleKey]::F1) { Write-Host ''; return @{ Kind = 'Key'; Value = 'F1' } }
         if ($k.Key -eq [ConsoleKey]::F5) { Write-Host ''; return @{ Kind = 'Key'; Value = 'F5' } }
         if ($k.Key -eq [ConsoleKey]::Enter -or [int]$k.KeyChar -eq 13) {
