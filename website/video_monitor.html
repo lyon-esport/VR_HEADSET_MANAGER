@@ -245,10 +245,12 @@
        them in its status overlay, which fills the cell). Scaled with the cell like the badge above. */
     .cell-accessories {
       position: absolute;
-      left: 1.2%; bottom: 1.2%;
+      left: 50%; bottom: 1.2%;
+      transform: translateX(-50%);
       z-index: 15;
       max-width: 60%;
     }
+    .cell-accessories .acc-row { justify-content: center; }
     .cell-accessories .acc-row { font-size: max(10px, 1.5cqw); }
     .cell-accessories:empty { display: none; }
     .cell.no-stream .cell-accessories,
@@ -1329,7 +1331,7 @@
     function updateAccessories() {
       document.querySelectorAll('[data-accessories-cell]').forEach(function(el) {
         var st   = headsetStatus[el.dataset.accessoriesCell] || {};
-        var html = Accessories.render(st.accessories, { headsetId: st.id });
+        var html = Accessories.render(st.accessories, { headsetId: st.id, connectedOnly: true });
         if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
       });
     }

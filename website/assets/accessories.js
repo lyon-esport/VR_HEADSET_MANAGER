@@ -23,7 +23,8 @@
  *   bindClicks()         one delegated click handler: a chip opens metric_history.html
  *   historyUrl(headsetId, accessory)
  *
- * opts: { headsetId, warn, crit, link (default true: chips are buttons), variant ('overlay' = big) }
+ * opts: { headsetId, warn, crit, link (default true: chips are buttons), variant ('overlay' = big),
+ *         connectedOnly (true: hide disconnected accessories) }
  */
 (function () {
   'use strict';
@@ -121,6 +122,7 @@
 
     var chips = list.map(function (a) {
       if (!a || !a.id) return '';
+      if (opts.connectedOnly && a.connected === false) return '';
       var lvl = levelClass(a, warn, crit);
       var b   = batteryOf(a);
       var txt = b === null ? '-' : (Math.round(b) + ' %');
