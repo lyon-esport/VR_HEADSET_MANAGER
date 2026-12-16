@@ -44,6 +44,9 @@ $script:DbTransaction     = $null   # active SQLiteTransaction (nesting joins it
 $script:DbTransactionDepth = 0
 $script:DbAssemblyLoaded  = $false
 $script:DbBusyWarned      = $false  # WARNING once per contention burst
+$script:DbConnGeneration  = 0       # drive-cut generation the connection was opened in (see Get-DbReconnectState)
+$script:DbReconnectWaitMs = 3000    # longest wait for the other runspaces to let go of their dead connection
+$script:DbReconnectMaxSec = 30      # after this long, reopen even when one of them never did
 
 
 # -------------------------------------------------------------------
@@ -205,6 +208,7 @@ function Get-DbConnectionString {
 function Get-DbConnection {
     param([string]$DatabasePath = $global:databaseFilePath)
 
+    Sync-DbConnection
     if ($script:DbConn -and $script:DbConn.State -eq 'Open') {
         $currentRs = [System.Management.Automation.Runspaces.Runspace]::DefaultRunspace.InstanceId
         if ($script:DbConnRunspaceId -ne $currentRs) {
@@ -223,6 +227,8 @@ function Get-DbConnection {
         New-Item -ItemType Directory -Path $dbFolder -Force | Out-Null
     }
 
+    Wait-DbReconnect
+    $generation = [int](Get-DbReconnectState)['Generation']
     $conn = New-Object System.Data.SQLite.SQLiteConnection((Get-DbConnectionString -DatabasePath $DatabasePath))
     $conn.Open()
 
@@ -236,6 +242,8 @@ function Get-DbConnection {
     $script:DbConnPath       = $DatabasePath
     $script:DbConnRunspaceId = [System.Management.Automation.Runspaces.Runspace]::DefaultRunspace.InstanceId
     $script:DbPrepared       = @{}   # prepared commands are bound to a connection
+    $script:DbConnGeneration = $generation
+    (Get-DbReconnectState)['Open'][[string]$script:DbConnRunspaceId] = $generation
     return $script:DbConn
 }
 
@@ -276,11 +284,116 @@ function Close-DbConnection {
         }
         try { $script:DbConn.Close() } catch { }
         try { $script:DbConn.Dispose() } catch { }
+        (Get-DbReconnectState)['Open'].Remove([string]$script:DbConnRunspaceId)
     }
 
     $script:DbConn           = $null
     $script:DbConnRunspaceId = $null
     $script:DbConnPath       = $null
+}
+
+
+# -------------------------------------------------------------------
+# Reconnection after the drive was cut
+#
+# When the app runs from a virtual or network drive (Google Drive for desktop
+# unmounts and remounts its letter when it restarts), every open file handle
+# dies while SQLiteConnection.State stays 'Open': each call then fails for good
+# with "locking protocol" (the WAL lock file) or a disk I/O error.
+#
+# Reopening this runspace's connection alone is not enough: SQLite shares ONE
+# handle on the -shm file between all connections of a process, and keeps it
+# until the last of them is closed. So a cut raises a process-wide generation,
+# every runspace closes its older connection (Sync-DbConnection, called on each
+# database call and by the idle loops of the web server), and a new connection
+# is opened only once no older one is left. Each runspace still touches only
+# its own connection.
+# -------------------------------------------------------------------
+
+<#
+.SYNOPSIS
+    Process-wide reconnection state: @{ Generation; Since; Open = @{ runspace id = generation } }.
+.EXAMPLE
+    $generation = (Get-DbReconnectState)['Generation']
+#>
+function Get-DbReconnectState {
+    $domain = [AppDomain]::CurrentDomain
+    $state = $domain.GetData('VrhmDbReconnect')
+    if ($state) { return $state }
+    [System.Threading.Monitor]::Enter($domain)
+    try {
+        $state = $domain.GetData('VrhmDbReconnect')
+        if (-not $state) {
+            $state = [hashtable]::Synchronized(@{ Generation = 0; Since = [datetime]::MinValue; Open = [hashtable]::Synchronized(@{}) })
+            $domain.SetData('VrhmDbReconnect', $state)
+        }
+    } finally { [System.Threading.Monitor]::Exit($domain) }
+    return $state
+}
+
+<#
+.SYNOPSIS
+    Closes this runspace's connection when it dates from before the last drive cut. Cheap: call it from idle loops.
+.EXAMPLE
+    Sync-DbConnection
+#>
+function Sync-DbConnection {
+    if (-not $script:DbConn -or $script:DbTransaction) { return }
+    if ($script:DbConnGeneration -lt [int](Get-DbReconnectState)['Generation']) { Close-DbConnection }
+}
+
+# Before opening: gives the other runspaces time to close the connections of an older generation.
+# Throws when one is still open after DbReconnectWaitMs (the next call tries again), except
+# DbReconnectMaxSec after the cut: a runspace that died without closing must not block the rest.
+function Wait-DbReconnect {
+    $state = Get-DbReconnectState
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $generation = [int]$state['Generation']
+        $older = @(@($state['Open'].Values) | Where-Object { [int]$_ -lt $generation })
+        if ($older.Count -eq 0) { return }
+        if (([datetime]::UtcNow - $state['Since']).TotalSeconds -ge $script:DbReconnectMaxSec) { return }
+        if ($watch.ElapsedMilliseconds -ge $script:DbReconnectWaitMs) {
+            throw "Database is reconnecting after its drive was disconnected."
+        }
+        Start-Sleep -Milliseconds 50
+    }
+}
+
+<#
+.SYNOPSIS
+    $true when an error means the database file handles are dead (protocol, I/O error, cannot open).
+.EXAMPLE
+    if (Test-DbConnectionLost -Exception $_.Exception) { Reset-DbConnection }
+#>
+function Test-DbConnectionLost {
+    param($Exception)
+    # A .NET method call that throws reaches PowerShell wrapped in a MethodInvocationException.
+    for ($ex = $Exception; $ex; $ex = $ex.InnerException) {
+        if ($ex -is [System.Data.SQLite.SQLiteException]) {
+            return (@(10, 14, 15) -contains ([int]$ex.ResultCode -band 0xFF))
+        }
+    }
+    return $false
+}
+
+<#
+.SYNOPSIS
+    Drops this runspace's dead connection and tells the other runspaces of the process to do the same.
+.EXAMPLE
+    Reset-DbConnection
+#>
+function Reset-DbConnection {
+    $state = Get-DbReconnectState
+    [System.Threading.Monitor]::Enter($state)
+    try {
+        # Only the first runspace that notices a cut raises the generation.
+        if ($script:DbConnGeneration -ge [int]$state['Generation']) {
+            $state['Since'] = [datetime]::UtcNow
+            $state['Generation'] = [int]$state['Generation'] + 1
+        }
+    } finally { [System.Threading.Monitor]::Exit($state) }
+    Close-DbConnection
 }
 
 
@@ -466,6 +579,7 @@ function Invoke-DbWithRetry {
 
     $max = if ($global:databaseRetryMax) { [int]$global:databaseRetryMax } else { 6 }
     $attempt = 0
+    $reconnected = $false
     while ($true) {
         try {
             $result = & $Action
@@ -473,6 +587,13 @@ function Invoke-DbWithRetry {
             return $result
         } catch {
             $ex = $_.Exception
+            # Dead file handles (drive cut): reconnect and replay once.
+            if (-not $reconnected -and $script:DbConn -and (Test-DbConnectionLost -Exception $ex)) {
+                $reconnected = $true
+                Write-DbLog ("Database connection lost during {0} ({1}); reconnecting." -f $Operation, (([string]$ex.Message) -replace '\s+', ' ')) -Level WARNING
+                Reset-DbConnection
+                continue
+            }
             $isBusy = $false
             if ($ex -is [System.Data.SQLite.SQLiteException]) {
                 $rc = [string]$ex.ResultCode

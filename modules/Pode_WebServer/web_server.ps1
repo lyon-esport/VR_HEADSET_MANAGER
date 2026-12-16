@@ -1111,6 +1111,7 @@ $slowWorkerBlock = {
                 try { $item = $queue.Dequeue() } catch { $item = $null }
             }
             if ($null -eq $item) {
+                Sync-DbConnection   # an idle worker must let go of a dead connection too
                 Start-Sleep -Milliseconds 20
                 continue
             }
@@ -1281,6 +1282,7 @@ try {
         $response = $null
         try {
             while ($true) {
+                Sync-DbConnection   # an idle loop must let go of a dead connection too
                 $ready = $null
                 for ($pbi = 0; $pbi -lt $script:PendingBodies.Count; $pbi++) {
                     if ($script:PendingBodies[$pbi].Task.IsCompleted) {
