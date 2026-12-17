@@ -193,7 +193,7 @@ headset microphone (only while its player speaks) -> mic/<headset> -> mixer proc
 
 * **Speech only.** The Companion app sends its microphone from the first 20 ms block above the room noise until 0.4 s after the last one. Nothing is sent while nobody speaks, except one silent packet every 400 ms that keeps the connections open. What the echo removal leaves of the voices played by the headset (about -73 dB) does not count as speech.
 * **The mixer** (`modules\voice\voice_mixer.cs`, run by `voice_mixer_host.ps1` in one hidden process for all conferences) plays the loudest `conference_max_speakers` voices, each brought to the same level. Headsets that do not speak receive the same packets; only a speaking headset gets a mix of its own, without its own voice. The process starts with the first conference, ends with the last one, and comes back by itself (VRMonitor slow tick) after a crash.
-* **Formats.** Headsets: L16 16 kHz mono in 20 ms packets, 256 kbit/s while somebody speaks, no codec delay. Talk pages: G.722. Windows has no Opus encoder to call, hence no Opus here.
+* **Format.** G.722 (16 kHz mono, 64 kbit/s, 20 ms packets) everywhere, coded by `VrhmG722` in the mixer and `G722.kt` in the Companion app. It adds about 1.4 ms per coding and needs no library. With packet headers one stream takes 70 to 90 kbit/s, and only while somebody speaks.
 * **Players in the same room.** Two microphones that carry the same voice are recognised (correlation of the last 0.5 s): the weaker one is left out, and these two headsets play each other 26 dB lower for 60 s, so a player is not heard twice and no loop builds up.
 * **Who is in.** The global conference wins over the ones of the groups (they show *Waits*). A headset in two groups joins the first one. Push to talk off = stays out. The Companion app must be 1.8.0 or later. A headset that does not answer is asked again every 10 s and joins when it comes back.
 * **Other sounds.** A Listen of a headset that joins a conference is stopped, and refused while it is in: its voice is in the conference. The voice of the other operators is not in what an operator hears.
@@ -201,15 +201,15 @@ headset microphone (only while its player speaks) -> mic/<headset> -> mixer proc
 * **Console**: Voice menu, `C` (state, and on / off), `V` (number of voices).
 * STOP ALL ends the conferences. They are off after an application start, and go on during a restart of the web server only.
 
-Measured on an i7-13650HX with simulated headsets (part of one CPU core; packets and bandwidth in both directions):
+Measured on an i7-13650HX with simulated headsets (part of one CPU core; packets and bandwidth as received by the headsets):
 
 | Headsets | Speaking | Mixer | MediaMTX | Packets/s | Mbit/s |
 |---|---|---|---|---|---|
-| 40 | 1 | 3.7 % | 8.9 % | 444 | 2.3 |
-| 40 | 7 | 11.9 % | 22.7 % | 2001 | 10.4 |
-| 80 | 13 | 22.5 % | 50.6 % | 4000 | 20.9 |
+| 40 | 1 | 2.8 % | 6.2 % | 440 | 0.6 |
+| 40 | 7 | 13 % | 21 % | 2001 | 2.8 |
+| 80 | 13 | 29 % | 42 % | 4001 | 5.5 |
 
-Delay added by the PC: 23 to 25 ms (39 at most). The Wi-Fi was not part of this test.
+Delay added by the PC: 21 to 40 ms, depending on where a packet falls in the 20 ms rhythm of the mixer; one packet more now and then when several players speak. The Wi-Fi was not part of this test.
 
 ## Announcement
 
@@ -259,7 +259,7 @@ The request does not carry the server address: the Companion uses the address of
 
 `POST /voice/reduce` `{path, db, holdMs}`: plays this voice `db` lower (0 to -40) for `holdMs` (at most 60 s), then gives it back at 2 dB/s; 0 = at once. Answers `{ok, playing}`. `GET /voice/status` has `reductionDb` per session. `/voice/play` also takes `exclusive` (the other voices are silent meanwhile) and `conference` (silences are expected: the game goes down only while somebody speaks, and another talk lowers this voice). Companion 1.8.0+.
 
-`POST /voice/mic/start` `{path, rtspPort, speechOnly, codec}` (`codec`: `opus`, or `l16` for a conference) sends the microphone to `rtsp://<VRHM server>:<rtspPort>/<path>` (409 with the reason when it cannot), `POST /voice/mic/stop` ends it. `GET /voice/status` has `mic`: `{active, permission, path, connected, packets, dropped, levelDb, speaking, heard, silenced, captureDelayMs, encoderDelayMs, error}`. Companion 1.8.0+.
+`POST /voice/mic/start` `{path, rtspPort, speechOnly, codec}` (`codec`: `opus`, or `g722` for a conference) sends the microphone to `rtsp://<VRHM server>:<rtspPort>/<path>` (409 with the reason when it cannot), `POST /voice/mic/stop` ends it. `GET /voice/status` has `mic`: `{active, permission, path, connected, packets, dropped, levelDb, speaking, heard, silenced, captureDelayMs, encoderDelayMs, error}`. Companion 1.8.0+.
 
 ## Limits
 

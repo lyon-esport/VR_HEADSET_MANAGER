@@ -1,11 +1,13 @@
 // voice_mixer.cs - mixes the voices of one conference (see docs/voice-ptt.md, Conference). Compiled by
 // voice_mixer_host.ps1 with Add-Type, so C# 5 only. ASCII only.
 //
-// Every headset publishes its microphone to MediaMTX (mic/<headset>, L16 16 kHz mono, 20 ms packets, only while its
+// Every headset publishes its microphone to MediaMTX (mic/<headset>, G.722 64 kbit/s, 20 ms packets, only while its
 // player speaks). The mixer reads these paths, keeps the loudest speakers, and publishes one path per headset
-// (<prefix>/<id>: everybody but this player) and one for the operators (<prefix>/ops, G.722, what a browser can play).
+// (<prefix>/<id>: everybody but this player) and one for the operators (<prefix>/ops).
 // All listeners who do not speak get the same samples, computed once. Nothing is sent while nobody speaks, except a
-// silent packet every 400 ms that keeps the connections alive.
+// packet of zeros every 400 ms that keeps the connections alive. Each time somebody starts to speak the first packet
+// has the RTP marker, and both ends start G.722 afresh: coder and decoder stay in step. L16 microphones are also read
+// (tests with ffmpeg).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -22,7 +24,6 @@ public static class VrhmVoiceFormat
     public const int Rate = 16000;
     public const int Frame = 320;              // 20 ms
     public const int FrameMs = 20;
-    public const string SdpL16 = "m=audio 0 RTP/AVP 96\r\na=rtpmap:96 L16/16000/1\r\na=control:streamid=0\r\n";
     public const string SdpG722 = "m=audio 0 RTP/AVP 9\r\na=rtpmap:9 G722/8000\r\na=control:streamid=0\r\n";
 }
 
@@ -191,7 +192,8 @@ public sealed class VrhmVoiceInput
     private readonly Thread thread;
     private VrhmRtspLink link;
     private volatile bool stop;
-    private bool playing;
+    private readonly VrhmG722 codec = new VrhmG722();
+    private bool l16, playing;
     private long playIndex, newest, startAt;
     private int missing;
     private int extraMs;
@@ -228,7 +230,9 @@ public sealed class VrhmVoiceInput
             {
                 link = new VrhmRtspLink(port, path);
                 string sdp = link.Play();
-                if (sdp.IndexOf("L16/16000", StringComparison.OrdinalIgnoreCase) < 0) { throw new IOException("the microphone is not sent for a conference"); }
+                l16 = sdp.IndexOf("L16/16000", StringComparison.OrdinalIgnoreCase) >= 0;
+                codec.Reset();
+                if (!l16 && sdp.IndexOf("G722/", StringComparison.OrdinalIgnoreCase) < 0) { throw new IOException("the microphone is not sent for a conference"); }
                 Connected = true; Error = "";
                 while (!stop) { int n = link.ReadRtp(b); Offer(b, n); }
             }
@@ -242,14 +246,15 @@ public sealed class VrhmVoiceInput
     private void Offer(byte[] b, int n)
     {
         int at = 12 + 4 * (b[0] & 0x0F);
-        if (n - at != VrhmVoiceFormat.Frame * 2) { return; }
+        if (n - at != (l16 ? VrhmVoiceFormat.Frame * 2 : VrhmVoiceFormat.Frame / 2)) { return; }
         bool silent = true;
         for (int i = at; i < n && silent; i++) { silent = b[i] == 0; }
         Interlocked.Increment(ref Packets);
         if (silent) { return; }                       // keeps the connection alive, nobody speaks
-        long index = (((uint)b[4] << 24) | ((uint)b[5] << 16) | ((uint)b[6] << 8) | b[7]) / VrhmVoiceFormat.Frame;
+        long index = (((uint)b[4] << 24) | ((uint)b[5] << 16) | ((uint)b[6] << 8) | b[7]) / (l16 ? VrhmVoiceFormat.Frame : VrhmVoiceFormat.Frame / 2);
         short[] pcm = new short[VrhmVoiceFormat.Frame];
-        for (int i = 0; i < pcm.Length; i++) { pcm[i] = (short)((b[at + i * 2] << 8) | b[at + i * 2 + 1]); }
+        if (!l16) { if ((b[1] & 0x80) != 0) { codec.Reset(); } codec.Decode(b, at, n - at, pcm); }
+        else { for (int i = 0; i < pcm.Length; i++) { pcm[i] = (short)((b[at + i * 2] << 8) | b[at + i * 2 + 1]); } }
         long now = VrhmVoiceMixer.Now();
         lock (gate)
         {
@@ -307,9 +312,11 @@ public sealed class VrhmVoiceInput
 public sealed class VrhmVoiceOutput
 {
     public readonly string Id;
-    private readonly string path, sdp;
-    private readonly int port, payloadType, step;
-    private readonly byte[] packet = new byte[4 + 12 + 640];
+    public readonly VrhmG722 Codec = new VrhmG722();   // mixer thread: in use once this headset got a mix of its own
+    public bool Own;
+    private readonly string path;
+    private readonly int port;
+    private readonly byte[] packet = new byte[4 + 12 + VrhmVoiceFormat.Frame / 2];
     private readonly Thread thread;
     private volatile VrhmRtspLink link;
     private volatile bool stop;
@@ -320,12 +327,9 @@ public sealed class VrhmVoiceOutput
     public bool Talking;                               // mixer thread: packets are being sent
     public int SinceSent;
 
-    public VrhmVoiceOutput(string id, string path, int port, bool g722)
+    public VrhmVoiceOutput(string id, string path, int port)
     {
         Id = id; this.path = path; this.port = port;
-        sdp = g722 ? VrhmVoiceFormat.SdpG722 : VrhmVoiceFormat.SdpL16;
-        payloadType = g722 ? 9 : 96;
-        step = g722 ? VrhmVoiceFormat.Frame / 2 : VrhmVoiceFormat.Frame;      // the RTP clock of G.722 is 8 kHz by convention
         byte[] r = Guid.NewGuid().ToByteArray();
         ssrc = BitConverter.ToUInt32(r, 0); sequence = BitConverter.ToUInt16(r, 4);
         thread = new Thread(Loop, 262144);
@@ -345,7 +349,7 @@ public sealed class VrhmVoiceOutput
             try
             {
                 l = new VrhmRtspLink(port, path);
-                l.Publish(sdp);
+                l.Publish(VrhmVoiceFormat.SdpG722);
                 link = l; Error = "";
                 while (!stop && link == l) { Thread.Sleep(500); if (l.IsClosed()) { throw new IOException("closed by the server"); } l.Drain(); }
             }
@@ -360,11 +364,11 @@ public sealed class VrhmVoiceOutput
     {
         VrhmRtspLink l = link;
         if (l == null) { return; }
-        uint ts = (uint)(frameIndex * step);
+        uint ts = (uint)(frameIndex * (VrhmVoiceFormat.Frame / 2));          // the RTP clock of G.722 is 8 kHz by convention
         int total = 12 + length;
         byte[] p = packet;
         p[0] = (byte)'$'; p[1] = 0; p[2] = (byte)(total >> 8); p[3] = (byte)total;
-        p[4] = 0x80; p[5] = (byte)((marker ? 0x80 : 0) | payloadType);
+        p[4] = 0x80; p[5] = (byte)((marker ? 0x80 : 0) | 9);
         p[6] = (byte)(sequence >> 8); p[7] = (byte)sequence; sequence++;
         p[8] = (byte)(ts >> 24); p[9] = (byte)(ts >> 16); p[10] = (byte)(ts >> 8); p[11] = (byte)ts;
         p[12] = (byte)(ssrc >> 24); p[13] = (byte)(ssrc >> 16); p[14] = (byte)(ssrc >> 8); p[15] = (byte)ssrc;
@@ -374,8 +378,9 @@ public sealed class VrhmVoiceOutput
     }
 }
 
-// G.722 at 64 kbit/s (ITU-T G.722, sub-band ADPCM), 16 kHz mono in, one byte for two samples out.
-public sealed class VrhmG722Encoder
+// G.722 at 64 kbit/s (ITU-T G.722, sub-band ADPCM), 16 kHz mono, one byte for two samples. One object codes or decodes
+// one stream. The same code is in the Companion app (G722.kt).
+public sealed class VrhmG722
 {
     private static readonly int[] Q6 = { 0, 35, 72, 110, 150, 190, 233, 276, 323, 370, 422, 473, 530, 587, 650, 714, 786, 858, 940, 1023, 1121, 1219, 1339, 1458, 1612, 1765, 1980, 2195, 2557, 2919, 0, 0 };
     private static readonly int[] Iln = { 0, 63, 62, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 0 };
@@ -384,6 +389,7 @@ public sealed class VrhmG722Encoder
     private static readonly int[] Rl42 = { 0, 7, 6, 5, 4, 3, 2, 1, 7, 6, 5, 4, 3, 2, 1, 0 };
     private static readonly int[] Ilb = { 2048, 2093, 2139, 2186, 2233, 2282, 2332, 2383, 2435, 2489, 2543, 2599, 2656, 2714, 2774, 2834, 2896, 2960, 3025, 3091, 3158, 3228, 3298, 3371, 3444, 3520, 3597, 3676, 3756, 3838, 3922, 4008 };
     private static readonly int[] Qm4 = { 0, -20456, -12896, -8968, -6288, -4240, -2584, -1200, 20456, 12896, 8968, 6288, 4240, 2584, 1200, 0 };
+    private static readonly int[] Qm6 = { -136, -136, -136, -136, -24808, -21904, -19008, -16704, -14984, -13512, -12280, -11192, -10232, -9360, -8576, -7856, -7192, -6576, -6000, -5456, -4944, -4464, -4008, -3576, -3168, -2776, -2400, -2032, -1688, -1360, -1040, -728, 24808, 21904, 19008, 16704, 14984, 13512, 12280, 11192, 10232, 9360, 8576, 7856, 7192, 6576, 6000, 5456, 4944, 4464, 4008, 3576, 3168, 2776, 2400, 2032, 1688, 1360, 1040, 728, 432, 136, -432, -136 };
     private static readonly int[] Qm2 = { -7408, -1616, 7408, 1616 };
     private static readonly int[] Qmf = { 3, -11, 12, 32, -210, 951, 3876, -805, 362, -156, 53, -11 };
     private static readonly int[] Ihn = { 0, 1, 0 }, Ihp = { 0, 3, 2 }, Wh = { 0, -214, 798 }, Rh2 = { 2, 1, 2, 1 };
@@ -392,11 +398,19 @@ public sealed class VrhmG722Encoder
     {
         public int S, Sz, Nb, Det;
         public int[] R = new int[3], A = new int[3], Ap = new int[3], P = new int[3], D = new int[7], B = new int[7], Bp = new int[7];
+        public void Set(Band o)
+        {
+            S = o.S; Sz = o.Sz; Nb = o.Nb; Det = o.Det;
+            o.R.CopyTo(R, 0); o.A.CopyTo(A, 0); o.Ap.CopyTo(Ap, 0); o.P.CopyTo(P, 0); o.D.CopyTo(D, 0); o.B.CopyTo(B, 0); o.Bp.CopyTo(Bp, 0);
+        }
     }
     private readonly Band low = new Band(), high = new Band();
     private readonly int[] x = new int[24];
 
-    public VrhmG722Encoder() { low.Det = 32; high.Det = 8; }
+    public VrhmG722() { low.Det = 32; high.Det = 8; }
+    private static readonly VrhmG722 Fresh = new VrhmG722();
+    public void Reset() { Set(Fresh); }
+    public void Set(VrhmG722 o) { low.Set(o.low); high.Set(o.high); o.x.CopyTo(x, 0); }
 
     private static int Sat(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
 
@@ -458,6 +472,27 @@ public sealed class VrhmG722Encoder
             output[n++] = (byte)((ih << 6) | il);
         }
         return n;
+    }
+
+    public void Decode(byte[] input, int at, int length, short[] pcm)
+    {
+        for (int j = 0; j < length; j++)
+        {
+            int code = input[at + j], il = code & 63, ril = il >> 2, ih = code >> 6, i;
+            int lo = Math.Max(-16384, Math.Min(16383, low.S + ((low.Det * Qm6[il]) >> 15)));
+            int d = (low.Det * Qm4[ril]) >> 15;
+            Scale(low, Wl[Rl42[ril]], 18432, 8);
+            Adapt(low, d);
+            d = (high.Det * Qm2[ih]) >> 15;
+            int hi = Math.Max(-16384, Math.Min(16383, high.S + d));
+            Scale(high, Wh[Rh2[ih]], 22528, 10);
+            Adapt(high, d);
+            Array.Copy(x, 2, x, 0, 22);
+            x[22] = lo + hi; x[23] = lo - hi;
+            int a = 0, b = 0;
+            for (i = 0; i < 12; i++) { b += x[2 * i] * Qmf[i]; a += x[2 * i + 1] * Qmf[11 - i]; }
+            pcm[2 * j] = (short)Sat(a >> 11); pcm[2 * j + 1] = (short)Sat(b >> 11);
+        }
     }
 }
 
@@ -552,7 +587,7 @@ public sealed class VrhmVoiceMixer
     private readonly Dictionary<string, long> near = new Dictionary<string, long>();            // "a|b" (a < b) -> until
     private readonly Dictionary<string, int> sameLag = new Dictionary<string, int>();
     private readonly VrhmVoiceOutput ops;
-    private readonly VrhmG722Encoder g722 = new VrhmG722Encoder();
+    private readonly VrhmG722 shared = new VrhmG722();          // what everybody who does not speak gets
     private readonly Thread thread, matcher;
     private volatile bool stop;
     private volatile bool paused;
@@ -565,7 +600,7 @@ public sealed class VrhmVoiceMixer
     {
         port = rtspPort; this.prefix = prefix; this.jitterMs = Math.Max(0, Math.Min(200, jitterMs));
         MaxSpeakers = maxSpeakers;
-        ops = new VrhmVoiceOutput("ops", prefix + "/ops", port, true);
+        ops = new VrhmVoiceOutput("ops", prefix + "/ops", port);
         thread = new Thread(Loop); thread.IsBackground = true; thread.Priority = ThreadPriority.Highest; thread.Name = "VrhmConfMixer"; thread.Start();
         matcher = new Thread(MatchLoop); matcher.IsBackground = true; matcher.Priority = ThreadPriority.BelowNormal; matcher.Name = "VrhmConfMatch"; matcher.Start();
     }
@@ -589,7 +624,7 @@ public sealed class VrhmVoiceMixer
             {
                 if (inputs.ContainsKey(ids[i])) { continue; }
                 inputs[ids[i]] = new VrhmVoiceInput(ids[i], micPaths[i], port, jitterMs);
-                outputs[ids[i]] = new VrhmVoiceOutput(ids[i], prefix + "/" + ids[i], port, false);
+                outputs[ids[i]] = new VrhmVoiceOutput(ids[i], prefix + "/" + ids[i], port);
             }
         }
     }
@@ -639,8 +674,10 @@ public sealed class VrhmVoiceMixer
 
     private readonly float[] all = new float[VrhmVoiceFormat.Frame];
     private readonly float[] mine = new float[VrhmVoiceFormat.Frame];
-    private readonly byte[] common = new byte[VrhmVoiceFormat.Frame * 2], own = new byte[VrhmVoiceFormat.Frame * 2], zero = new byte[VrhmVoiceFormat.Frame * 2], coded = new byte[VrhmVoiceFormat.Frame / 2];
+    private readonly byte[] common = new byte[VrhmVoiceFormat.Frame / 2], own = new byte[VrhmVoiceFormat.Frame / 2], zero = new byte[VrhmVoiceFormat.Frame / 2];
     private readonly List<VrhmVoiceInput> heard = new List<VrhmVoiceInput>();
+    private readonly float[] loud = new float[VrhmVoiceFormat.Frame];
+    private readonly VrhmG722 before = new VrhmG722();
     private int tail;
 
     private void Tick(long frame, long now)
@@ -678,9 +715,14 @@ public sealed class VrhmVoiceMixer
         bool first = tail == 0 && heard.Count > 0;
         if (heard.Count > 0) { tail = TailFrames; busyTicks++; } else if (tail > 0) { tail--; }
 
-        ToBytes(all, common);
-        g722.Encode(all, coded);
-        ops.Send(coded, coded.Length, frame, frame == 0);         // without pauses: a browser takes a pause for network delay
+        // Own encoders start as a copy of the shared one, so the headset that decodes notices nothing; they are kept
+        // until everybody is silent, when all start afresh.
+        Limit(all, loud);
+        ops.Codec.Encode(loud, common);
+        ops.Send(common, common.Length, frame, frame == 0);         // without pauses: a browser takes a pause for network delay
+        if (first) { shared.Reset(); foreach (VrhmVoiceOutput o in outputs.Values) { o.Own = false; } }
+        before.Set(shared);
+        if (tail > 0) { shared.Encode(loud, common); }
         foreach (VrhmVoiceOutput o in outputs.Values)
         {
             if (tail == 0)
@@ -690,9 +732,9 @@ public sealed class VrhmVoiceMixer
             }
             o.SinceSent = 0;
             byte[] data = common;
+            bool changed = false;
             if (heard.Count > 0)
             {
-                bool changed = false;
                 foreach (VrhmVoiceInput i in heard)
                 {
                     float keep = 1f; long until;
@@ -702,7 +744,12 @@ public sealed class VrhmVoiceMixer
                     if (!changed) { Array.Copy(all, mine, all.Length); changed = true; }
                     for (int s = 0; s < mine.Length; s++) { mine[s] -= i.Block[s] * (1f - keep); }
                 }
-                if (changed) { ToBytes(mine, own); data = own; personal++; }
+            }
+            if (changed && !o.Own) { o.Own = true; o.Codec.Set(before); }
+            if (o.Own)
+            {
+                if (changed) { Limit(mine, mine); }
+                o.Codec.Encode(changed ? mine : loud, own); data = own; personal++;
             }
             o.Send(data, data.Length, frame, first);
         }
@@ -710,14 +757,14 @@ public sealed class VrhmVoiceMixer
 
     private static float Score(VrhmVoiceInput i, long now) { return i.Level * i.Gain * (i.Chosen ? (now < i.ChosenUntil ? 100f : 2f) : 1f); }
 
-    private static void ToBytes(float[] x, byte[] b)
+    // Rounds the peaks off instead of cutting them.
+    private static void Limit(float[] x, float[] y)
     {
         for (int i = 0; i < x.Length; i++)
         {
             float v = x[i], a = Math.Abs(v);
             if (a > 0.7f) { v = Math.Sign(v) * (0.7f + 0.3f * (float)Math.Tanh((a - 0.7f) / 0.3f)); }
-            int s = (int)(v * 32767f);
-            b[i * 2] = (byte)(s >> 8); b[i * 2 + 1] = (byte)s;
+            y[i] = v;
         }
     }
 

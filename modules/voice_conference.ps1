@@ -3,7 +3,7 @@
 # Conference: the players of a voice group (or all players) hear each other and the operators there, hands-free.
 # See docs\voice-ptt.md, "Conference".
 #
-# Every member headset sends its microphone while its player speaks (POST /voice/mic/start, codec l16) to
+# Every member headset sends its microphone while its player speaks (POST /voice/mic/start, codec g722) to
 # mic/<headset>; the mixer (modules\voice\voice_mixer.cs) publishes conf/<key>/h<id> for each headset (everybody but
 # this player), which the headset plays (POST /voice/play, conference), and conf/<key>/ops for the operators.
 # The mixer runs in ONE process of its own, modules\voice\voice_mixer_host.ps1, started when a conference is wanted
@@ -178,7 +178,7 @@ function Get-VoiceConferenceNeed {
     $session = @($Status.sessions) | Where-Object { $_ -and [string]$_.path -eq $PlayPath } | Select-Object -First 1
     $play = (-not $session -or [string]$session.state -in @('ERROR', 'STOPPED'))
     $m = $Status.mic
-    $mic = (-not $m -or -not [bool]$m.active -or [string]$m.path -ne $MicPath -or [string]$m.codec -ne 'l16')
+    $mic = (-not $m -or -not [bool]$m.active -or [string]$m.path -ne $MicPath -or [string]$m.codec -ne 'g722')
     $ok = (-not $play -and -not $mic -and [string]$session.state -eq 'PLAYING' -and [bool]$m.connected)
     $state = if ($ok) { 'ok' } else { 'joining' }
     if ($ok -and [bool]$m.silenced) { $state = 'error' }
@@ -233,7 +233,7 @@ function Sync-VoiceConferenceHeadsets {
                 duck = [bool](Get-VoiceSetting -Name 'duck'); duckLevel = [int](Get-VoiceSetting -Name 'duck_level'); minVolumePct = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
                 allowCapture = $false; jitterMs = [int](Get-VoiceSetting -Name 'jitter_ms') } }
         }
-        if ($need.Mic) { $send += @{ Key = [string]$a.Key + 'm'; IP = $m.Ip; Path = '/voice/mic/start'; Body = @{ path = $m.MicPath; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $true; codec = 'l16' } } }
+        if ($need.Mic) { $send += @{ Key = [string]$a.Key + 'm'; IP = $m.Ip; Path = '/voice/mic/start'; Body = @{ path = $m.MicPath; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $true; codec = 'g722' } } }
     }
     if ($send.Count -eq 0) { return }
     foreach ($x in @(Invoke-CompanionPostMany -Requests $send -TimeoutMs $timeout)) {

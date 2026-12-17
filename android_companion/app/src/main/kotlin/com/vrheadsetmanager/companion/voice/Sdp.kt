@@ -14,6 +14,7 @@ data class SdpMedia(
 ) {
     val isOpus: Boolean get() = codec == "OPUS"
     val isL16: Boolean get() = codec == "L16"
+    val isG722: Boolean get() = codec == "G722"
 
     /**
      * Channels the decoder should produce. RFC 7587 always advertises Opus as /2; an explicit
@@ -86,6 +87,7 @@ object Sdp {
             when (payloadType) {
                 0 -> { codec = "PCMU"; rate = 8000 }
                 8 -> { codec = "PCMA"; rate = 8000 }
+                9 -> { codec = "G722"; rate = 8000 } // 16 kHz sound, the clock is 8 kHz by convention
                 10 -> { codec = "L16"; rate = 44100; channels = 2 }
                 11 -> { codec = "L16"; rate = 44100 }
             }

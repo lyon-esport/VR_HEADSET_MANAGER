@@ -16,13 +16,13 @@ import kotlin.random.Random
  * [GIVE_UP_MS] have passed without one, then [onGone] is called and the publisher ends.
  */
 class RtspPublisher(private val url: String, private val format: Format = Format.OPUS, private val onGone: (String) -> Unit) {
-    /** Opus is small and for browsers; L16 is uncompressed 16 kHz sound for the conference mixer (no codec delay). */
-    enum class Format(val clockRate: Int, sdp: String) {
-        OPUS(48_000, "a=rtpmap:96 opus/48000/2\r\na=fmtp:96 sprop-stereo=0\r\n"),
-        L16(16_000, "a=rtpmap:96 L16/16000/1\r\n");
+    /** Opus is small and for browsers; G722 is for the conference mixer (no codec delay). */
+    enum class Format(val clockRate: Int, val payloadType: Int, sdp: String) {
+        OPUS(48_000, 96, "a=rtpmap:96 opus/48000/2\r\na=fmtp:96 sprop-stereo=0\r\n"),
+        G722(8_000, 9, "a=rtpmap:9 G722/8000\r\n");
 
         val sdp = "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=VRHM microphone\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n" +
-            "m=audio 0 RTP/AVP 96\r\n${sdp}a=control:streamid=0\r\n"
+            "m=audio 0 RTP/AVP $payloadType\r\n${sdp}a=control:streamid=0\r\n"
     }
 
     private class Packet(val payload: ByteArray, val timestamp: Long, val marker: Boolean)
@@ -131,7 +131,7 @@ class RtspPublisher(private val url: String, private val format: Format = Format
         while (wanted) {
             val p = queue.poll(SEND_TICK_MS, TimeUnit.MILLISECONDS)
             if (p == null) { if (socket?.isClosed != false) throw IOException("the server closed the connection"); continue }
-            out.write(frame(channel, sequence, p.timestamp, ssrc, p.marker, p.payload)); out.flush()
+            out.write(frame(channel, sequence, p.timestamp, ssrc, p.marker, p.payload, format.payloadType)); out.flush()
             sequence = (sequence + 1) and 0xFFFF
             sent++
         }
@@ -144,16 +144,15 @@ class RtspPublisher(private val url: String, private val format: Format = Format
         private const val RETRY_MS = 500L
         private const val SEND_TICK_MS = 500L
         const val GIVE_UP_MS = 20_000L
-        const val PAYLOAD_TYPE = 96
 
         private fun nowMs() = System.nanoTime() / 1_000_000L
 
         /** One RTP packet in its RTSP interleaved frame. */
-        fun frame(channel: Int, sequence: Int, timestamp: Long, ssrc: Int, marker: Boolean, payload: ByteArray): ByteArray {
+        fun frame(channel: Int, sequence: Int, timestamp: Long, ssrc: Int, marker: Boolean, payload: ByteArray, payloadType: Int = 96): ByteArray {
             val length = RtpPacket.HEADER_SIZE + payload.size
             val b = java.nio.ByteBuffer.allocate(4 + length)
             b.put('$'.code.toByte()).put(channel.toByte()).putShort(length.toShort())
-            b.put(0x80.toByte()).put(((if (marker) 0x80 else 0) or PAYLOAD_TYPE).toByte())
+            b.put(0x80.toByte()).put(((if (marker) 0x80 else 0) or payloadType).toByte())
             b.putShort(sequence.toShort()).putInt(timestamp.toInt()).putInt(ssrc).put(payload)
             return b.array()
         }

@@ -8,7 +8,7 @@ import android.util.Log
 
 /**
  * Sends the headset microphone to the VRHM server while somebody listens: [MicCapture] -> [SpeechGate] ->
- * [OpusEncoder] -> [RtspPublisher]. With the gate, silence costs one packet every [KEEPALIVE_BLOCKS] blocks
+ * [OpusEncoder] or [G722] -> [RtspPublisher]. With the gate, silence costs one packet every [KEEPALIVE_BLOCKS] blocks
  * (the stream stays alive) and [PRE_ROLL] blocks from before the voice are sent first, so no syllable is cut.
  */
 object MicPublisher {
@@ -23,6 +23,7 @@ object MicPublisher {
         lateinit var mic: MicCapture
         lateinit var rtsp: RtspPublisher
         var encoder: OpusEncoder? = null
+        private val g722 = G722()
         var blocks = 0L
         @Volatile var encoderDelayMs = 0L
         @Volatile var onlyZeros = true
@@ -47,12 +48,11 @@ object MicPublisher {
 
         private fun send(pcm: ShortArray, index: Long) {
             sinceSent = 0
-            if (format == RtspPublisher.Format.L16) {
-                // A keepalive is silence, so the mixer knows that nobody speaks.
+            if (format == RtspPublisher.Format.G722) {
+                // A keepalive is zeros, so the mixer knows that nobody speaks.
                 val voice = gate.isOpen || !gated
-                val b = ByteArray(pcm.size * 2)
-                if (voice) for (i in pcm.indices) { b[i * 2] = (pcm[i].toInt() shr 8).toByte(); b[i * 2 + 1] = pcm[i].toByte() }
-                rtsp.send(b, index * pcm.size, silentBefore)
+                if (voice && silentBefore) g722.reset() // the mixer does the same at the marker
+                rtsp.send(if (voice) g722.encode(pcm) else ByteArray(pcm.size / 2), index * pcm.size / 2, voice && silentBefore)
                 silentBefore = !voice
                 return
             }

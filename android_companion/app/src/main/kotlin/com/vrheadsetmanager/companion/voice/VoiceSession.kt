@@ -271,7 +271,7 @@ class VoiceSession(
         }
 
         override fun onMedia(media: SdpMedia): String? {
-            if (!media.isOpus && !media.isL16) return "unsupported codec ${media.label} (need opus or L16)"
+            if (!media.isOpus && !media.isL16 && !media.isG722) return "unsupported codec ${media.label} (need opus, G722 or L16)"
             jitter.configure(media.clockRate, FRAME_MS_GUESS)
             this@VoiceSession.media = media
             return null
@@ -302,6 +302,7 @@ class VoiceSession(
     private inner class Pipeline(val media: SdpMedia) {
         val decoder: PcmDecoder = when {
             media.isOpus -> OpusDecoder(media.decodeChannels)
+            media.isG722 -> G722Decoder()
             else -> L16Decoder(media.clockRate, media.channels.coerceIn(1, 2))
         }
         val output: VoiceOutput = try {

@@ -130,7 +130,7 @@ Assert-Case 'conference: a headset in two groups joins the first one' ((Format-P
 Assert-Case 'conference: the one of everybody wins' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1', 'all' -Groups $groups -Rows $rows)) -eq 'all:1,2,4')
 Assert-Case 'conference: push to talk off stays out' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1' -Groups $groups -Rows $rows -OffIds 2)) -eq 'g1:1')
 Assert-Case 'conference: nothing wanted, a deleted group' ((Format-Plan (Resolve-VoiceConferencePlan -Groups $groups -Rows $rows)) -eq '' -and (Format-Plan (Resolve-VoiceConferencePlan -Wish 'g9' -Groups $groups -Rows $rows)) -eq '')
-$mic = [PSCustomObject]@{ active = $true; path = 'mic/q1'; codec = 'l16'; connected = $true; silenced = $false }
+$mic = [PSCustomObject]@{ active = $true; path = 'mic/q1'; codec = 'g722'; connected = $true; silenced = $false }
 $play = [PSCustomObject]@{ path = 'conf/g1/h1'; state = 'PLAYING' }
 function Get-Need($Version, $Sessions, $Mic, $Enabled = $true) {
     $n = Get-VoiceConferenceNeed -PlayPath 'conf/g1/h1' -MicPath 'mic/q1' -Status ([PSCustomObject]@{ version = $Version; enabled = $Enabled; sessions = $Sessions; mic = $Mic })
@@ -148,7 +148,7 @@ Assert-Case 'conference: STOP ALL ends it' ((Clear-VoiceConference) -eq 1 -and (
 Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $root 'modules\voice\voice_mixer.cs') -Raw -Encoding UTF8)
 $pcm = New-Object 'float[]' 320
 $g722 = New-Object 'byte[]' 400
-Assert-Case 'mixer: 20 ms are 160 bytes of G.722' ((New-Object VrhmG722Encoder).Encode($pcm, $g722) -eq 160)
+Assert-Case 'mixer: 20 ms are 160 bytes of G.722' ((New-Object VrhmG722).Encode($pcm, $g722) -eq 160)
 $rnd = New-Object System.Random 5
 $a = New-Object 'float[]' ([VrhmVoiceMatch]::Window + 2 * [VrhmVoiceMatch]::MaxLag); $b2 = New-Object 'float[]' $a.Length; $c2 = New-Object 'float[]' $a.Length
 for ($i = 0; $i -lt $a.Length; $i++) { $a[$i] = [float]($rnd.NextDouble() - 0.5); $c2[$i] = [float]($rnd.NextDouble() - 0.5); if ($i -ge 700) { $b2[$i] = 0.2 * $a[$i - 700] } }
