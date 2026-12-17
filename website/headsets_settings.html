@@ -3357,7 +3357,7 @@
       var liveBusy = false;
       function onScreen() {
         var m = document.getElementById('advsettings-modal');
-        return !!(lastPanel && _advId && tab.classList.contains('active') && m && m.offsetParent !== null);
+        return !!(lastPanel && _advId && tab.classList.contains('active') && m && m.getClientRects().length > 0);
       }
       function live() {
         if (liveBusy || !onScreen()) return;
