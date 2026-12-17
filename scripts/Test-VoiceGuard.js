@@ -63,6 +63,14 @@ for (const [g, d] of [[1, 250], [1.5, 400], [3, 400], [3, 900], [2, 2200]]) {
 const alone = run(src, 0, 400, true, options), raw = run(src, 0, 400, false);
 check('a voice without a loop is never lowered', alone.states.every(s => !s.active && s.loopDb === null) && alone.talk > raw.talk - 2, 'voice ' + alone.talk.toFixed(0) + ' dB for ' + raw.talk.toFixed(0) + ' dB in');
 
+// Listen of a headset next to the PC speakers: whatever is said there must not be heard again.
+for (const [g, d] of [[0.5, 350], [0.2, 350], [1, 600], [0.5, 1100]]) {
+  const r = run(src, g, d, true, { maxLagMs: 1500, cancel: false, near: true }), s = r.states[r.states.length - 1];
+  check('listen near the PC x' + g + ', ' + d + ' ms: turned down, also between two sentences', s.cutDb <= -14 && s.delayMs >= 0, s.cutDb + ' dB');
+}
+const far = run(src, 0, 350, true, { maxLagMs: 1500, cancel: false, near: true });
+check('listen of a headset elsewhere is left alone', far.states.every(s => s.cutDb === 0), far.talk.toFixed(0) + ' dB');
+
 // Echo of the operator in a Listen: the reference is what the operator sends, the signal is that echo (room, and
 // the noise a voice codec adds) and, from the 9th second, the player speaking over it.
 const op = voice(16), player = voice(16);

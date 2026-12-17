@@ -80,6 +80,7 @@ $script:VoiceSettingDefaults = @{
     headset_mic_source       = 'auto'
     near_voice_reduction     = $true
     conference_max_speakers  = 4
+    answer_tail_sec          = 5
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -151,6 +152,7 @@ function Get-VoiceSettings {
         headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
         nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
         conferenceMaxSpeakers = [int](Get-VoiceSetting -Name 'conference_max_speakers')
+        answerTailSec         = [int](Get-VoiceSetting -Name 'answer_tail_sec')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
         transport             = [string](Get-VoiceSetting -Name 'transport')
         jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
@@ -744,6 +746,51 @@ function Test-HeadsetPttReady {
         if ($v -lt [version]'1.5') { return $false }
         return (Get-HeadsetVoiceEnabled -HeadsetId $HeadsetId)
     } catch { return $false }
+}
+
+# Pure. Why talking with a headset that is online cannot fully work: '' (nothing wrong), 'off' (push to talk switched
+# off on it), 'missing' (no Companion app), 'foreign' (the app reports to another VRHM server), 'silent' (the app is
+# installed but does not report), 'old' (older than -MinVersion: no microphone, no conference).
+# -Fresh = the app reported recently, -AppVersion = the last version it reported, -NotInstalled = adb found no app.
+# Example: Resolve-HeadsetVoiceIssue -Fresh $true -AppVersion '1.4.3'   # -> old
+function Resolve-HeadsetVoiceIssue {
+    param([bool]$Fresh, [string]$AppVersion = '', [bool]$VoiceOn = $true, [bool]$NotInstalled, [bool]$Foreign, [version]$MinVersion = $script:VoiceConfMinVersion)
+    if (-not $Fresh) {
+        if ($NotInstalled -or -not $AppVersion) { if ($Foreign) { return 'foreign' } else { return 'missing' } }
+        if ($Foreign) { return 'foreign' }
+        return 'silent'
+    }
+    $v = [version]'0.0'
+    if (-not [version]::TryParse(($AppVersion -replace '[^0-9.].*$', ''), [ref]$v) -or $v -lt $MinVersion) { return 'old' }
+    if (-not $VoiceOn) { return 'off' }
+    return ''
+}
+
+# The same for one registered headset, with the text an operator reads: @{ Code; Text }, both '' when talk can work.
+# Text names the reason, what to do, and a running or failed automatic update. Only meaningful while the headset is
+# online. Read by /api/headsets-status (warning sign of the Talk page) and the Voice menu. Never throws.
+# Example: (Get-HeadsetVoiceIssue -HeadsetId 9).Text
+function Get-HeadsetVoiceIssue {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    $out = @{ Code = ''; Text = '' }
+    try {
+        # 30 s: one late report is no reason for a warning.
+        $tel = Get-CompanionTelemetry -HeadsetId $HeadsetId -MaxAgeSec 30
+        $version = [string](Get-CompanionCapability -HeadsetId $HeadsetId).AppVersion
+        $owner = Get-CompanionOwnerState -HeadsetId $HeadsetId
+        $update = Get-CompanionUpdateSummary -HeadsetId $HeadsetId
+        $out.Code = Resolve-HeadsetVoiceIssue -Fresh ([bool]$tel) -AppVersion $version -VoiceOn (Get-HeadsetVoiceEnabled -HeadsetId $HeadsetId) -NotInstalled ($update.action -eq 'install' -and $update.state -ne 'ok') -Foreign ($owner -and [string]$owner.state -eq 'foreign')
+        $out.Text = switch ($out.Code) {
+            'off'     { Get-VoiceText -Key 'PttOffHeadset' -Fallback 'Push to talk is off on this headset.' }
+            'missing' { Get-VoiceText -Key 'IssueMissing' -Fallback 'No talk: the VRHM Companion app is not installed. Install it from the headset settings page.' }
+            'foreign' { Get-VoiceText -Key 'IssueForeign' -Fallback 'No talk: the VRHM Companion app is attached to another VRHM server. Adopt the headset from its settings page.' }
+            'silent'  { Get-VoiceText -Key 'IssueSilent' -Fallback 'No talk: the VRHM Companion app does not answer. Open it on the headset, or install it again from the headset settings page.' }
+            'old'     { (Get-VoiceText -Key 'IssueOld' -Fallback 'VRHM Companion {0} is too old, {1} is needed. Update it from the headset settings page.') -f $(if ($version) { $version } else { '?' }), $script:VoiceConfMinVersion.ToString() }
+            default   { '' }
+        }
+        if ($out.Code -in @('missing', 'old', 'silent') -and $update.state -in @('updating', 'waiting', 'retry', 'failed') -and $update.text) { $out.Text += ' ' + $update.text }
+    } catch { $out = @{ Code = ''; Text = '' } }
+    return $out
 }
 
 # Ids of the registered headsets whose push to talk is off. Wrap in @().
@@ -2044,7 +2091,7 @@ function Test-VoiceMicWanted {
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'conference_max_speakers')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'conference_max_speakers', 'answer_tail_sec')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000

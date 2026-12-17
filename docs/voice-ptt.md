@@ -40,6 +40,7 @@ Player voice
 | `operator_voice_in_stream` | false | Sent as `allowCapture`: whether the operator voice may be captured with the headset audio (cast, recordings). |
 | `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
 | `near_voice_reduction` | true | A headset close to the operator plays their voice more quietly, so it does not loop back (see Audio loop protection). |
+| `answer_tail_sec` | 5 | Talk button of the captures: the player is heard until they have been quiet for this many seconds after the release (0 - 60). Console: Voice menu, `T`. |
 | `headset_mic_source` | `auto` | Who sends the headset microphone: `auto` (Companion app, scrcpy when it cannot), `companion` or `scrcpy`. |
 | `latch_mode` | false | Talk page: the button stays on after one press. |
 | `hotkey` | Space | Talk page: key held to talk. |
@@ -66,7 +67,7 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/remote-ptt` | priority | `{operator, action:'down'\|'hold'\|'up', holdId, target:{type,id}}` (target required for `down`; holdId 8-64 letters, digits, dashes) -> `{ok, seq, path, error}`. Remote key (Stream Deck): queues the command for the Talk page of that operator, see *Stream Deck*. 409 when disabled (`down` only). |
 | `GET /api/voice/remote-ptt?operator=&after=&pageId=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}]}`: the queued remote commands of that operator and the live Talk pages (read by the Talk page); 500 when the queue cannot be read. |
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
-| `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
+| `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. With `on: false, ifUnused: true` the listen goes on when another page still plays it. |
 | `POST /api/voice/enabled` | slow | `{headsetId, enabled}`: push to talk on / off for one headset. Answers `{ok, enabled, applied, error}`; `applied` = the headset took it now, otherwise it is sent when the headset reports. |
 | `POST /api/voice/conference` | slow | `{type:'group'\|'all', id, on, operator}` -> `{ok, error}`: switches a conference (see *Conference*). 403 for a section the operator is not placed in. |
 | `GET /api/voice/state` | fast | Active operators (`announce` = an announcement), listens, pushes, and `conferences:[{key, type, id, by, path, running, paused, waiting, headsets:[{id, name, state, speaking}]}]`. |
@@ -147,6 +148,8 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 6. **Headset next to the operator** (`PTT.near_voice_reduction`, on by default; console Voice menu `N`). `website/assets/voice_near.js` uses what point 2 measures: when the voice comes back louder than -20 dB, the page finds the headset that sends it back and asks it (`POST /api/voice/reduce`, Companion 1.8.0+) to play this voice more quietly, below the minimum volume if needed. The other headsets keep their level. With several headsets, half of the suspects is lowered for about a second and the search goes on in the half that matters (6 steps for 40 headsets); a headset found before is recognized by its delay. The headset holds the lower level 15 s, then gives it back at 2 dB/s; the loop heard again lowers it again. The Talk page shows `Near you: -24 dB`. Needs the HTTPS page or localhost (AudioWorklet). Tried first and dropped: the headset recognizing the operator with its own microphone. While it plays a loud voice, the echo removal of a Quest 3 wipes out everything else.
 7. The headset removes its own speaker sound from its microphone: about 30 dB on a Quest 3 with the `mic` source (`mic-voice-communication` was measured too and is not better).
 
+7. **Listen to a headset next to the PC.** Whatever is said near that headset comes out of the PC speakers about half a second later, at full volume: the listener hears everybody there twice, also when no operator talks. No canceller can help, because the PC does not hear the first voice (its microphone is closed). So when a Listen starts, the Talk page plays a soft 0.6 s sweep (500 - 3000 Hz, -20 dB) and looks for it in each headset microphone. A headset that heard it is next to the PC: its Listen is turned down to -24 dB and the button shows *Near you: quiet*. One press gives the full volume back, one more stops. Measured with the speakers at 100 %: the sweep stands 14 - 30 times above the background, 4 times when nothing was played; it needs 8. A headset so close that its own sound loops loudly is also held at -30 dB by a guard per Listen (option `near` of `voice_guard.js`), checked all the time. Same switch as point 6. Not for a conference. With earphones on the PC the sweep is not heard, so nothing is turned down.
+
 `scripts/Test-VoiceGuard.js` simulates the loops (run by `Test-VoicePtt.ps1` when node is installed).
 
 ## Microphone
@@ -220,6 +223,14 @@ An operator placed in a group announces to that group only. The right to announc
 ## Push to talk on the captures
 
 `website/assets/ptt_button.js` puts a *Talk* button at the bottom of each tile of `video_monitor.html` and of the `<name>[video].html` page. It talks to that headset only, with the same operator name, microphone and latch setting as the Talk page of that browser. It is shown only while the talk can work (`ptt_ready`: push to talk and MediaMTX on, headset switch on, Companion 1.5 or later reporting) and never with `?nooverlay`, in OBS, or when both the status and the timer overlays are hidden. Amber: opening. Red *ON AIR*: the voice goes out; the dot is green when the headset plays it. On a plain HTTP page of another device the browser gives no microphone: the button then opens the Talk page, which leads to HTTPS.
+
+**Both ways.** While the operator talks, the microphone of that headset plays in the page (`VoiceClient.playMic`, with the voice of the operator cancelled). After the release the button turns green, *Listening*, and the player stays audible until they have been quiet for `PTT.answer_tail_sec` (5 s; 0 = until the release; 30 s at most after the release). The bar in the button is the level of the player. Pressing it again talks again. The Listen is ended on the server unless another page plays it.
+
+**Show or hide.** *Talk* in the top bar of the Video Monitor, and the walkie-talkie button in the left column of `<name>[video].html`, show or hide the talk buttons. The choice is kept in the browser. Both only exist while push to talk is enabled.
+
+## Warning sign of a headset
+
+The dot of a headset tile on the Talk page is grey when the headset is offline and green when talk can work. An online headset that cannot (fully) talk gets an amber warning sign; hover or tap it for the reason and what to do: push to talk off on it, Companion app not installed, not answering, attached to another VRHM server, or older than 1.8.0. A running or failed automatic update is named too. Server: `Get-HeadsetVoiceIssue`, fields `ptt_issue` and `ptt_issue_text` of `/api/headsets-status`. Console: Voice menu, `9`.
 
 ## Offline headsets in a target
 

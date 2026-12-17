@@ -15,7 +15,10 @@
  * EchoCanceller removes the returning sound once the delay is known. Option external: the reference is the
  * second input (the voice of the operator, for a Listen) instead of the own output, and the level is not touched.
  *
- * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, agc, external, cancel) and posts {loopDb, echoDb, gainDb,
+ * Option near (one Listen): the own sound coming back means that the headset hears the PC speakers, so whoever is
+ * there hears everything twice. The return is then held at NEAR_TARGET instead, for NEAR_HOLD_S.
+ *
+ * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, agc, external, cancel, near) and posts {loopDb, echoDb, gainDb,
  * delayMs, notches, active, checks, hits, hitDb} when the state changes. In Node the class is exported for the tests.
  * ASCII only.
  */
@@ -32,6 +35,7 @@
   var TAPS = 240;                      // 30 ms of room response around the peak
   var LOOP_TARGET = 0.32;              // the sound comes back at most at -10 dB
   var MIN_GAIN = 0.03;                 // -30 dB
+  var NEAR_TARGET = 0.03, NEAR_HOLD_S = 60;      // option near: -30 dB, where an echo is no longer noticed
   var HOLD_S = 6, RECOVER_DB_S = 1.5;  // after the last sighting the gain is held, then given back slowly
   var AGC_TARGET = 0.10, AGC_MAX = 4, AGC_SPEECH_MIN = 0.006, AGC_UP_DB_S = 4;
   var LIMIT = 0.7;                     // output peak
@@ -153,6 +157,8 @@
     opt = opt || {};
     this.rate = rate;
     this.agcOn = !!opt.agc;
+    this.target = opt.near ? NEAR_TARGET : LOOP_TARGET;
+    this.hold = opt.near ? NEAR_HOLD_S : HOLD_S;
     this.external = !!opt.external;                   // echo of another signal (second input): cancel it, leave the level alone
     this.ec = opt.cancel === false ? null : new EchoCanceller(rate, (opt.maxLagMs || 1600) / 1000 * rate);
     this.lastOut = 0;
@@ -303,15 +309,22 @@
   VoiceGuard.prototype.levels = function (rms) {
     var dt = FRAME_MS / 1000, now = this.now();
     // The gain only covers what the canceller leaves of the loop.
-    if (now - this.seenAt < HOLD_S) this.cap = Math.max(MIN_GAIN, LOOP_TARGET / (this.loop * (this.ec ? Math.max(0.5, 2 * this.ec.remaining()) : 1)));
+    if (now - this.seenAt < HOLD_S) this.cap = Math.max(MIN_GAIN, this.target / (this.loop * (this.ec ? Math.max(0.5, 2 * this.ec.remaining()) : 1)));
     if (this.agcOn && rms > AGC_SPEECH_MIN && now - this.seenAt > 1) {
       var want = Math.max(1, Math.min(AGC_MAX, AGC_TARGET / rms));
       this.agc *= Math.pow(10, (want > this.agc ? AGC_UP_DB_S : -12 * AGC_UP_DB_S) * dt / 20);
       this.agc = Math.max(1, Math.min(AGC_MAX, this.agc));
     }
-    if (rms > AGC_SPEECH_MIN && now - this.seenAt > HOLD_S && this.cap < AGC_MAX) { this.cap *= Math.pow(10, RECOVER_DB_S * dt / 20); this.loop = LOOP_TARGET / this.cap; }
+    if (rms > AGC_SPEECH_MIN && now - this.seenAt > this.hold && this.cap < AGC_MAX) { this.cap *= Math.pow(10, RECOVER_DB_S * dt / 20); this.loop = this.target / this.cap; }
     if (now - this.howl.at > HOLD_S && this.howlCut < 1) this.howlCut = Math.min(1, this.howlCut * Math.pow(10, RECOVER_DB_S * dt / 20));
     if (this.notches.length) this.notches = this.notches.filter(function (q) { return q.until > now; });
+  };
+
+  // The last seconds of the input, 8 kHz with pre-emphasis: the page looks for its test sound in it (nearProbe).
+  VoiceGuard.prototype.recent = function (sec) {
+    var n = Math.min(this.ring, this.count, Math.round(sec * this.crate)), out = new Float32Array(n);
+    for (var i = 0; i < n; i++) out[i] = this.inRing[(this.count - n + i) % this.ring];
+    return out;
   };
 
   VoiceGuard.prototype.state = function () {
@@ -353,7 +366,7 @@
         super();
         this.guard = new VoiceGuard(root.sampleRate, (o && o.processorOptions) || {});
         this.zero = new Float32Array(128); this.last = ''; this.blocks = 0; this.stop = false;
-        this.port.onmessage = (e) => { if (e.data === 'stop') this.stop = true; };
+        this.port.onmessage = (e) => { if (e.data === 'stop') this.stop = true; else if (e.data && e.data.recent) this.port.postMessage({ recent: this.guard.recent(e.data.recent), rate: this.guard.crate }); };
       }
       process(inputs, outputs) {
         var out = outputs[0], inp = inputs[0] && inputs[0][0];

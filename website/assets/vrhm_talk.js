@@ -147,6 +147,9 @@
     HeardSummary: '{0}/{1} headsets hear you',
     HeardReduced: 'Near you: {0} dB',
     HeardReducedTip: 'This headset is close to you. It plays your voice more quietly to prevent a sound loop.',
+    ListenNear: 'Near you: quiet',
+    ListenNearTap: 'Press once for full volume, once more to stop.',
+    ListenNearTip: 'This headset hears the PC speakers: it is next to you. Its sound is turned down here so you do not hear everything twice.',
     PttOff: 'Talk off',
     PttOffTitle: 'Push to talk is off on this headset. Open its menu to turn it on.',
     PttOffGroup: 'Push to talk is off on every headset of this group.',
@@ -188,6 +191,7 @@
   var headsets = [];            // [{id, name}]
   var groups = [];              // [{id, name, color, sortOrder, headsetIds:[]}]
   var online = {};              // display name (underscored) -> true
+  var talkIssue = {};           // display name -> why talk cannot work on this online headset
   var serverState = { operators: [], listens: [], conferences: [], enabled: true, off: {} };
   var netError = false;
   var selected = { type: 'all', id: 0 };   // last selected target (the hotkey talks to it)
@@ -346,7 +350,7 @@
   // The sound of a Listen goes through the mixed output (listenBus); its own <audio> then stays muted.
   function listenSetMute(hid, l) {
     var m = listenMuted(hid);
-    if (l.gain) l.gain.gain.value = m ? 0 : 1;
+    if (l.gain) l.gain.gain.value = m ? 0 : (l.nearPc ? NEAR_PC_GAIN : 1);
     if (l.audio) l.audio.muted = l.viaBus || m;
   }
 
@@ -628,6 +632,65 @@
     return listenBusReady;
   }
 
+  // Headset next to the PC: its microphone hears the PC speakers, so everything said there comes out of them a moment
+  // later, again and again. A guard per Listen notices that the sound of this headset comes back to itself (nothing
+  // else can cause that) and turns this Listen down. Not for a conference, which carries the other players too.
+  function listenNear(hid, l, my) {
+    if (!/^\d+$/.test(String(hid)) || (cfg.settings || {}).nearVoiceReduction === false) return Promise.resolve(null);
+    return VC.createGuard({ maxLagMs: 1500, cancel: false, near: true }, function (s) {
+      if (s.recent) { if (l.onRecent) l.onRecent(s); return; }
+      var db = my === l.seq && s.cutDb <= -3 ? s.cutDb : 0;
+      if (db !== (l.nearDb || 0)) { l.nearDb = db; l.nearState = s; updateDynamic(); }
+    });
+  }
+
+  // That guard needs a loud return. The quiet one is found with a short soft sweep from the PC speakers when a Listen
+  // starts: a headset microphone that hears it is next to the PC (measured: likeness peak 14 - 30 times the background
+  // for a headset in the room, 4 without). One sweep serves all the Listens started together.
+  var NEAR_PC_GAIN = 0.06, PROBE_SEC = 0.6, PROBE_LEVEL = 0.1, PROBE_PEAK = 8, probeTimer = 0;
+  function probeWave(rate) {
+    var n = Math.round(PROBE_SEC * rate), w = new Float32Array(n), p = 0;
+    for (var i = 0; i < n; i++) { p += (500 + 2500 * i / n) / rate; w[i] = PROBE_LEVEL * Math.sin(2 * Math.PI * p) * Math.sin(Math.PI * i / n); }
+    return w;
+  }
+  // Peak of the likeness between the sweep and what a microphone delivered, over its background.
+  function probePeak(heard, rate) {
+    var w = probeWave(rate), n = w.length, i, s, best = 0, sum = 0, p = 0, shifts = heard.length - n;
+    for (i = n - 1; i > 0; i--) w[i] -= 0.9 * w[i - 1];
+    if (shifts < rate * 0.5) return 0;
+    for (i = 0; i < n; i++) p += heard[i] * heard[i];
+    for (s = 0; s < shifts; s++) {
+      var c = 0;
+      for (i = 0; i < n; i++) c += w[i] * heard[s + i];
+      c = c * c / (p + 1e-7);
+      sum += c; if (c > best) best = c;
+      p += heard[s + n] * heard[s + n] - heard[s] * heard[s];
+    }
+    return Math.sqrt(best / (sum / shifts + 1e-30));
+  }
+  function nearProbe() {
+    probeTimer = 0;
+    var ctx = VC.ensureAudioCtx(), list = Object.keys(listens).map(function (k) { return [k, listens[k]]; }).filter(function (x) { return x[1].near && !x[1].probed; });
+    if (!list.length || !ctx || ctx.state !== 'running') return;
+    list.forEach(function (x) { x[1].probed = true; });
+    var w = probeWave(ctx.sampleRate), b = ctx.createBuffer(1, w.length, ctx.sampleRate), src = ctx.createBufferSource();
+    b.getChannelData(0).set(w); src.buffer = b; src.connect(ctx.destination); src.start();
+    setTimeout(function () {
+      list.forEach(function (x, i) {
+        var l = x[1];
+        l.onRecent = function (m) {
+          l.onRecent = null;
+          setTimeout(function () {                 // one headset at a time: the search takes a moment
+            l.probePeak = probePeak(m.recent, m.rate);
+            if (l.probePeak < PROBE_PEAK || listens[x[0]] !== l) return;
+            l.nearPc = true; applyHalfDuplex(); updateDynamic();
+          }, i * 60);
+        };
+        if (l.near) l.near.port.postMessage({ recent: 2.1 });
+      });
+    }, 2000);
+  }
+
   function listenTeardownMedia(l) {
     l.seq = (l.seq || 0) + 1;
     clearTimeout(l.retryTimer);
@@ -640,6 +703,8 @@
       try { l.echo.disconnect(); l.echo.port.postMessage('stop'); } catch (e) {}
       l.echo = l.echoRef = null;
     }
+    if (l.near) { try { l.near.disconnect(); l.near.port.postMessage('stop'); } catch (e) {} l.near = null; }
+    l.nearDb = 0;
     l.analyser = null; l.viaBus = false;
     if (l.audio) { try { l.audio.pause(); } catch (e) {} l.audio.srcObject = null; }
   }
@@ -706,9 +771,13 @@
             });
           }).catch(function () {});
           listenBus().then(function (bus) {
-            if (!bus || my !== l.seq || !l.gain) return;
-            l.gain.connect(bus); l.viaBus = true;
-            listenSetMute(hid, l);
+            if (!bus || my !== l.seq || !l.gain) return null;
+            return listenNear(hid, l, my).then(function (n) {
+              if (my !== l.seq || !l.gain) { if (n) n.port.postMessage('stop'); return; }
+              if (n) { l.gain.connect(n); n.connect(bus); l.near = n; if (!l.probed) { clearTimeout(probeTimer); probeTimer = setTimeout(nearProbe, 1200); } } else l.gain.connect(bus);
+              l.viaBus = true;
+              listenSetMute(hid, l);
+            });
           });
         } catch (e) { l.analyser = null; }
       }
@@ -747,6 +816,7 @@
     if (l && l.want) {
       if (l.pendingStart) return;
       if (l.blocked && l.audio) { l.blocked = false; try { l.audio.play(); } catch (e) {} updateDynamic(); return; }
+      if (l.nearPc) { l.nearPc = false; applyHalfDuplex(); updateDynamic(); return; }   // turned down next to the PC: full volume first
       listenStopLocal(hid);
       api('POST', '/api/voice/listen', { headsetId: hid, on: false }, 15000).catch(function () {});
       return;
@@ -1059,9 +1129,13 @@
   }
   function loadOnline() {
     return api('GET', '/api/headsets-status', undefined, 8000).then(function (r) {
-      var m = {};
-      if (r.ok && Array.isArray(r.data)) r.data.forEach(function (x) { if (x && x.display_name && x.adb) m[x.display_name] = true; });
-      online = m;
+      var m = {}, w = {};
+      if (r.ok && Array.isArray(r.data)) r.data.forEach(function (x) {
+        if (!x || !x.display_name || !x.adb) return;
+        m[x.display_name] = true;
+        if (x.ptt_issue) w[x.display_name] = String(x.ptt_issue_text || x.ptt_issue);
+      });
+      online = m; talkIssue = w;
       updateDynamic();
     });
   }
@@ -1143,6 +1217,7 @@
   }
 
   // ---- rendering --------------------------------------------------------------------------------
+  var ICON_WARN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.3v.1"/></svg>';
   var ICON_GRIP = '<svg class="gicon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
 
   function uiBusy() {
@@ -1153,7 +1228,7 @@
     var nm = esc(h.name);
     return '<div class="tile" data-hid="' + h.id + '" data-gid="' + gid + '"' + (gcolor ? ' style="--tcolor:' + esc(gcolor) + '"' : '') + '>' +
       '<div class="tile-top">' +
-        '<span class="odot" data-odot="' + esc(toDisplayName(h.name)) + '" title="' + esc(t('OnlineNo')) + '"></span>' +
+        '<span class="odot" data-odot="' + esc(toDisplayName(h.name)) + '" role="img" aria-label="' + esc(t('OnlineNo')) + '" title="' + esc(t('OnlineNo')) + '">' + ICON_WARN + '</span>' +
         '<div class="grip" data-grip title="' + esc(t('GripTitle')) + '"><span class="gh">' + ICON_GRIP + '</span><span class="hname">' + nm + '</span></div>' +
         '<span class="heard" data-heard="' + h.id + '" hidden></span>' +
         '<button type="button" class="icon-btn" data-menu aria-haspopup="true" aria-expanded="false" aria-label="' + esc(t('TileMenu')) + ': ' + nm + '" title="' + esc(t('TileMenu')) + '">&#8942;</button>' +
@@ -1273,9 +1348,11 @@
       tiles[ti].classList.toggle('speaking', !!(inConf && inConf.speaking));
       var dot = tiles[ti].querySelector('[data-odot]');
       if (dot) {
-        var on = !!online[dot.getAttribute('data-odot')];
-        dot.classList.toggle('on', on);
-        dot.title = on ? t('OnlineYes') : t('OnlineNo');
+        var dn = dot.getAttribute('data-odot'), on = !!online[dn], why = talkIssue[dn] || '';
+        dot.classList.toggle('on', on && !why);
+        dot.classList.toggle('warn', !!why);
+        var tip = why || (on ? t('OnlineYes') : t('OnlineNo'));
+        if (dot.title !== tip) { dot.title = tip; dot.setAttribute('aria-label', tip); }
       }
     }
 
@@ -1290,13 +1367,14 @@
       if (l && l.want) {
         pressed = 'true';
         if (l.pendingStart || l.status === 'starting') { cls += ' busy'; txt = t('ListenStarting'); }
-        else { cls += ' on'; txt = l.blocked ? t('ListenTap') : t('ListenOn'); }
+        else { cls += ' on'; txt = l.blocked ? t('ListenTap') : (l.nearPc ? t('ListenNear') : (l.nearDb ? t('HeardReduced', l.nearDb) : t('ListenOn'))); if (l.nearPc || l.nearDb) cls += ' near'; }
       } else if (srv) { cls += ' remote'; txt = t('ListenRemote'); }
       lbs[li].className = cls;
       var confNow = !!conferenceOf(id2);
       if (lbs[li].disabled !== confNow) { lbs[li].disabled = confNow; lbs[li].title = confNow ? t('ListenInConference') : ''; }
       lbs[li].setAttribute('aria-pressed', pressed);
       var tx = lbs[li].querySelector('[data-ltext]');
+      if (tx) tx.title = (l && l.nearPc) ? t('ListenNearTip') + ' ' + t('ListenNearTap') : (l && l.nearDb) ? t('ListenNearTip') : '';
       if (tx && tx.textContent !== txt) tx.textContent = txt;
       // which way the sound takes: the headset app, or scrcpy (and why not the app)
       var mp = lbs[li].querySelector('[data-micpath]'), way = srv && srv.state === 'active' ? srv.source : '';
@@ -1534,6 +1612,8 @@
   document.addEventListener('click', function (e) {
     var el = e.target;
     if (!el.closest) return;
+    var warnDot = el.closest('.odot.warn');
+    if (warnDot) { toast(warnDot.title, true); return; }   // a touch screen has no tooltip
     var menuBtn = el.closest('[data-menu]');
     if (menuBtn) { e.stopPropagation(); if (openMenu && openMenu.btn === menuBtn) closeMenu(); else showMenu(menuBtn); return; }
     if (openMenu && !el.closest('.menu')) closeMenu();

@@ -481,7 +481,15 @@ function Invoke-RouteVoiceListen {
                 foreach ($k in $started.Keys) { $results[$k] = $started[$k] }
             }
         } else {
-            foreach ($id in $ids) { $results[[string]$id] = @{ Ok = [bool](Stop-VoiceListen -HeadsetId $id).Ok; MicPath = ''; RecordFile = ''; Error = '' } }
+            # ifUnused: the talk button of a capture page leaves a listen alone that another page still plays.
+            if ($json.ifUnused -eq $true) {
+                Start-Sleep -Milliseconds 300      # the reader that just left is still listed for a moment
+                $paths = Get-MediaMtxPathStates
+                foreach ($l in @((Get-VoiceState).Listens | Where-Object { $ids -contains $_.HeadsetId })) {
+                    if ($paths -and $paths[[string]$l.MicPath] -and $paths[[string]$l.MicPath].Readers -gt 0) { $results[[string]$l.HeadsetId] = @{ Ok = $true; MicPath = ''; RecordFile = ''; Error = '' } }
+                }
+            }
+            foreach ($id in @($ids | Where-Object { -not $results.ContainsKey([string]$_) })) { $results[[string]$id] = @{ Ok = [bool](Stop-VoiceListen -HeadsetId $id).Ok; MicPath = ''; RecordFile = ''; Error = '' } }
         }
         $rows = @($ids | Select-Object -Unique | ForEach-Object {
             $v = $results[[string]$_]

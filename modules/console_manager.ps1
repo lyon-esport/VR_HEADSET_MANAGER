@@ -4591,6 +4591,7 @@ function Show-SubMenu-Voice {
             @{ Key = '9'; Label = (Get-VoiceText -Key 'CliState' -Fallback 'Show the state') },
             @{ Key = 'C'; Label = (Get-VoiceText -Key 'CliConference' -Fallback 'Conference of a group or of everyone (on/off)') },
             @{ Key = 'V'; Label = ((Get-VoiceText -Key 'CliMaxSpeakers' -Fallback 'Voices at the same time in a conference: {0}') -f (Get-VoiceSetting -Name 'conference_max_speakers')) },
+            @{ Key = 'T'; Label = ((Get-VoiceText -Key 'CliAnswerTail' -Fallback 'Talk button of the captures: the player is heard for {0} s after a talk') -f (Get-VoiceSetting -Name 'answer_tail_sec')) },
             @{ Key = 'O'; Label = (Get-VoiceText -Key 'CliOperators' -Fallback 'Operators: everyone or one group') },
             @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
@@ -4735,6 +4736,9 @@ function Show-SubMenu-Voice {
                 Write-Host ('  ' + (Get-VoiceText -Key 'CliStatePushes' -Fallback 'Operator audio on this PC:')) -ForegroundColor White
                 if (@($s.Pushes).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
                 foreach ($u in @($s.Pushes)) { Write-Host ('    {0} {1} ({2})' -f $u.Operator, $u.Path, $u.Source) -ForegroundColor Cyan }
+                Write-Host ('  ' + (Get-VoiceText -Key 'CliStateIssues' -Fallback 'Online headsets not ready for talk:')) -ForegroundColor White
+                $bad = @(Get-HeadsetInfosMerged | Where-Object { ConvertTo-BoolField $_.ADBWifi } | ForEach-Object { $i = Get-HeadsetVoiceIssue -HeadsetId ([int]$_.ID); if ($i.Code) { '    {0}: {1}' -f $_.Name, $i.Text } })
+                if ($bad.Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray } else { $bad | ForEach-Object { Write-Host $_ -ForegroundColor Yellow } }
                 Wait-UiKey
             }
             'C' {
@@ -4758,6 +4762,14 @@ function Show-SubMenu-Voice {
                 $num = 0
                 if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptMaxSpeakers' -Fallback 'Number of voices (1 to 8)')))).Trim(), [ref]$num) -or $num -lt 1 -or $num -gt 8) { continue }
                 $r = Set-VoiceConfigValue -Name conference_max_speakers -Value $num
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            'T' {
+                Write-Host ''
+                $num = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptTail' -Fallback 'Seconds (0 to 60)')))).Trim(), [ref]$num) -or $num -lt 0 -or $num -gt 60) { continue }
+                $r = Set-VoiceConfigValue -Name answer_tail_sec -Value $num
                 if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }

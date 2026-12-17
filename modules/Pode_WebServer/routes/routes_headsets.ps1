@@ -964,6 +964,7 @@ function Invoke-RouteHeadsetsStatus {
                 $pw = if (Get-Command Get-CompanionPowerDisplay -ErrorAction SilentlyContinue) { Get-CompanionPowerDisplay -HeadsetId ([int]$h.ID) } else { @{} }
                 $accessories = Get-HeadsetAccessories -HeadsetId ([int]$h.ID)
                 $owner = Get-CompanionOwnerState -HeadsetId ([int]$h.ID)
+                $voiceIssue = $(if ($info.ADBWifi -eq 'True') { Get-HeadsetVoiceIssue -HeadsetId ([int]$h.ID) } else { @{ Code = ''; Text = '' } })
                 @{
                     # Automatic Companion update (ADR-0054) and the server the Companion reports to.
                     companion_update      = (Get-CompanionUpdateSummary -HeadsetId ([int]$h.ID))
@@ -997,6 +998,9 @@ function Invoke-RouteHeadsetsStatus {
                     battery_ctrl_right    = if ($info.BatteryControllerRight -and $info.BatteryControllerRight -ne '-') { $info.BatteryControllerRight } else { '-' }
                     accessories           = $accessories
                     ptt_ready             = (Test-HeadsetPttReady -HeadsetId ([int]$h.ID))
+                    # Online but talk cannot (fully) work: off, missing, foreign, silent or old, and the text.
+                    ptt_issue             = [string]$voiceIssue.Code
+                    ptt_issue_text        = [string]$voiceIssue.Text
                     temp                  = if ($info.Temp -and $info.Temp -ne '-') { $info.Temp } else { '-' }
                     cpu_temp              = if ($info.CpuTemp -and $info.CpuTemp -ne '-') { $info.CpuTemp } else { '-' }
                     adb_transport         = if ($info.AdbTransport -and $info.AdbTransport -ne '-') { $info.AdbTransport } else { '' }

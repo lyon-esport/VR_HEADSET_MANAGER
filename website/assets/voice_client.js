@@ -145,6 +145,63 @@
     }).catch(function () { guardReady = null; return null; });
   }
 
+  // Plays a headset microphone (WHEP path micPath) with the voice of the operator taken out of it. Used by the talk
+  // button of the capture pages; the Talk page has its own, for many headsets at once.
+  // opt: {cfg() (GET /api/voice/config answer), reference() -> Promise of the node the operator voice comes out of}.
+  // Returns {level() (0..1), playing(), close()}. A path that is not published yet is tried again until close().
+  // Example: var a = VoiceClient.playMic('mic/q3_blue', {cfg: cfg, reference: voice.output}); ... a.close();
+  function playMic(micPath, opt) {
+    var ctx = ensureAudioCtx(), base = webrtcBase(opt.cfg(), 'whep'), open = true, pc = null, loc = '', timer = 0, nodes = [], meter = null, buf = null, audio = null;
+    function drop() {
+      clearTimeout(timer); deleteSession(loc); loc = '';
+      if (pc) { pc.ontrack = pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} pc = null; }
+      nodes.forEach(function (n) { try { n.disconnect(); if (n.port) n.port.postMessage('stop'); } catch (e) {} });
+      nodes = []; meter = null;
+      if (audio) { try { audio.pause(); } catch (e) {} audio.srcObject = null; audio = null; }
+    }
+    function again(ms) { drop(); if (open) timer = setTimeout(connect, ms); }
+    function connect() {
+      if (!open || !base || !ctx) return;
+      var my = pc = new RTCPeerConnection();
+      my.addTransceiver('audio', { direction: 'recvonly' });
+      my.ontrack = function (evt) {
+        try { if ('jitterBufferTarget' in evt.receiver) evt.receiver.jitterBufferTarget = 0; if ('playoutDelayHint' in evt.receiver) evt.receiver.playoutDelayHint = 0; } catch (e) {}
+        var stream = evt.streams[0] || new MediaStream([evt.track]);
+        audio = new Audio(); audio.muted = true; audio.srcObject = stream;      // Chrome only feeds WebAudio from a stream that plays
+        var p = audio.play(); if (p && p.catch) p.catch(function () {});
+        Promise.all([createGuard({ maxLagMs: 3000, external: true }), createGuard({ maxLagMs: 1500, cancel: false, near: true }), opt.reference()]).then(function (g) {
+          if (my !== pc) { g.slice(0, 2).forEach(function (n) { if (n) n.port.postMessage('stop'); }); return; }
+          var src = ctx.createMediaStreamSource(stream), last = src, tap = ctx.createGain();
+          meter = ctx.createAnalyser(); meter.fftSize = 1024; buf = new Float32Array(1024);
+          nodes = [src, tap, meter];
+          if (g[0]) { g[2].connect(tap); tap.connect(g[0], 0, 1); last.connect(g[0]); last = g[0]; nodes.push(g[0]); }
+          last.connect(meter);
+          if (g[1]) { last.connect(g[1]); last = g[1]; nodes.push(g[1]); }
+          last.connect(ctx.destination);
+          nodes.refOff = function () { try { g[2].disconnect(tap); } catch (e) {} };
+        }).catch(function () {});
+      };
+      my.onconnectionstatechange = function () { if (my === pc && /failed|closed|disconnected/.test(my.connectionState)) { end(); again(500); } };
+      signal(base + '/' + encodeURI(micPath) + '/whep', my).then(function (r) {
+        if (my !== pc) { deleteSession(r.location); return null; }
+        loc = r.location;
+        return my.setRemoteDescription({ type: 'answer', sdp: r.sdp });
+      }).catch(function () { if (my === pc) { end(); again(400); } });
+    }
+    function end() { if (nodes.refOff) nodes.refOff(); }
+    connect();
+    return {
+      level: function () {
+        if (!meter) return 0;
+        meter.getFloatTimeDomainData(buf);
+        for (var i = 0, s = 0; i < buf.length; i++) s += buf[i] * buf[i];
+        return Math.max(0, Math.min(1, (10 * Math.log10(s / buf.length + 1e-10) + 60) / 60));
+      },
+      playing: function () { return !!meter; },
+      close: function () { open = false; end(); drop(); }
+    };
+  }
+
   function micAvailable() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia); }
 
   // Operator text and colour class of a delivery status. Example: heardInfo('heard', t) -> {cls:'ok', txt:'Hears you'}
@@ -530,7 +587,7 @@
 
   window.VoiceClient = {
     create: create, api: api, operatorPath: operatorPath, claimName: claimName, storedName: storedName, targetKey: targetKey,
-    micAvailable: micAvailable, ensureAudioCtx: ensureAudioCtx, createGuard: createGuard, heardInfo: heardInfo,
+    micAvailable: micAvailable, ensureAudioCtx: ensureAudioCtx, createGuard: createGuard, playMic: playMic, heardInfo: heardInfo,
     signal: signal, deleteSession: deleteSession, webrtcBase: webrtcBase, lsGet: lsGet, lsSet: lsSet
   };
 }());

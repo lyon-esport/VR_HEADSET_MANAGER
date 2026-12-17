@@ -251,6 +251,11 @@ function Set-FakeVoiceReport([int]$Id, [bool]$On, [datetime]$At) {
 }
 $rowA = $script:registry[0]; $rowB = $script:registry[1]
 $t0 = [datetime]::UtcNow
+foreach ($c in @(
+        @($true, '1.8.0', $true, $false, $false, ''), @($true, '1.4.3', $true, $false, $false, 'old'), @($true, '1.8.0', $false, $false, $false, 'off'), @($true, '', $true, $false, $false, 'old'),
+        @($false, '', $true, $false, $false, 'missing'), @($false, '1.8.0', $true, $true, $false, 'missing'), @($false, '1.8.0', $true, $false, $false, 'silent'), @($false, '1.8.0', $true, $false, $true, 'foreign'))) {
+    Assert-Case ("talk issue: reports {0}, app '{1}', switch {2}, not installed {3}, other server {4} -> '{5}'" -f $c) ((Resolve-HeadsetVoiceIssue -Fresh $c[0] -AppVersion $c[1] -VoiceOn $c[2] -NotInstalled $c[3] -Foreign $c[4]) -eq $c[5])
+}
 Assert-Case 'switch: on by default' ((Resolve-HeadsetVoiceEnabled -Wish $null -Reported $null -ReportedAt $null) -eq $true)
 Assert-Case 'switch: the headset value is followed' ((Resolve-HeadsetVoiceEnabled -Wish $null -Reported $false -ReportedAt $t0) -eq $false)
 Assert-Case 'switch: a change not delivered yet wins' ((Resolve-HeadsetVoiceEnabled -Wish @{ Enabled = $false; At = $t0.AddMinutes(-5); Pending = $true } -Reported $true -ReportedAt $t0) -eq $false)
