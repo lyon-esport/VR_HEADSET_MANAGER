@@ -42,6 +42,7 @@ function Get-HeadsetSitePath          { param($Name, $Kind) return (Join-Path $g
 . (Join-Path $modulesRoot 'headsets_manager.ps1')
 . (Join-Path $modulesRoot 'companion_api.ps1')
 . (Join-Path $modulesRoot 'voice_ptt.ps1')
+. (Join-Path $modulesRoot 'voice_conference.ps1')
 
 # No network: every Companion call of the voice backend fails at once.
 function Invoke-CompanionPostMany {

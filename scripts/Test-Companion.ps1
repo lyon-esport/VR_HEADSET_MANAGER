@@ -339,7 +339,7 @@ Reset-InstallFakes
 $i = Install-VrhmCompanion -Device $usbDev -Mode TLS
 $names = @($i.Steps | ForEach-Object { $_.Name })
 Assert-Case 'install Meta TLS: all steps ok' ($i.Ok) ("error: {0}" -f $i.Error)
-Assert-Case 'install Meta TLS: step list' (($names -join ',') -eq 'install,grant WRITE_SECURE_SETTINGS,grant POST_NOTIFICATIONS,grant GET_USAGE_STATS,battery allowlist,accessibility,token,serial,allowlist,mode,a11y bind,start,verify') ($names -join ',')
+Assert-Case 'install Meta TLS: step list' (($names -join ',') -eq 'install,grant WRITE_SECURE_SETTINGS,grant POST_NOTIFICATIONS,grant RECORD_AUDIO,grant GET_USAGE_STATS,battery allowlist,accessibility,token,serial,allowlist,mode,a11y bind,start,verify') ($names -join ',')
 Assert-Case 'install Meta TLS: fleet token provisioned' (@($script:cmdCalls) -contains ('settoken --es token ' + (Get-CompanionToken)))
 Assert-Case 'install Meta TLS: adb serial provisioned' (@($script:cmdCalls) -contains 'setserial --es serial 2G0YC5ZG1W00ZJ')
 Assert-Case 'install Meta TLS: this PC key trusted' (@($script:cmdCalls) -contains 'trust_add --es fp 4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
