@@ -1519,7 +1519,7 @@
             NeedName            = 'Saisissez d''abord votre nom d''operateur.'
             OptionsLabel        = 'Options'
             LatchLabel          = 'Mode verrouille (appuyer une fois pour parler, encore une fois pour arreter)'
-            HalfDuplexLabel     = 'Couper l''ecoute pendant qu''un operateur parle (evite la boucle audio)'
+            HalfDuplexLabel     = 'Couper l''ecoute pendant qu''un operateur parle (utile seulement si vous entendez encore un echo)'
             LoopWarn            = 'Boucle audio : votre micro entend le casque. Votre voix est baissee pour arreter le sifflement. Eloignez le micro du casque.'
             ListenLoop          = 'Boucle audio entre vos haut-parleurs et le casque : l''ecoute est baissee. Baissez les haut-parleurs ou mettez des ecouteurs.'
             OperatorInUse       = 'Un autre appareil utilise le nom {0} en ce moment.'

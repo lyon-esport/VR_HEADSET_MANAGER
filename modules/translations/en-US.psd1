@@ -1519,7 +1519,7 @@
             NeedName            = 'Enter your operator name first.'
             OptionsLabel        = 'Options'
             LatchLabel          = 'Latch mode (press once to talk, again to stop)'
-            HalfDuplexLabel     = 'Mute Listen while an operator talks (prevents the audio loop)'
+            HalfDuplexLabel     = 'Mute Listen while an operator talks (only needed when you still hear an echo)'
             LoopWarn            = 'Audio loop: your microphone hears the headset. Your voice is lowered to stop the squeal. Move the microphone away from the headset.'
             ListenLoop          = 'Audio loop between your speakers and the headset: Listen is lowered. Turn the speakers down or use earphones.'
             OperatorInUse       = 'Another device is using the name {0} now.'

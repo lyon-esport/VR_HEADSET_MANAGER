@@ -44,7 +44,7 @@
     NeedName: 'Enter your operator name first.',
     OptionsLabel: 'Options',
     LatchLabel: 'Latch mode (press once to talk, again to stop)',
-    HalfDuplexLabel: 'Mute Listen while an operator talks (prevents the audio loop)',
+    HalfDuplexLabel: 'Mute Listen while an operator talks (only needed when you still hear an echo)',
     LoopWarn: 'Audio loop: your microphone hears the headset. Your voice is lowered to stop the squeal. Move the microphone away from the headset.',
     ListenLoop: 'Audio loop between your speakers and the headset: Listen is lowered. Turn the speakers down or use earphones.',
     OperatorInUse: 'Another device is using the name {0} now.',
@@ -193,7 +193,7 @@
     onConn: function () { if (voice.mic.stream && !micListed) { micListed = true; fillMicDevices(); } renderMic(); },
     onLevel: function (level, silent) { renderMicMeter(level); $('mic-silent').hidden = !(silent && talk); },
     onDelivery: renderDelivery,
-    onGuard: function (s) { $('mic-loop').hidden = !(s.active && talk); }
+    onGuard: function (s) { $('mic-loop').hidden = !(s.active && talk); if (s.active && talk) listenLoopHeard(); }
   });
   var micListed = false;
 
@@ -287,25 +287,28 @@
     }).catch(function () { toast(t('ErrGeneric'), true); });
   }
 
-  // v2: every browser starts again from the safe default (guard on).
-  var HALF_DUPLEX_KEY = 'vrhm-talk-halfduplex-v2';
+  // v3: off by default, the echo of the operator is cancelled in each Listen instead.
+  var HALF_DUPLEX_KEY = 'vrhm-talk-halfduplex-v3';
 
   // Audio loop guard. Operator voice -> headset speaker -> headset microphone -> Listen -> PC speakers
-  // -> operator microphone howls, so Listen is silent while an operator talks and until the end of
-  // the voice has come back through the Listen delay: every Listen for this page's own talk, the
-  // headsets talked to for the talk of another operator (that operator may sit in the same room).
+  // -> operator microphone howls. Each Listen goes through an echo canceller that knows what this page sends
+  // (listenConnect), so Listen stays on. It is silent while an operator talks, and until the end of the voice
+  // has come back through the Listen delay, when the option is on, where no canceller can run (plain HTTP
+  // page), and for the rest of a talk in which a loop was heard all the same. That covers every Listen for
+  // this page's own talk, and the headsets talked to for the talk of another operator.
   var LISTEN_TAIL_MS = 1200, OTHER_TALK_HOLD_MS = 2000;   // the state of the others is read once a second
-  var duplex = { talking: false, endedAt: 0, others: {} };
+  var duplex = { talking: false, endedAt: 0, others: {}, loop: false };
+  function listenLoopHeard() { if (talk && !duplex.loop) { duplex.loop = true; applyHalfDuplex(); } }
   function listenMuted(hid) {
-    if (!$('chk-halfduplex').checked) return false;
-    var now = Date.now();
+    var now = Date.now(), l = listens[hid];
+    if (!$('chk-halfduplex').checked) return !!(duplex.loop || (l && !l.echo)) && (!!talk || now - duplex.endedAt < LISTEN_TAIL_MS);
     return !!talk || now - duplex.endedAt < LISTEN_TAIL_MS || now < (duplex.others[hid] || 0);
   }
   function applyHalfDuplex() {
     if (talk) duplex.talking = true;
     else if (duplex.talking) {
       duplex.talking = false; duplex.endedAt = Date.now();
-      setTimeout(applyHalfDuplex, LISTEN_TAIL_MS + 20);
+      setTimeout(function () { if (!talk) duplex.loop = false; applyHalfDuplex(); }, LISTEN_TAIL_MS + 20);
     }
     Object.keys(listens).forEach(function (k) { var l = listens[k]; listenSetMute(k, l); });
   }
@@ -590,6 +593,7 @@
     if (!listenBusReady) {
       listenBusReady = VC.createGuard({ maxLagMs: 3000, agc: false }, function (s) {
         if (s.active && !listenLoopShown) toast(t('ListenLoop'), true);
+        if (s.active) listenLoopHeard();
         listenLoopShown = s.active;
       }).then(function (g) { if (g) g.connect(VC.ensureAudioCtx().destination); return g; });
     }
@@ -603,6 +607,11 @@
     if (l.pc) { var pc = l.pc; l.pc = null; pc.ontrack = null; pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} }
     if (l.ctxSrc) { try { l.ctxSrc.disconnect(); } catch (e) {} l.ctxSrc = null; }
     if (l.gain) { try { l.gain.disconnect(); } catch (e) {} l.gain = null; }
+    if (l.echo) {
+      try { if (l.echoRef) l.echoRef.disconnect(l.echo); } catch (e) {}
+      try { l.echo.disconnect(); l.echo.port.postMessage('stop'); } catch (e) {}
+      l.echo = l.echoRef = null;
+    }
     l.analyser = null; l.viaBus = false;
     if (l.audio) { try { l.audio.pause(); } catch (e) {} l.audio.srcObject = null; }
   }
@@ -655,6 +664,19 @@
           l.ctxSrc.connect(l.analyser);
           l.gain = ctx.createGain();
           l.ctxSrc.connect(l.gain);
+          // The headset microphone hears the operator in the headset speaker: take that out of this Listen.
+          VC.createGuard({ maxLagMs: 3000, external: true }, function (s) { l.echoState = s; }).then(function (n) {
+            if (!n) return null;
+            if (my !== l.seq || !l.gain) { n.port.postMessage('stop'); return null; }
+            return voice.output().then(function (ref) {
+              if (my !== l.seq || !l.gain) { n.port.postMessage('stop'); return; }
+              ref.connect(n, 0, 1);
+              l.ctxSrc.disconnect(); l.ctxSrc.connect(n);
+              n.connect(l.analyser); n.connect(l.gain);
+              l.echo = n; l.echoRef = ref;
+              listenSetMute(hid, l);
+            });
+          }).catch(function () {});
           listenBus().then(function (bus) {
             if (!bus || my !== l.seq || !l.gain) return;
             l.gain.connect(bus); l.viaBus = true;
@@ -1463,7 +1485,7 @@
       var dev = e.target.getAttribute('data-opscope');
       if (dev) { e.target.blur(); setOperatorScope(dev, parseInt(e.target.value, 10) || 0); }
     });
-    $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) !== '0';
+    $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) === '1';
     $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
     $('chk-latch').addEventListener('change', function () {
       if (talk) stopTalk();   // finish the current talk (hold or latched) before the mode changes

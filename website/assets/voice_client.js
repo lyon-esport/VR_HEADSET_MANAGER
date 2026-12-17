@@ -136,7 +136,7 @@
     if (!ctx || !ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return Promise.resolve(null);
     if (!guardReady) guardReady = ctx.audioWorklet.addModule('/assets/voice_guard.js');
     return guardReady.then(function () {
-      var n = new AudioWorkletNode(ctx, 'voice-guard', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit', processorOptions: options });
+      var n = new AudioWorkletNode(ctx, 'voice-guard', { numberOfInputs: options.external ? 2 : 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit', processorOptions: options });
       n.port.onmessage = function (e) { if (onState) onState(e.data); };
       return n;
     }).catch(function () { guardReady = null; return null; });
@@ -207,6 +207,9 @@
         return out;
       });
     }
+
+    // Resolves the node the outgoing voice comes out of: the reference of the echo cancellers of Listen.
+    vc.output = function () { return openOutput().then(function (o) { return o.input; }); };
 
     function closePc() {
       conn.seq++;

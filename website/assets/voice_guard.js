@@ -12,7 +12,10 @@
  * like older speech at waveform level, so a voice without a loop is left alone. A steady narrow tone
  * that still builds up gets a notch, and a further gain cut when the notch is not enough.
  *
- * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, agc) and posts {loopDb, gainDb,
+ * EchoCanceller removes the returning sound once the delay is known. Option external: the reference is the
+ * second input (the voice of the operator, for a Listen) instead of the own output, and the level is not touched.
+ *
+ * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, agc, external, cancel) and posts {loopDb, echoDb, gainDb,
  * delayMs, notches, active} when the state changes. In Node the class is exported for the tests.
  * ASCII only.
  */
@@ -34,6 +37,10 @@
   var LIMIT = 0.7;                     // output peak
   var FFT_N = 1024, HOWL_CHECKS = 6, HOWL_SHARE = 0.75, HOWL_MIN_POWER = 1e-5;   // 6 x 50 ms
   var NOTCH_MAX = 6, NOTCH_S = 15;
+  var EN = 512, EH = 128, EB = EN / 2 + 1;      // echo canceller: 10.7 ms frames, 2.7 ms apart (this is also the delay it adds)
+  var E_PRE_MS = 16, E_SPAN_MS = 130;           // the delays it models: from 16 ms before the one found to 114 ms after it
+  var E_TOP_HZ = 8000;                          // above this the bands follow the ones below
+  var E_FORGET = 0.9997, E_LEAK = 0.06, E_OVER = 1.6, E_FLOOR = 0.03;
 
   function db(x) { return 20 * Math.log10(Math.max(x, 1e-6)); }
 
@@ -52,10 +59,103 @@
     return y;
   };
 
+  // Removes a delayed copy of the reference from a signal. In every frequency band a Kalman filter learns how the
+  // reference comes back (delay, room, loudness); its own uncertainty slows it down while somebody speaks over the
+  // echo, so no separate double talk detection is needed. What the filter cannot predict (voice codec, speaker
+  // distortion) is lowered by a spectral gain. Does nothing, apart from its delay, until setLag is called.
+  function EchoCanceller(rate, maxLag) {
+    this.rate = rate;
+    this.taps = Math.ceil(E_SPAN_MS / 1000 * rate / EH);
+    this.top = Math.min(EB - 1, Math.round(E_TOP_HZ * EN / rate));
+    this.size = Math.ceil(maxLag + EN * 2 + this.taps * EH + rate * 0.1);
+    this.ref = new Float32Array(this.size); this.n = 0;
+    this.win = new Float64Array(EN);
+    for (var i = 0; i < EN; i++) this.win[i] = Math.sin(Math.PI * (i + 0.5) / EN) / Math.SQRT2;   // squared, 4 overlaps add up to 1
+    this.sig = new Float32Array(EN); this.ola = new Float64Array(EN); this.q = new Float32Array(EH); this.k = 0;
+    var m = this.taps * (this.top + 1);
+    this.xr = new Float64Array(m); this.xi = new Float64Array(m);
+    this.wr = new Float64Array(m); this.wi = new Float64Array(m); this.p = new Float64Array(m);
+    this.psi = new Float64Array(EB); this.g = new Float64Array(EB).fill(1); this.pe = new Float64Array(EB); this.pr = new Float64Array(EB);
+    this.re = new Float64Array(EN); this.im = new Float64Array(EN);
+    this.lag = 0; this.head = 0; this.echo = 0; this.left = 0;
+  }
+  EchoCanceller.prototype.setLag = function (lag) {
+    var pre = E_PRE_MS / 1000 * this.rate, d = lag - this.lag;
+    if (this.lag && d > -pre * 0.6 && d < this.rate * 0.05) return;      // still inside the delays it models
+    this.lag = lag; this.base = Math.max(EN, Math.round(lag - pre));
+    this.wr.fill(0); this.wi.fill(0); this.p.fill(0.05); this.psi.fill(1e-6); this.echo = this.left = 0;
+    for (var t = this.taps - 1; t >= 0; t--) this.frame(t * EH);          // the past of the reference, oldest first
+  };
+  // Spectrum of the reference frame that ends base + back samples ago becomes the newest tap.
+  EchoCanceller.prototype.frame = function (back) {
+    var re = this.re, im = this.im, end = this.n - this.base - back, i, b, h;
+    for (i = 0; i < EN; i++) { var s = end - EN + i; re[i] = s >= 0 ? this.ref[s % this.size] * this.win[i] : 0; im[i] = 0; }
+    fft(re, im);
+    this.head = h = (this.head + this.taps - 1) % this.taps;
+    for (b = 0; b <= this.top; b++) { this.xr[b * this.taps + h] = re[b]; this.xi[b * this.taps + h] = im[b]; }
+  };
+  EchoCanceller.prototype.run = function (x, r) {
+    this.ref[this.n % this.size] = r; this.n++;
+    this.q[this.k] = x;
+    var y = this.ola[this.k];
+    if (++this.k >= EH) { this.k = 0; this.step(); }
+    return y;
+  };
+  EchoCanceller.prototype.step = function () {
+    var T = this.taps, re, im, i, b, t;
+    this.sig.copyWithin(0, EH); this.sig.set(this.q, EN - EH);
+    if (this.lag) this.frame(0);
+    re = this.re; im = this.im;
+    for (i = 0; i < EN; i++) { re[i] = this.sig[i] * this.win[i]; im[i] = 0; }
+    fft(re, im);
+    if (this.lag) {
+      var sumY = 0, sumL = 0, gs = 0, gn = 0;
+      for (b = 1; b <= this.top; b++) {
+        var o = b * T, er = re[b], ei = im[b], s = 0, yr = 0, yi = 0, xr = this.xr, xi = this.xi, wr = this.wr, wi = this.wi, p = this.p;
+        for (t = 0; t < T; t++) {
+          i = o + t; var tap = o + (t + this.head) % T;       // i: weight, tap: reference, newest first
+          yr += wr[i] * xr[tap] - wi[i] * xi[tap]; yi += wr[i] * xi[tap] + wi[i] * xr[tap];
+          s += p[i] * (xr[tap] * xr[tap] + xi[tap] * xi[tap]);
+        }
+        er -= yr; ei -= yi;
+        var e2 = er * er + ei * ei, y2 = yr * yr + yi * yi;
+        this.psi[b] += 0.12 * (e2 - this.psi[b]);
+        var den = s + this.psi[b] + 1e-9, fr = er / den, fi = ei / den;
+        for (t = 0; t < T; t++) {
+          i = o + t; tap = o + (t + this.head) % T;
+          var a = xr[tap], c = xi[tap], k = p[i];
+          wr[i] = E_FORGET * (wr[i] + k * (a * fr + c * fi)); wi[i] = E_FORGET * (wi[i] + k * (a * fi - c * fr));
+          p[i] = E_FORGET * E_FORGET * k * (1 - k * (a * a + c * c) / den) + (1 - E_FORGET * E_FORGET) * (wr[i] * wr[i] + wi[i] * wi[i]) + 1e-9;
+        }
+        var left = s + E_LEAK * y2;
+        this.pe[b] += 0.35 * (e2 - this.pe[b]);
+        this.pr[b] = Math.max(left, this.pr[b] * 0.82);       // the tail of the room outlives the frame
+        var want = Math.max(E_FLOOR, Math.min(1, 1 - E_OVER * this.pr[b] / (this.pe[b] + 1e-12)));
+        this.g[b] += (want < this.g[b] ? 0.7 : 0.25) * (want - this.g[b]);
+        re[b] = er * this.g[b]; im[b] = ei * this.g[b];
+        sumY += y2; sumL += left * this.g[b] * this.g[b];
+        if (b > this.top * 0.6) { gs += this.g[b]; gn++; }
+      }
+      this.echo += 0.01 * (sumY - this.echo); this.left += 0.01 * (sumL - this.left);
+      gs /= gn || 1;
+      for (; b < EB; b++) { re[b] *= gs; im[b] *= gs; }
+    }
+    for (b = 1; b < EB - 1; b++) { re[EN - b] = re[b]; im[EN - b] = -im[b]; }
+    im[0] = 0; im[EB - 1] = 0;
+    ifft(re, im);
+    this.ola.copyWithin(0, EH); this.ola.fill(0, EN - EH);
+    for (i = 0; i < EN; i++) this.ola[i] += re[i] * this.win[i];
+  };
+  // How much of the echo is left, as an amplitude ratio (1 = nothing removed yet).
+  EchoCanceller.prototype.remaining = function () { return this.echo > 1e-9 ? Math.min(1, Math.sqrt(this.left / this.echo)) : 1; };
+
   function VoiceGuard(rate, opt) {
     opt = opt || {};
     this.rate = rate;
     this.agcOn = !!opt.agc;
+    this.external = !!opt.external;                   // echo of another signal (second input): cancel it, leave the level alone
+    this.ec = opt.cancel === false ? null : new EchoCanceller(rate, (opt.maxLagMs || 1600) / 1000 * rate);
+    this.lastOut = 0;
     this.dec = Math.max(1, Math.round(rate / CORR_HZ));
     this.crate = rate / this.dec;
     this.frameLen = Math.round(rate * FRAME_MS / 1000);
@@ -80,11 +180,12 @@
   VoiceGuard.prototype.now = function () { return this.frame * FRAME_MS / 1000; };
 
   // One block of samples, in place allowed.
-  VoiceGuard.prototype.process = function (input, output) {
+  VoiceGuard.prototype.process = function (input, output, ref) {
     var want = Math.max(MIN_GAIN, Math.min(this.agc, this.cap)) * this.howlCut;
     var step = (want < this.gain ? 0.004 : 0.0004), i, b;
     for (i = 0; i < input.length; i++) {
-      var x = this.hp.run(input[i]);
+      var raw = this.hp.run(input[i]), r0 = this.external ? (ref ? ref[i] : 0) : this.lastOut;
+      var x = this.ec ? this.ec.run(raw, r0) : raw;
       this.sq += x * x;
       this.fftBuf[this.fftPos] = x; this.fftPos = (this.fftPos + 1) % FFT_N; this.fftSince++;
       var y = x;
@@ -94,8 +195,9 @@
       var a = Math.abs(y);
       this.limEnv = a > this.limEnv ? a : this.limEnv * 0.9998;
       if (this.limEnv > LIMIT) y *= LIMIT / this.limEnv;
-      output[i] = y;
-      var li = this.inLow[1].run(this.inLow[0].run(x)), lo = this.outLow[1].run(this.outLow[0].run(y));
+      if (this.external) y = x;
+      output[i] = y; this.lastOut = y;
+      var li = this.inLow[1].run(this.inLow[0].run(raw)), lo = this.outLow[1].run(this.outLow[0].run(this.external ? r0 : y));
       if (++this.decPos >= this.dec) {
         this.decPos = 0;
         var r = this.count % this.ring;
@@ -172,7 +274,7 @@
     if (this.sameLag < CONFIRM && !(this.now() - this.seenAt < HOLD_S && Math.abs(j.lag - this.lag) <= SAME_LAG)) return;
     this.loop = (this.now() - this.seenAt < HOLD_S) ? Math.max(j.gain, this.loop * 0.97) : j.gain;
     this.lag = j.lag; this.seenAt = this.now();
-    this.cap = Math.max(MIN_GAIN, LOOP_TARGET / this.loop);
+    if (this.ec) this.ec.setLag(this.lag * this.dec);
   };
 
   // A tone that stays: notch it; still there with its notch in place: cut the gain.
@@ -197,6 +299,8 @@
   // Slow level control, and the slow way back once nothing has come back for a while.
   VoiceGuard.prototype.levels = function (rms) {
     var dt = FRAME_MS / 1000, now = this.now();
+    // The gain only covers what the canceller leaves of the loop.
+    if (now - this.seenAt < HOLD_S) this.cap = Math.max(MIN_GAIN, LOOP_TARGET / (this.loop * (this.ec ? Math.max(0.5, 2 * this.ec.remaining()) : 1)));
     if (this.agcOn && rms > AGC_SPEECH_MIN && now - this.seenAt > 1) {
       var want = Math.max(1, Math.min(AGC_MAX, AGC_TARGET / rms));
       this.agc *= Math.pow(10, (want > this.agc ? AGC_UP_DB_S : -12 * AGC_UP_DB_S) * dt / 20);
@@ -209,7 +313,7 @@
 
   VoiceGuard.prototype.state = function () {
     var now = this.now(), seen = now - this.seenAt < HOLD_S, total = Math.min(1, this.cap) * this.howlCut;
-    return { loopDb: seen ? Math.round(db(this.loop)) : null, delayMs: seen ? Math.round(this.lag * 1000 / this.crate) : 0, gainDb: Math.round(db(this.gain)),
+    return { loopDb: seen ? Math.round(db(this.loop)) : null, echoDb: seen && this.ec ? Math.round(db(this.ec.remaining())) : 0, delayMs: seen ? Math.round(this.lag * 1000 / this.crate) : 0, gainDb: Math.round(db(this.gain)),
              cutDb: Math.round(db(Math.max(total, MIN_GAIN))), notches: this.notches.length, active: total < 0.5 || now - this.howl.at < 2 };
   };
 
@@ -250,7 +354,7 @@
       }
       process(inputs, outputs) {
         var out = outputs[0], inp = inputs[0] && inputs[0][0];
-        this.guard.process(inp || this.zero, out[0]);
+        this.guard.process(inp || this.zero, out[0], inputs[1] && inputs[1][0]);
         for (var c = 1; c < out.length; c++) out[c].set(out[0]);
         if (++this.blocks % 75 === 0) {          // about every 200 ms, only when something changed
           var s = this.guard.state(), t = JSON.stringify(s);
@@ -261,5 +365,5 @@
     };
     root.registerProcessor('voice-guard', Proc);
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { VoiceGuard: VoiceGuard };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { VoiceGuard: VoiceGuard, EchoCanceller: EchoCanceller };
 }(typeof globalThis !== 'undefined' ? globalThis : this));

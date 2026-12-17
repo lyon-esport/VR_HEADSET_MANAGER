@@ -62,3 +62,28 @@ for (const [g, d] of [[1, 250], [1.5, 400], [3, 400], [3, 900], [2, 2200]]) {
 }
 const alone = run(src, 0, 400, true, options), raw = run(src, 0, 400, false);
 check('a voice without a loop is never lowered', alone.states.every(s => !s.active && s.loopDb === null) && alone.talk > raw.talk - 2, 'voice ' + alone.talk.toFixed(0) + ' dB for ' + raw.talk.toFixed(0) + ' dB in');
+
+// Echo of the operator in a Listen: the reference is what the operator sends, the signal is that echo (room, and
+// the noise a voice codec adds) and, from the 9th second, the player speaking over it.
+const op = voice(16), player = voice(16);
+for (const [gain, delay] of [[0.5, 500], [2, 900], [0, 500]]) {
+  const N = op.length, D = Math.round(delay * R / 1000), G = new VoiceGuard(R, { maxLagMs: 3000, external: true });
+  const sig = new Float32Array(N), out = new Float32Array(N), hpOnly = new Float32Array(N), H = new VoiceGuard(R, { maxLagMs: 3000, external: true });
+  for (let i = 0; i < N; i++) {
+    let e = 0;
+    if (gain) for (const [d, a] of room) { const k = i - D - d; if (k >= 0) e += op[k] * a / energy; }
+    hpOnly[i] = (i > 9 * R ? player[i] : 0);
+    sig[i] = e * gain * (1 + 0.4 * rnd()) + hpOnly[i] + rnd() * 0.0005;
+  }
+  const silent = new Float32Array(128), clean = new Float32Array(N);
+  for (let i = 0; i + 128 <= N; i += 128) {
+    G.process(sig.subarray(i, i + 128), out.subarray(i, i + 128), op.subarray(i, i + 128));
+    H.process(hpOnly.subarray(i, i + 128), clean.subarray(i, i + 128), silent);
+  }
+  const level = (x, a, b) => { let s = 0; for (let i = a * R; i < b * R; i++) s += x[i] * x[i]; return 10 * Math.log10(s / ((b - a) * R) + 1e-12); };
+  let c = 0, a = 0, b = 0;
+  for (let i = 10 * R; i < 15 * R; i++) { c += out[i] * clean[i]; a += out[i] * out[i]; b += clean[i] * clean[i]; }
+  const same = c / Math.sqrt(a * b);
+  if (gain) check('listen echo x' + gain + ', ' + delay + ' ms: cancelled', level(out, 4, 8.5) < level(sig, 4, 8.5) - 15, level(sig, 4, 8.5).toFixed(0) + ' dB -> ' + level(out, 4, 8.5).toFixed(0) + ' dB');
+  check('listen echo x' + gain + ', ' + delay + ' ms: the player stays', same > (gain > 1 ? 0.7 : 0.9), 'likeness ' + same.toFixed(2));
+}
