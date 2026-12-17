@@ -658,6 +658,7 @@ function Get-CockpitKeymap {
         @{ Key = 'V'; Group = 'System';   Label = $c.TileServices;   Action = { Show-SubMenu-Services } },
         @{ Key = 'C'; Group = 'System';   Label = $c.TileConfig;     Action = { Show-SubMenu-Config } },
         @{ Key = 'F'; Group = 'System';   Label = $c.TileFiles;      Action = { Show-SubMenu-FilesAndFolders } },
+        @{ Key = 'X'; Group = 'System';   Label = $msg.Power.Tile;   Action = { Show-SubMenu-Power } },
         @{ Key = 'L'; Group = 'System';   Label = $c.FilesLogPick; Hidden = $true; Action = { Show-SubMenu-LogFiles } },
         @{ Key = 'Q'; Group = 'System';   Label = $c.TileQuality;    Hidden = (-not $vqa); InHelp = $vqa; Action = {
             if ($global:VQA_Enabled -and (Get-Command Show-SubMenu-Monitoring -ErrorAction SilentlyContinue)) { Show-SubMenu-Monitoring }
@@ -709,7 +710,8 @@ function Read-CockpitInput {
     Read-Host, so F1 / F5 / '?' can be caught. While waiting it runs the VRMonitor supervision
     about once a second (Invoke-VRMonitorSupervision, as Read-MenuLine does) and, while the
     line is empty, redraws the dynamic region in place every Console.live_refresh_sec seconds.
-    Returns @{ Kind = 'Line' | 'Key' | 'Redraw'; Value }.
+    Returns @{ Kind = 'Line' | 'Key' | 'Redraw'; Value } (+ Answer for a host command of the web
+    server: the answer of the '000' prompt).
 
     .DESCRIPTION
     Keystrokes injected by the web server (/api/app-shutdown, /app-restart, /host-shutdown
@@ -742,12 +744,18 @@ function Read-CockpitInput {
                     Write-Host $prompt -NoNewline -ForegroundColor Magenta
                     Write-Host $buf.ToString() -NoNewline
                 }
-                # A restart / shutdown asked by the web server (data\app_command.flag).
+                # A restart / shutdown asked by the web server (data\app_command.flag). The host
+                # commands carry the answer of the '000' prompt (YES = shut down, REBOOT = restart).
                 $appCmd = Get-AppCommandRequest
                 if ($appCmd) {
                     Write-RestartTrace -Step ("console: web command '{0}' picked up by the input loop" -f $appCmd)
                     Write-Host ''
-                    return @{ Kind = 'Line'; Value = $(if ($appCmd -eq 'restart') { '00' } else { '0' }) }
+                    switch ($appCmd) {
+                        'restart'       { return @{ Kind = 'Line'; Value = '00' } }
+                        'host-shutdown' { return @{ Kind = 'Line'; Value = '000'; Answer = 'YES' } }
+                        'host-restart'  { return @{ Kind = 'Line'; Value = '000'; Answer = 'REBOOT' } }
+                        default         { return @{ Kind = 'Line'; Value = '0' } }
+                    }
                 }
                 $nextIdle = $now.AddMilliseconds(1000)
             }
@@ -1322,6 +1330,7 @@ function Show-MainMenu {
         $keymap = @(Get-CockpitKeymap)
         $redraw = $true
         $line   = $null
+        $answer = $null
         $reload = $false
         while ($true) {
             if ($redraw) { Write-CockpitScreen -State $state -Keymap $keymap; $redraw = $false }
@@ -1333,6 +1342,7 @@ function Show-MainMenu {
                 continue
             }
             $line = ([string]$in.Value).Trim()
+            $answer = $in.Answer
             if ($line -eq '') { $keymap = @(Get-CockpitKeymap); $redraw = $true; continue }
             break
         }
@@ -1383,9 +1393,13 @@ function Show-MainMenu {
             return
         }
         elseif ($choice -eq '000') {
+            # YES shuts this PC down, REBOOT restarts it. A host command of the web server
+            # (/api/host-shutdown, /api/power) arrives with its answer already given.
             Write-Host $msg.HostShutdownConfirm -ForegroundColor Red
-            if ((Read-Host $msg.HostShutdownConfirmPrompt).ToUpper() -eq 'YES') {
-                Invoke-HostShutdown -DelaySec 30
+            $hostAnswer = if ($answer) { [string]$answer } else { [string](Read-Host $msg.HostShutdownConfirmPrompt) }
+            $hostAnswer = $hostAnswer.Trim().ToUpper()
+            if ($hostAnswer -eq 'YES' -or $hostAnswer -eq 'REBOOT') {
+                Invoke-HostShutdown -DelaySec 30 -Restart:($hostAnswer -eq 'REBOOT')
                 Invoke-AppShutdown
                 return
             }
@@ -3004,6 +3018,73 @@ function Show-SubMenu-Services {
                 Start-Sleep -Seconds 1
             }
         }
+    } while ($choice -ne '0')
+}
+
+
+function Show-SubMenu-Power {
+    <#
+    .SYNOPSIS
+    The Power screen (X on the main screen): restart or shut down every headset and / or every
+    kiosk screen at once, or shut everything down (headsets, kiosks, this app and this PC). The
+    console twin of POST /api/power; both run Invoke-SitePowerAction (power_actions.ps1).
+    .EXAMPLE
+    Show-SubMenu-Power
+    #>
+    $p = $msg.Power
+    do {
+        $hsCount = @(Get-KnownHeadsets).Count
+        $kCount  = @(Get-KnownKiosks).Count
+        $items = @(
+            @{ Separator = $true; Label = ($p.Counts -f $hsCount, $kCount) },
+            @{ Key = '1'; Label = $p.RestartHeadsets },
+            @{ Key = '2'; Label = $p.ShutdownHeadsets },
+            @{ Key = '3'; Label = $p.RestartKiosks },
+            @{ Key = '4'; Label = $p.ShutdownKiosks },
+            @{ Key = '5'; Label = $p.RestartDevices },
+            @{ Key = '6'; Label = $p.ShutdownDevices },
+            @{ Separator = $true },
+            @{ Key = '7'; Label = $p.ShutdownEverything; Color = 'Red' }
+        )
+        Write-UiMenu -Title $p.Title -Subtitle 'VRHM > Power' -Items $items -Footer $msg.Console.Back -Bg 'DarkRed'
+        $choice = Read-UiKey
+        if ($choice -eq 'ESC') { $choice = '0' }
+        $plan = switch ($choice) {
+            '1' { @{ Action = 'restart';  Headsets = 'all'; Kiosks = @() } }
+            '2' { @{ Action = 'shutdown'; Headsets = 'all'; Kiosks = @() } }
+            '3' { @{ Action = 'restart';  Headsets = @();   Kiosks = 'all' } }
+            '4' { @{ Action = 'shutdown'; Headsets = @();   Kiosks = 'all' } }
+            '5' { @{ Action = 'restart';  Headsets = 'all'; Kiosks = 'all' } }
+            '6' { @{ Action = 'shutdown'; Headsets = 'all'; Kiosks = 'all' } }
+            '7' { @{ Action = 'shutdown'; Headsets = 'all'; Kiosks = 'all'; Host = $true } }
+            default { $null }
+        }
+        if (-not $plan) { continue }
+        $label = ($items | Where-Object { $_.Key -eq $choice } | Select-Object -First 1).Label
+        Write-Host ''
+        if ($plan.Host) {
+            Write-Host $msg.HostShutdownConfirm -ForegroundColor Red
+            if (([string](Read-Host $p.ConfirmEverything)).Trim().ToUpper() -ne 'YES') { continue }
+        } else {
+            $ans = ([string](Read-Host ($p.Confirm -f $label))).Trim().ToUpper()
+            if ($ans -ne 'Y' -and $ans -ne 'O') { continue }
+        }
+        $targets = Get-PowerTargetList -Headsets $plan.Headsets -Kiosks $plan.Kiosks
+        Write-Log ("power (console): {0} headsets={1} kiosks={2} host={3}" -f $plan.Action, @($targets.Headsets).Count, @($targets.Kiosks).Count, [bool]$plan.Host) -Level WARNING
+        $r = Invoke-SitePowerAction -Action $plan.Action -Headsets @($targets.Headsets) -Kiosks @($targets.Kiosks) -WaitKiosks:([bool]$plan.Host) -Source 'console-power'
+        foreach ($h in @($r.Headsets)) {
+            Write-Host ('  {0,-24} {1}' -f $h.name, $(if ($h.ok) { $p.ResultOk } else { $p.ResultFailed -f $h.error })) -ForegroundColor $(if ($h.ok) { 'Green' } else { 'Red' })
+        }
+        foreach ($k in @($r.Kiosks)) {
+            Write-Host ('  {0,-24} {1}' -f $k.name, $(if ($k.ok) { $p.ResultOk } else { $p.ResultFailed -f $k.error })) -ForegroundColor $(if ($k.ok) { 'Green' } else { 'Red' })
+        }
+        if (@($r.Headsets).Count + @($r.Kiosks).Count -eq 0) { Write-Host ('  ' + $p.NothingToDo) -ForegroundColor DarkGray }
+        if ($plan.Host) {
+            Invoke-HostShutdown -DelaySec 30
+            Invoke-AppShutdown
+            return
+        }
+        [void](Read-Host $msg.PressEnterToContinue)
     } while ($choice -ne '0')
 }
 

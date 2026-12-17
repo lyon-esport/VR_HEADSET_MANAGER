@@ -1679,12 +1679,18 @@ function Reset-AwakeMode {
 }
 
 function Invoke-HostShutdown {
-    # Schedules an OS-level shutdown of the physical PC running VR HEADSET MANAGER.
-    # Non-blocking: only queues shutdown.exe's own countdown. Callers should also run
-    # Invoke-AppShutdown so the app tears down its services well before the delay elapses.
-    param([int]$DelaySec = 30)
-    Write-Log ($msg.HostShutdownScheduled -f $DelaySec) -Level WARNING
-    & shutdown.exe /s /t $DelaySec /c "VR HEADSET MANAGER: host shutdown requested by operator"
+    # Schedules an OS-level shutdown (or, with -Restart, a reboot) of the physical PC running
+    # VR HEADSET MANAGER. Non-blocking: only queues shutdown.exe's own countdown. Callers should
+    # also run Invoke-AppShutdown so the app tears down its services well before the delay elapses.
+    # Example: Invoke-HostShutdown -DelaySec 30 -Restart
+    param([int]$DelaySec = 30, [switch]$Restart)
+    if ($Restart) {
+        Write-Log ($msg.Power.HostRestartScheduled -f $DelaySec) -Level WARNING
+        & shutdown.exe /r /t $DelaySec /c "VR HEADSET MANAGER: host restart requested by operator"
+    } else {
+        Write-Log ($msg.HostShutdownScheduled -f $DelaySec) -Level WARNING
+        & shutdown.exe /s /t $DelaySec /c "VR HEADSET MANAGER: host shutdown requested by operator"
+    }
 }
 
 

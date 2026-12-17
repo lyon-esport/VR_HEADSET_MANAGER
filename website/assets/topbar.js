@@ -690,10 +690,12 @@
 
   // Utility for pages: TopBar.apiPost(url, label, btn, onSuccess) - POST with visual feedback
   // onSuccess is an optional callback called after a successful response.
+  // Every POST carries X-VRHM-Action: power, which the power routes (app restart / shutdown, web
+  // server restart...) require: a page of another site cannot send it (CSRF guard, web_routes.ps1).
   window.TopBar.apiPost = function(url, label, btn, onSuccess) {
     if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; }
     var origHTML = btn ? btn.innerHTML : '';
-    fetch(url, { method: 'POST' })
+    fetch(url, { method: 'POST', headers: { 'X-VRHM-Action': 'power' } })
       .then(function(r) { return r.json(); })
       .then(function(j) {
         if (j && j.ok) {
@@ -921,10 +923,10 @@
       if (selected.length === 0 && kiosks.length === 0) {
         if (hostShutdown) {
           statusEl.textContent = 'Shutting down host computer...';
-          fetch('/api/host-shutdown', { method: 'POST' }).catch(function() {});
+          fetch('/api/host-shutdown', { method: 'POST', headers: { 'X-VRHM-Action': 'power' } }).catch(function() {});
         } else if (alsoShutdownApp) {
           statusEl.textContent = 'Shutting down application...';
-          fetch('/api/app-shutdown', { method: 'POST' }).catch(function() {});
+          fetch('/api/app-shutdown', { method: 'POST', headers: { 'X-VRHM-Action': 'power' } }).catch(function() {});
         } else {
           statusEl.textContent = 'Nothing to do.';
         }
@@ -938,11 +940,11 @@
         (kiosks.length > 0 && (hostShutdown || alsoShutdownApp) ? ' (waiting for the kiosks to collect the order)' : '');
       fetch('/api/shutdown-all', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-VRHM-Action': 'power' },
         body: JSON.stringify({ headsets: selected, kiosks: kiosks, waitKiosks: hostShutdown, alsoShutdownApp: hostShutdown ? false : alsoShutdownApp })
       }).then(function(r) { return r.json(); }).then(function(data) {
         statusEl.textContent = data.ok ? ('Done. Shutdown ordered.' + TopBar._kioskShutdownSummary(data, kiosks.length)) : ('Error: ' + (data.error || 'unknown'));
-        if (hostShutdown) fetch('/api/host-shutdown', { method: 'POST' }).catch(function() {});
+        if (hostShutdown) fetch('/api/host-shutdown', { method: 'POST', headers: { 'X-VRHM-Action': 'power' } }).catch(function() {});
         cancelBtn.disabled = false;
         setTimeout(close, kiosks.length > 0 ? 4000 : 2000);
       }).catch(function() {

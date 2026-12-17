@@ -375,9 +375,10 @@ Assert-Case 'banner: server text only through textContent (no innerHTML in the b
 Assert-Case 'console: Services entry F and the sub menu, cockpit row from the cache only' (($cons -match "'F' \{ Show-SubMenu-FirewallBlocks \}") -and ($cons -match 'function Show-SubMenu-FirewallBlocks') -and ($cons -match 'Get-VrhmFirewallBlocks -CacheOnly') -and ($cons -match 'Get-CockpitFirewallRow'))
 Assert-Case 'console: removal goes through Invoke-VrhmFirewallBlockRemoval after a Y/N prompt' (($cons -match 'Invoke-VrhmFirewallBlockRemoval') -and ($cons -match 'CliConfirmRemove'))
 
-Assert-Case 'routes: both routes answer without Access-Control-Allow-Origin (-NoCors), preflight sends none' (($hGet -match '-NoCors') -and ($hPost -match '-NoCors') -and ($hPost -notmatch 'Access-Control-Allow-Origin') -and ($web -match 'switch\]\$NoCors') -and ($web -match "-notlike '/api/firewall/\*'"))
+Assert-Case 'routes: both routes answer without Access-Control-Allow-Origin (-NoCors), preflight sends none' (($hGet -match '-NoCors') -and ($hPost -match '-NoCors') -and ($hPost -notmatch 'Access-Control-Allow-Origin') -and ($web -match 'switch\]\$NoCors') -and ($web -match "-notlike '/api/firewall/\*'") -and ($web -match 'PowerGuardedRoutes\.ContainsKey\(\$Context\.Request\.Url\.LocalPath\)'))
 Assert-Case 'routes: POST checks the CSRF guard first and answers 403' (($hPost -match 'Test-FirewallRemoveRequestAllowed') -and ($hPost -match '-StatusCode 403') -and ($hPost.IndexOf('Test-FirewallRemoveRequestAllowed') -lt $hPost.IndexOf('Test-IsElevatedAdmin')))
-$guardFn = Get-FunctionText $sys 'Test-FirewallRemoveRequestAllowed'
+$guardFn = Get-FunctionText $sys 'Test-VrhmActionRequestAllowed'
+Assert-Case 'routes: the firewall guard is the shared action guard with firewall-remove' ((Get-FunctionText $sys 'Test-FirewallRemoveRequestAllowed') -match "Test-VrhmActionRequestAllowed .*-Action 'firewall-remove'")
 Assert-Case 'routes: the guard needs the X-VRHM-Action header and checks Sec-Fetch-Site and Origin' (($guardFn -match "X-VRHM-Action") -and ($guardFn -match 'Sec-Fetch-Site') -and ($guardFn -match "Headers\['Origin'\]"))
 $section2 = [regex]::Match($setup, '(?s)# Blocking firewall rules.*?# Returns \$true if an enabled companion-discovery rule').Value
 Assert-Case 'static: nothing in the section runs generated text (no Invoke-Expression / iex)' ($section2.Length -gt 1000 -and $section2 -notmatch '(?im)^[^#\r\n]*(Invoke-Expression|\biex\b)')

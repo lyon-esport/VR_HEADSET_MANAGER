@@ -597,7 +597,7 @@ Invoke-RegressionTest -Name '/api/appnames returns the known-apps catalog' -Test
 # ---------------------------------------------------------------------------
 $script:NrtCensusSkip = @(
     # Shutdown, restart and power of the PC, the app, the web server or a kiosk
-    '/api/app-shutdown', '/api/app-restart', '/api/host-shutdown', '/api/shutdown-all',
+    '/api/app-shutdown', '/api/app-restart', '/api/host-shutdown', '/api/shutdown-all', '/api/power',
     # Headset power: POST-only today and built dynamically ('/api/'+action), listed anyway
     # so a future GET handler or literal call can never reboot / power off a headset.
     '/api/reboot', '/api/shutdown',

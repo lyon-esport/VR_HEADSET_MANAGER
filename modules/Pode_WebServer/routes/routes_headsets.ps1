@@ -313,48 +313,20 @@ function Invoke-RouteShutdownAll {
         # Priority route (S6-1): every headset is powered off AT THE SAME TIME (one adb
         # process each, no connect / ping first) and the whole batch is bounded, so an
         # offline fleet no longer costs ~1 minute and nothing here waits for slow work.
-        $results = @()
-        if (@($rows).Count -gt 0) {
-            foreach ($r in @(Invoke-HeadsetShutdownBatch -Headsets @($rows) -adb $adbPath -AdbPort $adbPort -TimeoutSec 8)) {
-                $results += @{ name = ($r.Name -replace ' ', '_'); ok = [bool]$r.Ok }
-            }
-        }
-
-        # Kiosk computers (advanced agent: queued command, else CDP sentinel).
+        # Kiosk computers: advanced agent (queued command), else the CDP sentinel. The
+        # shared backend is Invoke-SitePowerAction (power_actions.ps1, also behind /api/power).
+        $kiosksToStop = @()
         $kioskResults = @()
         if ($kioskIds.Count -gt 0) {
-            $knownKiosks = @(Get-KnownKiosks)
-            $agentNonces = @()
-            foreach ($kid in $kioskIds) {
-                $k = $knownKiosks | Where-Object { [int]$_.ID -eq $kid } | Select-Object -First 1
-                if (-not $k) {
-                    $kioskResults += [ordered]@{ id = $kid; name = ''; ok = $false; method = ''; delivered = $false; error = 'Kiosk not found' }
-                    continue
-                }
-                $pr = Invoke-KioskPowerAction -IPAddress $k.IPAddress -Port ([int]$k.Port) -Action 'shutdown'
-                $lvl = if ($pr.Success) { 'SUCCESS' } else { 'ERROR' }
-                Write-KioskLog "shutdown-all id=$($k.ID) name=$($k.Name) ip=$($k.IPAddress) action=shutdown result=$(if ($pr.Success) { 'success' } else { 'failed' }) method=$($pr.Method) nonce=$($pr.Nonce) error=$($pr.Error)" -Level $lvl
-                if ($pr.Success -and $pr.Method -eq 'agent' -and $pr.Nonce) { $agentNonces += [int64]$pr.Nonce }
-                $kioskResults += [ordered]@{
-                    id = [int]$k.ID; name = [string]$k.Name; ok = [bool]$pr.Success; method = [string]$pr.Method
-                    delivered = ($pr.Success -and $pr.Method -ne 'agent'); error = $pr.Error; nonce = $pr.Nonce
-                }
+            $kioskTargets = Get-PowerTargetList -Kiosks $kioskIds
+            $kiosksToStop = @($kioskTargets.Kiosks)
+            foreach ($kid in @($kioskTargets.UnknownKiosks)) {
+                $kioskResults += [ordered]@{ id = $kid; name = ''; ok = $false; method = ''; delivered = $false; error = 'Kiosk not found' }
             }
-            # The app or host goes down right after this answer: give each agent the
-            # time to collect its command first (it reports every few seconds).
-            if (($alsoShutdownApp -or $waitKiosks) -and $agentNonces.Count -gt 0) {
-                [void](Wait-KioskCommandsDelivered -Nonces $agentNonces -TimeoutSec 15)
-                foreach ($kr in $kioskResults) {
-                    if ($kr.ok -and $kr.method -eq 'agent' -and $kr.nonce) {
-                        $left = 1
-                        try { $left = [int](Invoke-DbScalar -Name 'kiosk_commands.pending_count' -Parameters @{ nonce = [int64]$kr.nonce }) } catch {}
-                        $kr.delivered = ($left -eq 0)
-                    }
-                }
-            }
-            foreach ($kr in $kioskResults) { $kr.Remove('nonce') }
-            Write-Log ("Shutdown all: {0}/{1} kiosk computer(s) ordered to shut down." -f @($kioskResults | Where-Object { $_.ok }).Count, $kioskResults.Count) -Level INFO
         }
+        $power = Invoke-SitePowerAction -Action shutdown -Headsets @($rows) -Kiosks $kiosksToStop -WaitKiosks:($alsoShutdownApp -or $waitKiosks) -adb $adbPath -AdbPort $adbPort -Source 'shutdown-all'
+        $results = @($power.Headsets | ForEach-Object { @{ name = $_.name; ok = $_.ok } })
+        $kioskResults = @($power.Kiosks) + $kioskResults
 
         $respJson   = if ($results.Count -gt 0) { ConvertTo-Json -InputObject @($results) -Compress } else { '[]' }
         $kioskJson  = if ($kioskResults.Count -gt 0) { ConvertTo-Json -InputObject @($kioskResults) -Compress -Depth 3 } else { '[]' }

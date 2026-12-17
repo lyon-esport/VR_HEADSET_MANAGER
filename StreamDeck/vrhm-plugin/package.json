@@ -1,6 +1,6 @@
 {
   "name": "vrhm-streamdeck-plugin",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Stream Deck plugin for VR Headset Manager. Build with scripts/Build-StreamDeckPlugin.ps1 (builds outside the shared drive).",

@@ -82,7 +82,7 @@ try {
     $allow = Get-TalkHttpsAllowList
     $proxy = New-Object VrhmTalkTlsProxy([System.Net.IPAddress]::Loopback, $tlsPort, $webPort, $webPort, $c3.Certificate, [string[]]$allow.Exact, [string[]]$allow.Prefix)
     foreach ($ok in 'GET /vrhm_talk.html', 'GET /assets/vrhm_talk.js', 'POST /api/voice/ptt/start', 'GET /api/events') { $a = $ok -split ' '; Assert-Case "allowed $ok" ($proxy.IsAllowed($a[0], $a[1])) }
-    foreach ($no in 'GET /', 'GET /api/config', 'POST /api/config/save', 'POST /api/app-shutdown', 'POST /api/shutdown-all', 'POST /api/kiosks/agent-report', 'POST /api/firewall/blocks/remove',
+    foreach ($no in 'GET /', 'GET /api/config', 'POST /api/config/save', 'POST /api/app-shutdown', 'POST /api/shutdown-all', 'POST /api/power', 'POST /api/kiosks/agent-report', 'POST /api/firewall/blocks/remove',
         'POST /assets/x', 'GET /assets/../api/config', 'GET /assets/%2e%2e/api/config', 'GET /assets/..%2fapi/config', 'GET /assets/%252e', 'GET /assets\..\x', 'GET //assets/x', 'GET /API/VOICE/../config') {
         $a = $no -split ' '; Assert-Case "refused $no" (-not $proxy.IsAllowed($a[0], $a[1]))
     }

@@ -46,7 +46,7 @@ The console window that opens with `START_VR_HEADSET_MANAGER.exe` is a full cont
 | `<id>a` | Turns its auto-cast (auto-restart) on or off |
 | `F1` or `?` | Help: every shortcut, and every web address with its network interface |
 | `F5` (or `U`) | Reloads the modules and the configuration |
-| `0` / `00` / `000` | Quit / restart the application / shut down the PC (asks `YES`) |
+| `0` / `00` / `000` | Quit / restart the application / shut down the PC (asks `YES`; `REBOOT` restarts it) |
 
 The result of an action appears on the line under the table for a minute instead of pausing the screen.
 
@@ -66,6 +66,7 @@ The result of an action appears on the line under the table for a minute instead
 | **V** Services | Restart the web server or MediaMTX, stop MediaMTX, the [benchmark](streaming.md#benchmark-what-each-option-costs-this-pc) (`B`) |
 | **C** Config | WiFi networks (`W`), [ADB WiFi modes](connecting-headsets.md#wifi-adb-modes-classic-and-tls) (`A`), capture mode (`V`), Video Quality Automation (`Q`) |
 | **F** Files/logs | Open the config, data and log folders; pick and open a log file (also `L`) |
+| **X** Power | Restart or shut down every headset, every kiosk screen or both; *shut down everything* (headsets, kiosks, the app and this PC, asks `YES`). Same orders as the [Power API](power-api.md) |
 | **Q** Quality | [Video Quality Automation](vqa.md) — only when it is enabled |
 
 In every sub-menu, press the key shown in front of an option (no Enter); **0** or **Esc** goes back. Names, addresses and values are typed and confirmed with Enter.

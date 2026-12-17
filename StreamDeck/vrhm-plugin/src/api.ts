@@ -27,7 +27,8 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, tim
 	try {
 		const res = await fetch(serverUrl + path, {
 			method,
-			headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+			// X-VRHM-Action: the power routes (reboot / shutdown...) refuse a POST without it (CSRF guard).
+			headers: body !== undefined ? { "Content-Type": "application/json", "X-VRHM-Action": "power" } : undefined,
 			body: body !== undefined ? JSON.stringify(body) : method === "POST" ? "{}" : undefined,
 			signal: AbortSignal.timeout(timeoutMs),
 		});

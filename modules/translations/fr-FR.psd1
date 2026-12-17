@@ -129,7 +129,7 @@
     Goodbye = "Au revoir ! Fermeture de l'application et des processus associes..."
     Restarting = "Redemarrage de l'application - fermeture de l'instance actuelle et relancement..."
     HostShutdownConfirm = "ATTENTION : ceci va eteindre l'ordinateur physique qui execute VR HEADSET MANAGER. Il devra etre rallume manuellement."
-    HostShutdownConfirmPrompt = "Tapez YES pour confirmer l'extinction de l'ordinateur hote"
+    HostShutdownConfirmPrompt = "Tapez YES pour eteindre ce PC, REBOOT pour le redemarrer"
     HostShutdownScheduled = "Extinction de l'ordinateur hote programmee dans {0}s"
     # SubMenu Stream
     SelectHeadsetToStream = "=== [1] SELECTIONNER LE CASQUE A STREAMER ==="
@@ -1303,7 +1303,7 @@
         HelpTextInput     = "Noms, adresses, ID dans les listes et valeurs se tapent et se valident avec Entree."
         HelpQuit          = "Quitter l'application"
         HelpRestart       = "Redemarrer l'application"
-        HelpShutdown      = "Eteindre ce PC (demande YES)"
+        HelpShutdown      = "Eteindre ce PC (demande YES, ou REBOOT pour le redemarrer)"
         HelpWeb           = "ADRESSES DU MONITEUR WEB"
         HelpWebNone       = "Le serveur web est desactive."
         HelpWebDefault    = "route par defaut"
@@ -1612,5 +1612,23 @@
         CliDeclined         = 'Rien n''a ete supprime (refuse ou annule).'
         CliCheckFailed      = 'Le pare-feu n''a pas pu etre lu : {0}'
         CliCockpit          = 'PARE-FEU bloque {0} regle(s) : {1} - menu Services, touche F'
+    }
+    Power = @{
+        Tile                 = 'Alimentation (tout)'
+        Title                = 'ALIMENTATION - TOUS LES APPAREILS'
+        Counts               = 'Casques : {0}   Ecrans kiosque : {1}'
+        RestartHeadsets      = 'Redemarrer tous les casques'
+        ShutdownHeadsets     = 'Eteindre tous les casques'
+        RestartKiosks        = 'Redemarrer tous les ecrans kiosque'
+        ShutdownKiosks       = 'Eteindre tous les ecrans kiosque'
+        RestartDevices       = 'Redemarrer tous les casques et ecrans kiosque'
+        ShutdownDevices      = 'Eteindre tous les casques et ecrans kiosque'
+        ShutdownEverything   = 'Tout eteindre : casques, kiosques, cette application et ce PC'
+        Confirm              = '{0} ? (O/N)'
+        ConfirmEverything    = 'Tapez YES pour eteindre tous les casques, tous les ecrans kiosque, l''application et ce PC'
+        ResultOk             = 'ordre envoye'
+        ResultFailed         = 'ECHEC : {0}'
+        NothingToDo          = 'Aucun appareil enregistre pour cet ordre.'
+        HostRestartScheduled = 'Redemarrage de l''ordinateur hote programme dans {0}s'
     }
 }

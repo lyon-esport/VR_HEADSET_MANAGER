@@ -262,14 +262,14 @@ function Write-RestartTrace {
     } catch { }
 }
 
-# Operator command for the main console process, written by the web server (restart / shutdown)
-# and consumed by the console's input loop: data\app_command.flag holds one word. This replaced
+# Operator command for the main console process, written by the web server (restart / shutdown
+# of the app, host-shutdown / host-restart of this PC, see /api/power) and consumed by the console's input loop: data\app_command.flag holds one word. This replaced
 # typing "00" / "0" into the console with WriteConsoleInput, which depends on the console host
 # (Windows Terminal, RDP, hidden consoles) and left no trace when it failed. A request older than
 # 30 s is ignored and removed. Never throws.
 # Example: Set-AppCommandRequest -Command restart
 function Set-AppCommandRequest {
-    param([Parameter(Mandatory = $true)][ValidateSet('restart','shutdown')][string]$Command)
+    param([Parameter(Mandatory = $true)][ValidateSet('restart','shutdown','host-shutdown','host-restart')][string]$Command)
     try {
         $dir = Join-Path $global:ScriptPath 'data'
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -283,7 +283,7 @@ function Test-AppCommandPending {
     try { return (Test-Path -LiteralPath (Join-Path $global:ScriptPath 'data\app_command.flag')) } catch { return $false }
 }
 
-# Reads the pending command ('restart' / 'shutdown') and removes the file, or returns $null.
+# Reads the pending command ('restart' / 'shutdown' / 'host-shutdown' / 'host-restart') and removes the file, or returns $null.
 # Called about once a second by the console input loop. Example: $c = Get-AppCommandRequest
 function Get-AppCommandRequest {
     try {
@@ -293,7 +293,7 @@ function Get-AppCommandRequest {
         $text = ([System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)).Trim().ToLowerInvariant()
         Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         if ($age -gt 30) { return $null }
-        if ($text -eq 'restart' -or $text -eq 'shutdown') { return $text }
+        if ($text -in @('restart', 'shutdown', 'host-shutdown', 'host-restart')) { return $text }
         return $null
     } catch { return $null }
 }

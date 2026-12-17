@@ -49,6 +49,8 @@ defaults:
     values: { description: "Fix common VRHM problems: headset not found, ADB over WiFi lost after reboot, black or laggy stream." }
   - scope: { path: configuration.md }
     values: { description: "Every VRHM config.json setting: ports, WiFi credentials, capture and recording options." }
+  - scope: { path: power-api.md }
+    values: { description: "REST API to restart or shut down VR headsets, kiosk screens, the VRHM app and its PC in one call." }
   - scope: { path: timer-api.md }
     values: { description: "REST API for per-headset session timers in VRHM, for Stream Deck, OBS or curl." }
   - scope: { path: android-adb-wifi.md }

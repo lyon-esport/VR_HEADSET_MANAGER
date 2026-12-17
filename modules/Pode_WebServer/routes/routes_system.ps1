@@ -1,20 +1,23 @@
 # VR Headset Manager - web routes: system (S9-3).
 #
-# Route handlers for the application itself: shutdown/restart (app, host, web server), version, app info and logs.
+# Route handlers for the application itself: shutdown/restart (app, host, web server), the site-wide
+# power order (/api/power), version, app info and logs.
 # Dot-sourced by ..\web_routes.ps1 on both lanes (accept loop and slow-lane worker, ADR-0019);
 # functions only. Each handler is reached through $script:RouteTable / $script:RoutePrefixes
 # in web_routes.ps1, owns $response.Close() and leaves with `return`, never `continue`.
 # The lane of a route is decided in web_routes.ps1 ($script:SlowRoutes / $script:PriorityRoutes),
 # not here: moving a handler between files never changes its lane.
 
-# Delivers 'restart' / 'shutdown' to the main console process. First choice: the request file
-# data\app_command.flag, picked up by the console input loop within about a second (no dependency
-# on the console host). When nothing consumed it within 4 s (the console is inside a sub-menu), the
-# request is withdrawn and the old way is used: the text typed into the console with
-# WriteConsoleInput. Returns $true when one of the two was delivered. Never throws.
+# Delivers 'restart' / 'shutdown' / 'host-shutdown' / 'host-restart' to the main console process.
+# First choice: the request file data\app_command.flag, picked up by the console input loop within
+# about a second (no dependency on the console host). When nothing consumed it within 8 s (the
+# console is inside a sub-menu), the request is withdrawn and the old way is used: each line of
+# -InjectText typed into the console with WriteConsoleInput, in order. Returns $true when one of
+# the two was delivered. Never throws.
 # Example: Send-AppCommandToMain -Command 'restart' -MainPid 1234 -InjectText '00'
+# Example: Send-AppCommandToMain -Command 'host-shutdown' -MainPid 1234 -InjectText @('000', 'YES')
 function Send-AppCommandToMain {
-    param([string]$Command, [uint32]$MainPid, [string]$InjectText)
+    param([string]$Command, [uint32]$MainPid, [string[]]$InjectText)
     try {
         if (Set-AppCommandRequest -Command $Command) {
             $start = Get-Date
@@ -30,8 +33,10 @@ function Send-AppCommandToMain {
             }
             Get-AppCommandRequest | Out-Null
         }
-        Write-RestartTrace -Step "web: '$Command' not consumed in 8 s, injecting '$InjectText' into the console"
-        return [bool][VrmConsoleInput]::InjectKeys($MainPid, $InjectText, $true)
+        Write-RestartTrace -Step ("web: '{0}' not consumed in 8 s, injecting '{1}' into the console" -f $Command, ($InjectText -join "' + '"))
+        $sent = $true
+        foreach ($text in @($InjectText)) { if (-not [VrmConsoleInput]::InjectKeys($MainPid, $text, $true)) { $sent = $false } }
+        return $sent
     } catch { return $false }
 }
 
@@ -82,12 +87,11 @@ function Invoke-RouteAppRestart {
 }
 
 # API: POST /api/host-shutdown
-# Injects '000' + Enter into the main process console input so Show-MainMenu triggers the
-# '000' case (schedule shutdown.exe on the host PC, then Invoke-AppShutdown), followed by
-# 'YES' + Enter for that case's own confirmation prompt. The browser-side modal already
-# collected an explicit, dedicated confirmation before calling this endpoint, so the console
-# prompt here is only a safety net for someone at the physical keyboard - not a second gate
-# for the web operator.
+# Asks the main process to run the console's '000' case: schedule shutdown.exe on the host PC,
+# then Invoke-AppShutdown. Delivered like /api/app-restart (data\app_command.flag 'host-shutdown',
+# else '000' + 'YES' typed into the console, the YES answering that case's own prompt). The
+# browser-side modal already collected an explicit, dedicated confirmation before calling this
+# endpoint. Guarded by the X-VRHM-Action: power header (web_routes.ps1, $script:PowerGuardedRoutes).
 function Invoke-RouteHostShutdown {
     # POST /api/host-shutdown
     param([Parameter(Mandatory = $true)] $Context)
@@ -98,13 +102,87 @@ function Invoke-RouteHostShutdown {
         if ($mainProcs.Count -eq 0) { throw 'Main process not found' }
         if ($mainProcs.Count -gt 1) { Write-Log "host-shutdown: multiple main.ps1 processes found ($($mainProcs.Count)), using first" -Level WARNING }
         $mainPid = [uint32]$mainProcs[0].ProcessId
-        [void][VrmConsoleInput]::InjectKeys($mainPid, '000', $true)
-        [void][VrmConsoleInput]::InjectKeys($mainPid, 'YES', $true)
         Write-Log "host-shutdown: requested via web API" -Level WARNING
+        if (-not (Send-AppCommandToMain -Command 'host-shutdown' -MainPid $mainPid -InjectText @('000', 'YES'))) { throw "Could not reach main.ps1 (PID $mainPid)" }
         Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
         try { Send-JsonResponse -Response $response -Raw '{"ok":false,"error":"server error"}' -StatusCode 500 } catch {}
     } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/power   (header X-VRHM-Action: power, checked by the dispatcher in web_routes.ps1)
+# One call for every power order of the site:
+#   {"action":"restart"|"shutdown", "headsets":"all"|[names or IDs], "kiosks":"all"|[IDs],
+#    "app":bool, "host":bool, "confirm":"YES", "dryRun":bool}
+# Headsets and kiosks are ordered at the same time (Invoke-SitePowerAction). When the app or the
+# host goes down too, the kiosk agents get up to 15 s to collect their order first, the answer is
+# sent, and only then is the app / host step handed to the console process (Send-AppCommandToMain:
+# 'restart' / 'shutdown', or 'host-restart' / 'host-shutdown' = shutdown.exe in 30 s + app stop).
+# host needs "confirm":"YES". dryRun answers what would be done and touches nothing.
+# 400 {ok:false,error} on a bad order. 200 {ok:true, action, dryRun, headsets:[{name,id,ok,error}],
+# kiosks:[{id,name,ok,method,delivered,error}], unknownHeadsets, unknownKiosks, app, host} where
+# app / host are '' or the action applied.
+function Invoke-RoutePower {
+    # POST /api/power
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    $appStep  = $null
+
+    try {
+        $bodyStr = Read-RequestBody -Request $request -Response $response -MaxBytes 65536
+        $parsedBody = $null
+        try { if ($bodyStr) { $parsedBody = $bodyStr | ConvertFrom-Json } } catch { }
+        $order = ConvertTo-PowerOrder -Body $parsedBody
+        if (-not $order.Ok) {
+            Send-JsonResponse -Response $response -StatusCode 400 -NoCors -Body @{ ok = $false; error = $order.Error }
+            return
+        }
+        $targets = Get-PowerTargetList -Headsets $order.Headsets -Kiosks $order.Kiosks
+        $hostStep = if ($order.Host) { $order.Action } else { '' }
+        $appOnly  = if ($order.App -and -not $order.Host) { $order.Action } else { '' }
+        $body = [ordered]@{
+            ok = $true; action = $order.Action; dryRun = [bool]$order.DryRun
+            headsets = @(); kiosks = @()
+            unknownHeadsets = @($targets.UnknownHeadsets); unknownKiosks = @($targets.UnknownKiosks)
+            app = $(if ($order.App) { $order.Action } else { '' }); host = $hostStep
+        }
+        Write-Log ("power: {0} headsets={1} kiosks={2} app={3} host={4} dryRun={5}" -f $order.Action, @($targets.Headsets).Count, @($targets.Kiosks).Count, $order.App, $order.Host, $order.DryRun) -Level $(if ($order.DryRun) { 'INFO' } else { 'WARNING' })
+        if ($order.DryRun) {
+            $body.headsets = @($targets.Headsets | ForEach-Object { [ordered]@{ name = ($_.Name -replace ' ', '_'); id = $_.ID; ok = $true; error = '' } })
+            $body.kiosks   = @($targets.Kiosks | ForEach-Object { [ordered]@{ id = [int]$_.ID; name = [string]$_.Name; ok = $true; method = ''; delivered = $false; error = '' } })
+        } else {
+            $power = Invoke-SitePowerAction -Action $order.Action -Headsets @($targets.Headsets) -Kiosks @($targets.Kiosks) -WaitKiosks:([bool]$order.App) -adb $adbPath -AdbPort $adbPort -Source 'api-power'
+            $body.headsets = @($power.Headsets)
+            $body.kiosks   = @($power.Kiosks)
+            if ($hostStep) {
+                $appStep = if ($hostStep -eq 'restart') { @{ Command = 'host-restart'; Inject = @('000', 'REBOOT') } } else { @{ Command = 'host-shutdown'; Inject = @('000', 'YES') } }
+            } elseif ($appOnly) {
+                $appStep = if ($appOnly -eq 'restart') { @{ Command = 'restart'; Inject = @('00') } } else { @{ Command = 'shutdown'; Inject = @('0') } }
+            }
+        }
+        Send-JsonResponse -Response $response -NoCors -Depth 4 -Body $body
+    } catch {
+        $appStep = $null
+        if ($_.Exception.Message -ne 'BODY_TOO_LARGE') {
+            Write-Log ("power failed: " + $_.Exception.Message) -Level ERROR
+            try { Send-JsonResponse -Response $response -StatusCode 500 -NoCors -Body @{ ok = $false; error = 'server error' } } catch {}
+        }
+    } finally {
+        Close-HttpResponse -Response $response
+        # App / host step AFTER the answer is flushed, so the caller gets the JSON before the
+        # web server begins its own teardown.
+        if ($appStep) {
+            try {
+                $mainProc = @(Get-MainProcessList) | Select-Object -First 1
+                if (-not $mainProc) { throw 'Main process not found' }
+                $sent = Send-AppCommandToMain -Command $appStep.Command -MainPid ([uint32]$mainProc.ProcessId) -InjectText $appStep.Inject
+                Write-RestartTrace -Step ("web power: '{0}' delivered = {1}" -f $appStep.Command, $sent)
+                if (-not $sent) { Write-Log ("power: could not hand '{0}' to main.ps1" -f $appStep.Command) -Level ERROR }
+            } catch { Write-Log ("power: " + $_.Exception.Message) -Level ERROR }
+        }
+    }
     return
 }
 
@@ -627,17 +705,20 @@ function Get-FirewallBlocksResponseBody {
     return $body
 }
 
-# CSRF guard of POST /api/firewall/blocks/remove (a page of another site must not be able to make the
-# operator's browser delete firewall rules). Pure: -Headers is the request's header collection,
-# -HostHeader the Host the request was addressed to. Allowed only when ALL of:
-#   - header X-VRHM-Action is exactly 'firewall-remove' (a custom header cannot be sent cross-site
+# CSRF guard of the routes that act on the site (a page of another site must not be able to make
+# the operator's browser delete firewall rules or power devices off). Pure: -Headers is the
+# request's header collection, -HostHeader the Host the request was addressed to, -Action the value
+# the X-VRHM-Action header must carry ('firewall-remove', 'power'). Allowed only when ALL of:
+#   - header X-VRHM-Action is exactly -Action (a custom header cannot be sent cross-site
 #     without a CORS preflight, which these routes never grant);
 #   - Sec-Fetch-Site, when present, is 'same-origin' or 'none';
 #   - Origin, when present, is this server's own origin (http://<Host> or https://<Host>).
+# A script or the Stream Deck plugin sends neither Sec-Fetch-Site nor Origin: the header is enough.
 # Returns @{ Allowed; Reason }.
-function Test-FirewallRemoveRequestAllowed {
-    param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '')
-    if ([string]$Headers['X-VRHM-Action'] -cne 'firewall-remove') { return @{ Allowed = $false; Reason = 'missing action header' } }
+# Example: Test-VrhmActionRequestAllowed -Headers $req.Headers -HostHeader $req.Headers['Host'] -Action power
+function Test-VrhmActionRequestAllowed {
+    param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '', [Parameter(Mandatory = $true)][string]$Action)
+    if ([string]$Headers['X-VRHM-Action'] -cne $Action) { return @{ Allowed = $false; Reason = 'missing action header' } }
     $site = [string]$Headers['Sec-Fetch-Site']
     if ($site -and ($site -ne 'same-origin') -and ($site -ne 'none')) { return @{ Allowed = $false; Reason = 'cross-site request' } }
     $origin = [string]$Headers['Origin']
@@ -647,6 +728,13 @@ function Test-FirewallRemoveRequestAllowed {
         if (-not $h -or (($o -ne ('http://' + $h)) -and ($o -ne ('https://' + $h)))) { return @{ Allowed = $false; Reason = 'foreign origin' } }
     }
     return @{ Allowed = $true; Reason = '' }
+}
+
+# CSRF guard of POST /api/firewall/blocks/remove: Test-VrhmActionRequestAllowed with the action
+# 'firewall-remove'. Returns @{ Allowed; Reason }.
+function Test-FirewallRemoveRequestAllowed {
+    param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '')
+    return (Test-VrhmActionRequestAllowed -Headers $Headers -HostHeader $HostHeader -Action 'firewall-remove')
 }
 
 # API: GET /api/firewall/blocks[?force=1][&others=1]

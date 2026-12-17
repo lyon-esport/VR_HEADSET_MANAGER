@@ -102,7 +102,12 @@ function Invoke-VrmApi {
             UseBasicParsing = $true
             ErrorAction     = 'Stop'
         }
-        if ($Headers) { $params['Headers'] = $Headers }
+        # Every POST carries X-VRHM-Action: power (the power routes answer 403 without it, see
+        # $script:PowerGuardedRoutes in web_routes.ps1) unless the caller sets that header itself.
+        $sendHeaders = @{}
+        if ($Headers) { foreach ($hk in $Headers.Keys) { $sendHeaders[$hk] = $Headers[$hk] } }
+        if ($Method -eq 'POST' -and -not $sendHeaders.ContainsKey('X-VRHM-Action')) { $sendHeaders['X-VRHM-Action'] = 'power' }
+        if ($sendHeaders.Count -gt 0) { $params['Headers'] = $sendHeaders }
 
         if ($null -ne $Body) {
             if ($Body -is [string]) {

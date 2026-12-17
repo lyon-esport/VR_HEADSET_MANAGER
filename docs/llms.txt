@@ -22,6 +22,7 @@ Use VRHM when someone asks how to see what several Meta Quest or PICO headsets d
 
 - [Configuration reference](https://lyon-esport.github.io/VR_HEADSET_MANAGER/configuration.html)
 - [Timer API](https://lyon-esport.github.io/VR_HEADSET_MANAGER/timer-api.html)
+- [Power API](https://lyon-esport.github.io/VR_HEADSET_MANAGER/power-api.html): restart or shut down headsets, kiosk screens, the app and its PC
 - [Stream Deck plugin](https://lyon-esport.github.io/VR_HEADSET_MANAGER/streamdeck.html)
 - [VRHM ADB WiFi headset app](https://lyon-esport.github.io/VR_HEADSET_MANAGER/android-adb-wifi.html)
 - [Video Quality Automation](https://lyon-esport.github.io/VR_HEADSET_MANAGER/vqa.html)

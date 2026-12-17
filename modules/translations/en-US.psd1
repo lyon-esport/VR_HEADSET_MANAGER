@@ -130,7 +130,7 @@
     Goodbye = "Goodbye ! Closing the application and related processes..."
     Restarting = "Restarting the application - closing current instance and relaunching..."
     HostShutdownConfirm = "WARNING: this will power off the physical computer running VR HEADSET MANAGER. It will need to be turned back on manually."
-    HostShutdownConfirmPrompt = "Type YES to confirm host shutdown"
+    HostShutdownConfirmPrompt = "Type YES to shut this PC down, REBOOT to restart it"
     HostShutdownScheduled = "Host computer shutdown scheduled in {0}s"
     # SubMenu Stream
     SelectHeadsetToStream = "=== [1] SELECT HEADSET TO STREAM ==="
@@ -1303,7 +1303,7 @@
         HelpTextInput     = "Names, addresses, IDs in lists and values are typed and confirmed with Enter."
         HelpQuit          = "Quit the application"
         HelpRestart       = "Restart the application"
-        HelpShutdown      = "Shut down this PC (asks YES)"
+        HelpShutdown      = "Shut down this PC (asks YES, or REBOOT to restart it)"
         HelpWeb           = "WEB MONITOR ADDRESSES"
         HelpWebNone       = "The web server is disabled."
         HelpWebDefault    = "default route"
@@ -1612,5 +1612,23 @@
         CliDeclined         = 'Nothing was removed (declined or cancelled).'
         CliCheckFailed      = 'The firewall could not be read: {0}'
         CliCockpit          = 'FIREWALL blocks {0} rule(s): {1} - Services menu, key F'
+    }
+    Power = @{
+        Tile                 = 'Power (all)'
+        Title                = 'POWER - ALL DEVICES'
+        Counts               = 'Headsets: {0}   Kiosk screens: {1}'
+        RestartHeadsets      = 'Restart all headsets'
+        ShutdownHeadsets     = 'Shut down all headsets'
+        RestartKiosks        = 'Restart all kiosk screens'
+        ShutdownKiosks       = 'Shut down all kiosk screens'
+        RestartDevices       = 'Restart all headsets and kiosk screens'
+        ShutdownDevices      = 'Shut down all headsets and kiosk screens'
+        ShutdownEverything   = 'Shut down everything: headsets, kiosks, this app and this PC'
+        Confirm              = '{0}? (Y/N)'
+        ConfirmEverything    = 'Type YES to shut down every headset, every kiosk screen, the app and this PC'
+        ResultOk             = 'order sent'
+        ResultFailed         = 'FAILED: {0}'
+        NothingToDo          = 'No device registered for this order.'
+        HostRestartScheduled = 'Host computer restart scheduled in {0}s'
     }
 }

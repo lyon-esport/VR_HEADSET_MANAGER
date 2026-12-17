@@ -1034,7 +1034,7 @@ function Stop-SandboxApp {
     $webPort = Get-SandboxWebPort -TargetRoot $TargetRoot
     try {
         Invoke-WebRequest -Uri ("http://127.0.0.1:{0}/api/app-shutdown" -f $webPort) `
-            -Method POST -TimeoutSec 10 -UseBasicParsing | Out-Null
+            -Method POST -Headers @{ 'X-VRHM-Action' = 'power' } -TimeoutSec 10 -UseBasicParsing | Out-Null
     }
     catch { }
 

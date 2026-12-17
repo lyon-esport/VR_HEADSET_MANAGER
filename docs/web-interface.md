@@ -72,7 +72,7 @@ One card per headset with every day-to-day control:
 ![Manage New Devices dialog](pics/web_add_newheadset.png)
 *Manage New Devices: USB detection with WiFi / WiFi ADB / helper-app checks, plus manual add by IP address.*
 
-**Shutdown All** powers off every ADB-connected headset at once (with a confirmation dialog — it can optionally close the VRHM application too):
+**Shutdown All** powers off every ADB-connected headset at once (with a confirmation dialog — it can optionally close the VRHM application too). Scripts and other tools use the [Power API](power-api.md), which can also restart everything:
 
 ![Shutdown All confirmation](pics/web_shutdown.png)
 

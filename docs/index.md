@@ -75,7 +75,7 @@ Yes. VRHM is free to use under the [PolyForm Internal Use License 1.0.0](https:/
 | [Connecting headsets](connecting-headsets.md) | [VRHM ADB WiFi app](android-adb-wifi.md) |
 | [Web interface tour](web-interface.md) | [Stream Deck plugin](streamdeck.md) |
 | [Console](console.md) | [Contact](contact.md) |
-| [Streaming & OBS](streaming.md) | |
+| [Streaming & OBS](streaming.md) | [Power API](power-api.md) |
 | [Recordings](recordings.md) | |
 | [Applications manager](apps-manager.md) | |
 | [Kiosk screens](kiosk-screens.md) | |

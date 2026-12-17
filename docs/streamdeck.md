@@ -102,6 +102,8 @@ Snapshots are not listed on the Recordings page.
 The same action exists in the console (headset panel, key `P`) and in the API
 (`POST /api/headset-snapshot` with `{"id": <headset id>}`).
 
+Since plugin 1.0.1 every POST sends the header `X-VRHM-Action: power`, which the power routes require ([Power API](power-api.md)): with an older plugin the headset **Reboot** and **Shutdown** keys answer an error. Install the plugin shipped with this VRHM version again.
+
 ## Building the plugin (developers)
 
 Sources: `StreamDeck\vrhm-plugin\` (TypeScript, Elgato SDK). Build:

@@ -1178,7 +1178,7 @@
     function powerKiosk(id, action) {
       return fetch('/api/kiosks/power', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-VRHM-Action': 'power' },
         body: JSON.stringify({ id: id, action: action })
       }).then(function(r) { return r.json(); }).catch(function() { return { ok: false }; });
     }

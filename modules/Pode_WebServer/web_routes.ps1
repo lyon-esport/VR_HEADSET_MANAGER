@@ -536,6 +536,7 @@ $script:SlowRoutes = @{
 $script:PriorityRoutes = @{
     '/api/shutdown-all'    = $true   # power off the headsets (parallel adb, bounded)
     '/api/shutdown'        = $true   # power off one headset
+    '/api/power'           = $true   # site-wide restart / shutdown (headsets, kiosks, app, host)
     '/api/app-shutdown'    = $true   # -> Invoke-AppShutdown in the main process
     '/api/app-restart'     = $true
     '/api/host-shutdown'   = $true
@@ -546,6 +547,23 @@ $script:PriorityRoutes = @{
     '/api/voice/ptt/stop'  = $true
     '/api/voice/remote-ptt' = $true  # Stream Deck key down / up for a Talk page (one small kv write)
     '/api/voice/stop-all'  = $true   # emergency stop of every voice session
+}
+
+# Routes that restart or power off something (a headset, a kiosk PC, the app, the web server, the
+# host PC). A POST to one of them must carry the header X-VRHM-Action: power and come from this
+# server's own pages or from a script (Test-VrhmActionRequestAllowed, routes_system.ps1), so a page
+# of another site open in the operator's browser cannot fire them; their CORS preflight grants
+# nothing. Checked once, by Invoke-HttpRoute, before the handler runs. Answers 403 otherwise.
+$script:PowerGuardedRoutes = @{
+    '/api/power'           = $true
+    '/api/app-shutdown'    = $true
+    '/api/app-restart'     = $true
+    '/api/host-shutdown'   = $true
+    '/api/restartwebserver' = $true
+    '/api/shutdown-all'    = $true
+    '/api/shutdown'        = $true
+    '/api/reboot'          = $true
+    '/api/kiosks/power'    = $true
 }
 
 # Paths after which config\config.json may have changed and Get-Config re-ran in the runspace
@@ -835,6 +853,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/app-shutdown',                      'Invoke-RouteAppShutdown')
     ,@('POST',  '/api/app-restart',                       'Invoke-RouteAppRestart')
     ,@('POST',  '/api/host-shutdown',                     'Invoke-RouteHostShutdown')
+    ,@('POST',  '/api/power',                             'Invoke-RoutePower')
     ,@('POST',  '/api/restartwebserver',                  'Invoke-RouteRestartwebserver')
     ,@('GET',   '/api/vqa/status',                        'Invoke-RouteVqaStatus')
     ,@('POST',  '/api/vqa/apply',                         'Invoke-RouteVqaApply')
@@ -938,6 +957,19 @@ function Invoke-HttpRoute {
     $routePath   = $Context.Request.Url.LocalPath
     if ($routeMethod -eq 'OPTIONS') { Invoke-RouteCorsPreflight -Context $Context; return }
 
+    # Power routes: CSRF guard first (see $script:PowerGuardedRoutes).
+    if ($routeMethod -eq 'POST' -and $script:PowerGuardedRoutes.ContainsKey($routePath)) {
+        $routeGuard = Test-VrhmActionRequestAllowed -Headers $Context.Request.Headers -HostHeader ([string]$Context.Request.Headers['Host']) -Action 'power'
+        if (-not $routeGuard.Allowed) {
+            $routeClient = ''
+            try { $routeClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
+            Write-Log ("{0} refused ({1}) from {2}" -f $routePath, $routeGuard.Reason, $routeClient) -Level WARNING
+            try { Send-JsonResponse -Response $Context.Response -StatusCode 403 -NoCors -Body @{ ok = $false; error = ('forbidden: ' + $routeGuard.Reason + " (send the header 'X-VRHM-Action: power')") } } catch { }
+            Close-HttpResponse -Response $Context.Response
+            return
+        }
+    }
+
     $routeHandler = $script:RouteTable[$routeMethod + ' ' + $routePath]
     if (-not $routeHandler) {
         foreach ($routeEntry in $script:RoutePrefixes) {
@@ -955,8 +987,8 @@ function Invoke-RouteCorsPreflight {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
 
-    # The firewall routes grant no cross-origin access at all: a bare 204, no CORS headers.
-    if ($Context.Request.Url.LocalPath -notlike '/api/firewall/*') {
+    # The firewall and power routes grant no cross-origin access at all: a bare 204, no CORS headers.
+    if ($Context.Request.Url.LocalPath -notlike '/api/firewall/*' -and -not $script:PowerGuardedRoutes.ContainsKey($Context.Request.Url.LocalPath)) {
         $response.Headers.Add('Access-Control-Allow-Origin', '*')
         $response.Headers.Add('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         $response.Headers.Add('Access-Control-Allow-Headers', 'Content-Type')

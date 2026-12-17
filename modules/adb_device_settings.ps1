@@ -355,10 +355,11 @@ function Get-HeadsetShutdownTarget {
 function Invoke-HeadsetShutdownBatch {
     <#
     .SYNOPSIS
-    Powers off several headsets AT THE SAME TIME, with a hard overall deadline.
+    Powers off (or, with -Action reboot, restarts) several headsets AT THE SAME TIME, with a
+    hard overall deadline.
 
     .DESCRIPTION
-    One "adb -s <target> shell reboot -p" process per headset, all started before any is
+    One "adb -s <target> shell reboot -p" (or "reboot") process per headset, all started before any is
     awaited, so the cost is the slowest headset and not the sum - an offline fleet used to
     take ~1 minute because each one waited out its own connect timeout in turn. Targets come
     from Get-HeadsetShutdownTarget (no network I/O). Anything still running at -TimeoutSec
@@ -371,13 +372,16 @@ function Invoke-HeadsetShutdownBatch {
 
     .EXAMPLE
     $r = Invoke-HeadsetShutdownBatch -Headsets @(Get-KnownHeadsets) -TimeoutSec 6
+    $r = Invoke-HeadsetShutdownBatch -Headsets @(Get-KnownHeadsets) -Action reboot
     #>
     param (
         [Parameter(Mandatory=$true)] [AllowEmptyCollection()] [object[]]$Headsets,
         [string]$adb = $global:adbPath,
         [int]$AdbPort = 0,
-        [ValidateRange(1, 60)] [int]$TimeoutSec = 8
+        [ValidateRange(1, 60)] [int]$TimeoutSec = 8,
+        [ValidateSet('shutdown', 'reboot')] [string]$Action = 'shutdown'
     )
+    $adbShellCmd = if ($Action -eq 'reboot') { 'reboot' } else { 'reboot -p' }
 
     $items = New-Object System.Collections.ArrayList
     foreach ($h in @($Headsets)) {
@@ -388,14 +392,15 @@ function Invoke-HeadsetShutdownBatch {
             if (-not $target) { throw 'no usable address' }
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName               = $adb
-            $psi.Arguments              = '-s "{0}" shell reboot -p' -f $target.DeviceId
+            $psi.Arguments              = '-s "{0}" shell {1}' -f $target.DeviceId, $adbShellCmd
             $psi.UseShellExecute        = $false
             $psi.CreateNoWindow         = $true
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError  = $true
             $row.Process   = [System.Diagnostics.Process]::Start($psi)
             $row.Transport = $target.ConnectionType
-            Write-Log ($msg.HeadsetShuttingDown -f $target.DeviceId) -Level INFO
+            if ($Action -eq 'reboot') { Write-Log ($msg.HeadsetRebooting -f $target.DeviceId) -Level INFO }
+            else { Write-Log ($msg.HeadsetShuttingDown -f $target.DeviceId) -Level INFO }
         } catch {
             $row.Error = $_.Exception.Message
         }
@@ -431,7 +436,7 @@ function Invoke-HeadsetShutdownBatch {
             } catch { $row.Error = $_.Exception.Message }
             try { $p.Dispose() } catch { }
         }
-        Write-Log ("Shutdown: {0} => ok={1}{2}" -f $row.Name, $row.Ok, $(if ($row.Error) { " ($($row.Error))" } else { '' })) -Level INFO
+        Write-Log ("{0}: {1} => ok={2}{3}" -f $(if ($Action -eq 'reboot') { 'Reboot' } else { 'Shutdown' }), $row.Name, $row.Ok, $(if ($row.Error) { " ($($row.Error))" } else { '' })) -Level INFO
         [PSCustomObject]@{ ID = $row.ID; Name = $row.Name; Ok = $row.Ok; Transport = $row.Transport; Error = $row.Error }
     }
     return @($results)
