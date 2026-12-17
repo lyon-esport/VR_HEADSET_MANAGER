@@ -37,9 +37,9 @@
 
   // 24x24 line icons, stroke = currentColor. One per accessory type of the OHB API.
   var ICONS = {
-    gun:     '<path d="M2 7h15l3 2v3h-7l-1 1.5V19a1 1 0 0 1-1 1H8.5a1 1 0 0 1-1-1v-7H2z"/>',
+    gun:     '<path d="M3 7h17v4H10l-1 8H5l1-8H3z"/><path d="M10 11c0 2 1 3 3 3"/>',
     vest:    '<path d="M7 3 4 6v15h16V6l-3-3-2 3h-6z"/><path d="M12 6v15"/>',
-    arm:     '<path d="M4 16 15 5l4 4L8 20H4z"/><path d="M12 8l4 4"/>',
+    arm:     '<ellipse cx="12" cy="7" rx="8" ry="3"/><path d="M4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/><path d="M9 12.5h6M12 12.5v5"/>',
     head:    '<circle cx="12" cy="8" r="4"/><path d="M5 21a7 7 0 0 1 14 0"/>',
     hand:    '<path d="M8 12V5a1.5 1.5 0 0 1 3 0v6M11 11V3.5a1.5 1.5 0 0 1 3 0V11M14 11V5a1.5 1.5 0 0 1 3 0v8c0 5-2 8-6 8s-5-2-7-6l-1-2a1.5 1.5 0 0 1 3-1l2 2"/>',
     foot:    '<path d="M4 20h16"/><path d="M6 20V5h5v6l7 3v6"/>',
