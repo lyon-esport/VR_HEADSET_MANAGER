@@ -98,6 +98,15 @@ function Send-VoiceCompanion {
     if ($Path -eq '/voice/play') { Start-Sleep -Milliseconds 20; [void](Stop-VoicePtt -Operator 'manu') }
     return $res
 }
+
+# A headset app that stopped sending: 4 s of grace for the display, none for a new Listen.
+& {
+    function Get-MediaMtxPathStates { param([int]$TimeoutMs) return @{ 'mic/on' = @{ Ready = $true } } }
+    $script:VoiceMicSeen = $null
+    Assert-Case 'mic stream: published = alive' (Test-VoiceMicStreamAlive -MicPath 'mic/on' -Now)
+    Assert-Case 'mic stream: just gone = still alive for the display' (Test-VoiceMicStreamAlive -MicPath 'mic/gone')
+    Assert-Case 'mic stream: just gone = dead for a new Listen' (-not (Test-VoiceMicStreamAlive -MicPath 'mic/gone' -Now))
+}
 $r = Start-VoicePtt -Operator 'manu' -TargetType all
 Assert-Case 'stop during a start: the start is undone, nothing recorded' (-not $r.Ok -and @((Get-VoiceState).Operators).Count -eq 0 -and $script:calls[$script:calls.Count - 1].Path -eq '/voice/stop')
 Set-Item -Path function:Send-VoiceCompanion -Value $realPost

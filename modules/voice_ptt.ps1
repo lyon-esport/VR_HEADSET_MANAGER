@@ -920,17 +920,18 @@ function Test-VoiceListenEntryAlive {
 }
 
 # $false once mediamtx has listed the stream of a headset app as not published for VoiceMicLostSec. An
-# unreadable media server counts as alive. One API read per 2 s in each process. Never throws.
-# Example: Test-VoiceMicStreamAlive -MicPath 'mic/q3_blue'
+# unreadable media server counts as alive. One API read per 2 s in each process. -Now reads again and gives no
+# grace time: each runspace times the loss by itself, so one that looks for the first time would call a dead
+# stream alive. Never throws. Example: Test-VoiceMicStreamAlive -MicPath 'mic/q3_blue'
 function Test-VoiceMicStreamAlive {
-    param([string]$MicPath)
-    $now = [datetime]::UtcNow
+    param([string]$MicPath, [switch]$Now)
+    $at = [datetime]::UtcNow
     if (-not $script:VoiceMicSeen) { $script:VoiceMicSeen = @{ At = [datetime]::MinValue; States = $null; Lost = @{} } }
     $m = $script:VoiceMicSeen
-    if (($now - $m.At).TotalSeconds -ge 2) { $m.States = Get-MediaMtxPathStates -TimeoutMs 400; $m.At = $now }
+    if ($Now -or ($at - $m.At).TotalSeconds -ge 2) { $m.States = Get-MediaMtxPathStates -TimeoutMs 400; $m.At = $at }
     if (-not $m.States -or ($m.States[$MicPath] -and [bool]$m.States[$MicPath].Ready)) { [void]$m.Lost.Remove($MicPath); return $true }
-    if (-not $m.Lost.ContainsKey($MicPath)) { $m.Lost[$MicPath] = $now }
-    return (($now - $m.Lost[$MicPath]).TotalSeconds -lt $script:VoiceMicLostSec)
+    if (-not $m.Lost.ContainsKey($MicPath)) { $m.Lost[$MicPath] = $at }
+    return (-not $Now -and ($at - $m.Lost[$MicPath]).TotalSeconds -lt $script:VoiceMicLostSec)
 }
 
 # Current voice state, READ ONLY (no write, no kill; stale cleanup is Invoke-VoiceStateMaintenance):
@@ -1854,6 +1855,13 @@ function Open-VoiceListen {
     $rtspUrl = "rtsp://127.0.0.1:{0}/{1}" -f [int]$global:mediamtxRtspPort, $micPath
     $names   = Get-HeadsetPipeNames -SafeName $safe
     $key     = [string]$HeadsetId
+
+    # Asked again after the headset app died: do not answer "already active" for a stream that is gone.
+    $old = (Get-VoiceStateData).listens[$key]
+    if ($old -and [string]$old['source'] -eq 'companion' -and [string]$old['state'] -ne 'starting' -and -not (Test-VoiceMicStreamAlive -MicPath ([string]$old.micPath) -Now)) {
+        Set-VoiceMicFailure -HeadsetId $HeadsetId -Reason 'the stream of the headset app stopped'
+        [void](Stop-VoiceListen -HeadsetId $HeadsetId)
+    }
 
     # Claim the entry (and read the stop epoch) in one transaction.
     [void](Invoke-VoiceStateMaintenance)
