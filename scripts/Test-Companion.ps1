@@ -18,6 +18,8 @@
       failed install, failed grant, auto-approve, allowlist reset).
     - Auto-approve backend (T4.2): fingerprint parsing, read and change of the allowlist against a
       fake companion, and the default token of Invoke-CompanionPost.
+    - Automatic install / update (ADR-0054): Get-CompanionAutoUpdateDecision, the parser of the headset
+      state, the install lock, the silent install, and Update-HeadsetCompanion against a fake headset.
     - Config: Test-AdbWifiModeConfig info_source, and the telemetry_stale_sec floor of Get-Config.
     Prints PASS/FAIL per case; exit 1 when any case fails.
 
@@ -30,6 +32,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'modules\adb_wifi_modes.ps1')
 . (Join-Path $root 'modules\adb_transport.ps1')
 . (Join-Path $root 'modules\companion_api.ps1')
+. (Join-Path $root 'modules\companion_update.ps1')
 . (Join-Path $root 'modules\openhaptic_bridge.ps1')
 . (Join-Path $root 'modules\Pode_WebServer\routes\routes_usb.ps1')
 
@@ -368,6 +371,148 @@ $clearAt = [array]::IndexOf(@($script:cmdCalls), 'trust_clear')
 $addAt = [array]::IndexOf(@($script:cmdCalls), 'trust_add --es fp 4B:B2:BB:F0:00:11:22:33:44:55:66:77:88:99:AA:BB')
 Assert-Case 'install -ResetAllowlist: clear before add' ($clearAt -ge 0 -and $addAt -gt $clearAt)
 Assert-Case 'install -AutoApprove: approve_on sent' (@($script:cmdCalls) -contains 'approve_on')
+
+# ------------------------------------------------------------------ automatic install / update (ADR-0054)
+function Invoke-DbTransaction { param([scriptblock]$Script) & $Script }
+function Get-Decision([hashtable]$With = @{}) {
+    $base = @{ Installed = $true; InstalledCode = 22; BundledCode = 23; Owner = 'ours'; Healthy = $true }
+    foreach ($k in $With.Keys) { $base[$k] = $With[$k] }
+    return (Get-CompanionAutoUpdateDecision @base)
+}
+$now = [datetime]::UtcNow
+$cases = @(
+    @('missing -> install', @{ Installed = $false; InstalledCode = 0; Owner = 'unknown' }, 'install'),
+    @('missing, update only -> none', @{ Installed = $false; Mode = 'update' }, 'none'),
+    @('missing, opted out -> none', @{ Installed = $false; Enabled = $false }, 'none'),
+    @('missing, opted out, registered -> none', @{ Installed = $false; Enabled = $false; Forced = $true }, 'none'),
+    @('older -> update', @{}, 'update'),
+    @('older, update only -> update', @{ Mode = 'update' }, 'update'),
+    @('older, mode off -> none', @{ Mode = 'off' }, 'none'),
+    @('older, opted out -> none', @{ Enabled = $false }, 'none'),
+    @('older, opted out, adopted -> update', @{ Enabled = $false; Forced = $true }, 'update'),
+    @('same -> none', @{ InstalledCode = 23 }, 'none'),
+    @('newer (dev build) -> none', @{ InstalledCode = 99 }, 'none'),
+    @('newer, adopted -> none', @{ InstalledCode = 99; Forced = $true }, 'none'),
+    @('foreign -> blocked', @{ Owner = 'foreign' }, 'blocked'),
+    @('foreign, registered -> blocked', @{ Owner = 'foreign'; Forced = $true }, 'blocked'),
+    @('foreign with ADB Auto Enable -> blocked', @{ Owner = 'foreign'; InstalledCode = 23; AutoEnable = $true }, 'blocked'),
+    @('owner unknown -> wait', @{ Owner = 'unknown'; Healthy = $false }, 'wait'),
+    @('PTT live -> wait', @{ VoiceLive = $true }, 'wait'),
+    @('PTT live, up to date -> none', @{ VoiceLive = $true; InstalledCode = 23 }, 'none'),
+    @('hold -> wait', @{ Hold = 'USB is busy' }, 'wait'),
+    @('1 failure, before the next try -> wait', @{ Failures = 1; FailCode = 23; NextAt = $now.AddMinutes(2); Now = $now }, 'wait'),
+    @('1 failure, next try due -> update', @{ Failures = 1; FailCode = 23; NextAt = $now.AddMinutes(-1); Now = $now }, 'update'),
+    @('3 failures -> failed', @{ Failures = 3; FailCode = 23 }, 'failed'),
+    @('3 failures of an earlier APK -> update', @{ Failures = 3; FailCode = 22 }, 'update'),
+    @('ADB Auto Enable, Companion healthy -> removed', @{ InstalledCode = 23; AutoEnable = $true }, 'remove_autoenable'),
+    @('ADB Auto Enable, Companion silent -> wait', @{ InstalledCode = 23; AutoEnable = $true; Healthy = $false }, 'wait'),
+    @('ADB Auto Enable, offered again -> none', @{ InstalledCode = 23; AutoEnable = $true; AutoEnableOffered = $true }, 'none'),
+    @('ADB Auto Enable, opted out -> none', @{ InstalledCode = 23; AutoEnable = $true; Enabled = $false }, 'none'),
+    @('ADB Auto Enable, Companion missing -> install first', @{ Installed = $false; AutoEnable = $true }, 'install'),
+    @('bundled APK unreadable -> none', @{ BundledCode = 0 }, 'none')
+)
+foreach ($case in $cases) { $d = Get-Decision $case[1]; Assert-Case ('auto-update: ' + $case[0]) ($d.Action -eq $case[2]) ("got {0} ({1})" -f $d.Action, $d.Reason) }
+
+$p = ConvertFrom-CompanionDeviceState -Pkg 'a.b' -AutoEnablePkg 'e.f' -Lines @('VRHM_SERIAL=S1', 'VRHM_BOOT=1', 'package:android', 'package:a.b.other', 'package:a.b', 'package:e.f', '    versionCode=22 minSdk=29', '    versionName=1.7.0', '    versionCode=3 minSdk=29', 'VRHM_END')
+Assert-Case 'device state: parsed' ($p.Ok -and $p.Serial -eq 'S1' -and $p.Installed -and $p.VersionCode -eq 22 -and $p.VersionName -eq '1.7.0' -and $p.AutoEnable)
+Assert-Case 'device state: package list without answer is not "missing"' (-not (ConvertFrom-CompanionDeviceState -Pkg 'a.b' -Lines @('VRHM_SERIAL=S1', 'VRHM_BOOT=1', 'VRHM_END')).Ok)
+Assert-Case 'device state: still booting is not ok' (-not (ConvertFrom-CompanionDeviceState -Pkg 'a.b' -Lines @('VRHM_BOOT=', 'package:android', 'VRHM_END')).Ok)
+
+$script:kv = @{}; Reset-CompanionMemo; Reset-InstallFakes
+$l1 = Enter-CompanionInstallLock -By 'test'
+Assert-Case 'lock: taken once, refused to a second install' ($l1 -and (Enter-CompanionInstallLock -By 'test2') -eq '')
+$i = Install-VrhmCompanion -Device $usbDev -Mode TLS
+Assert-Case 'lock: a manual install answers busy and touches nothing' (-not $i.Ok -and $i.Busy -and $i.Error -and $script:adbCalls.Count -eq 0)
+Exit-CompanionInstallLock -Token 'not-mine'
+Assert-Case 'lock: only its owner gives it back' ((Enter-CompanionInstallLock) -eq '')
+Exit-CompanionInstallLock -Token $l1
+$l2 = Enter-CompanionInstallLock -By 'x'
+Assert-Case 'lock: free again after exit' ([bool]$l2)
+$k = Get-DbKeyValue -Key 'companion_install_lock'; $k.pid = 2147483000; Set-DbKeyValue -Key 'companion_install_lock' -Value $k
+Assert-Case 'lock: taken over from a dead process' ([bool](Enter-CompanionInstallLock))
+Remove-DbKeyValue -Key 'companion_install_lock'
+
+Reset-InstallFakes
+$i = Install-VrhmCompanion -Device $usbDev -Silent
+Assert-Case 'silent install: ok, lock given back' ($i.Ok -and -not (Get-DbKeyValue -Key 'companion_install_lock')) $i.Error
+Assert-Case 'silent install: no activity opened' (@($script:adbCalls | Where-Object { $_ -match 'am start' }).Count -eq 0 -and @($script:cmdCalls) -contains 'start')
+Assert-Case 'silent install: no downgrade flag, no mode change, no tcpip' (@($script:adbCalls | Where-Object { $_ -match '^install .*-d' }).Count -eq 0 -and @($script:cmdCalls | Where-Object { $_ -match '^(setmode|forceclassic)' }).Count -eq 0)
+
+# The worker step against a fake headset.
+$global:ADBAutoEnablePackageName = 'eu.project_simple.adbautoenable'
+$global:Companion_auto_update_mode = 'install_update'; $global:ADBAutoEnableOffered = $false
+$script:dev = @{}
+function Reset-FakeHeadset([int]$Code, [bool]$Ae = $false, [string]$Owner = 'ours') {
+    $script:kv = @{}; Reset-CompanionMemo; Reset-InstallFakes
+    $script:dev = @{ Code = $Code; Ae = $Ae; Owner = $Owner; Voice = $false; Broken = $false; Serial = 'SER1' }
+    $script:memo = @{}
+}
+function Get-ApkManifestInfo { param([string]$Path) return [PSCustomObject]@{ VersionCode = 23; VersionName = '1.8.0' } }
+function Resolve-HeadsetAdbDevice { param($Headset, [string]$adb) return [PSCustomObject]@{ DeviceId = '10.0.0.3:5555'; ConnectionType = 'WiFi' } }
+function Test-UnknownIp { param($Ip) return $false }
+function Test-HeadsetVoiceLive { param([int]$HeadsetId) return $script:dev.Voice }
+function Get-CompanionOwnership { param([string]$IP) return @{ State = $script:dev.Owner; ReportUrl = ''; Version = ''; VersionCode = 0; Reason = '' } }
+function Invoke-AdbCmd {
+    param($Device, [string]$Command, [switch]$ShellScript, [string]$adb, [int]$TimeoutSeconds = 0, [switch]$SilentOnFail)
+    [void]$script:adbCalls.Add($Command)
+    if ($Command -match 'VRHM_SERIAL') {
+        $o = @("VRHM_SERIAL=$($script:dev.Serial)", 'VRHM_BOOT=1', 'package:android')
+        if ($script:dev.Code) { $o += "package:$($global:CompanionPackageName)", "versionCode=$($script:dev.Code) minSdk=29", 'versionName=1.x' }
+        if ($script:dev.Ae) { $o += "package:$($global:ADBAutoEnablePackageName)" }
+        return ($o + 'VRHM_END')
+    }
+    if ($Command -like 'install *') { if ($script:dev.Broken) { return @('Failure [INSTALL_FAILED]') }; $script:dev.Code = 23; return @('Success') }
+    if ($Command -match '^uninstall ') { $script:dev.Ae = $false; return @('Success') }
+    if ($Command -match 'UPDATE_DONE') { return @('UPDATE_DONE') }
+    return @('ok')
+}
+$hs = [PSCustomObject]@{ ID = 3; Name = 'T3'; IPAddress = '10.0.0.3'; SerialNumber = 'SER1' }
+function Step([bool]$Online = $true, [string]$Hold = '') { return (Update-HeadsetCompanion -Headset $hs -Online $Online -Hold $Hold -Memo $script:memo) }
+function Get-Installs { return @($script:adbCalls | Where-Object { $_ -like 'install *' }).Count }
+
+Reset-FakeHeadset 0
+Assert-Case 'worker: missing -> installed, state ok' ((Step) -eq 'install' -and (Get-CompanionUpdateSummary -HeadsetId 3).state -eq 'ok' -and $script:dev.Code -eq 23)
+Reset-FakeHeadset 18
+Assert-Case 'worker: older -> updated in place, no activity' ((Step) -eq 'update' -and (Get-Installs) -eq 1 -and @($script:adbCalls | Where-Object { $_ -match 'am start ' }).Count -eq 0)
+Assert-Case 'worker: not due again right away' ((Step) -eq '')
+Reset-FakeHeadset 99
+Assert-Case 'worker: newer build left alone' ((Step) -eq 'none' -and (Get-Installs) -eq 0)
+Reset-FakeHeadset 18 $false 'foreign'
+Assert-Case 'worker: foreign -> blocked, nothing sent' ((Step) -eq 'blocked' -and (Get-Installs) -eq 0 -and (Get-CompanionUpdateSummary -HeadsetId 3).state -eq 'blocked')
+Request-HeadsetCompanionUpdate -HeadsetId 3 -Reason 'adopted'; $script:dev.Owner = 'ours'
+$script:memo['3'].ReqAt = [datetime]::MinValue
+Assert-Case 'worker: adopted -> updated at once, request gone' ((Step) -eq 'update' -and -not (Get-DbKeyValue -Key 'companion_update_request_3'))
+Reset-FakeHeadset 18; [void](Set-HeadsetCompanionAutoUpdate -HeadsetId 3 -Enabled $false)
+Assert-Case 'worker: opted out -> no adb call' ((Step) -eq 'off' -and $script:adbCalls.Count -eq 0)
+Reset-FakeHeadset 18; $script:dev.Voice = $true
+Assert-Case 'worker: PTT live -> waits' ((Step) -eq 'wait' -and (Get-Installs) -eq 0 -and (Get-CompanionUpdateSummary -HeadsetId 3).text -match 'voice')
+Reset-FakeHeadset 18; $script:dev.Serial = 'OTHER'
+Assert-Case 'worker: another headset at that address -> nothing' ((Step) -eq 'other headset' -and (Get-Installs) -eq 0)
+Reset-FakeHeadset 18; [void](Step -Online $false)
+Assert-Case 'worker: offline -> no adb call' ($script:adbCalls.Count -eq 0)
+Reset-FakeHeadset 23 $true
+Assert-Case 'worker: ADB Auto Enable removed once the Companion answers' ((Step) -eq 'remove_autoenable' -and -not $script:dev.Ae)
+Reset-FakeHeadset 0 $true
+Assert-Case 'worker: ADB Auto Enable kept until the Companion is there' ((Step) -eq 'install' -and $script:dev.Ae)
+$script:memo['3'].NextAt = [datetime]::MinValue
+Assert-Case 'worker: ... then removed on the next step' ((Step) -eq 'remove_autoenable' -and -not $script:dev.Ae)
+
+Reset-FakeHeadset 18; $script:dev.Broken = $true
+$r1 = Step; $s1 = (Get-CompanionUpdateState -HeadsetId 3)
+$wait1 = ((ConvertTo-CompanionUtc -Text $s1.nextAt) - [datetime]::UtcNow).TotalMinutes
+$script:memo['3'].NextAt = [datetime]::MinValue
+Assert-Case 'worker: failure -> retry in 2 min, not before' ($r1 -eq 'error' -and $s1.state -eq 'retry' -and $wait1 -gt 1.5 -and $wait1 -le 2 -and (Step) -eq 'wait' -and (Get-Installs) -eq 1)
+foreach ($n in 2, 3) {
+    $row = Get-CompanionUpdateState -HeadsetId 3; $row.nextAt = [datetime]::UtcNow.AddMinutes(-1).ToString('o'); Set-DbKeyValue -Key 'companion_update_3' -Value $row
+    $script:memo['3'].NextAt = [datetime]::MinValue; [void](Step)
+}
+$s3 = Get-CompanionUpdateSummary -HeadsetId 3
+$script:memo = @{}
+Assert-Case 'worker: 3 failures -> failed, no 4th install' ($s3.state -eq 'failed' -and $s3.failures -eq 3 -and (Step) -eq 'failed' -and (Get-Installs) -eq 3 -and $s3.reason -match 'INSTALL_FAILED')
+$script:dev.Broken = $false; [void](Set-HeadsetCompanionAutoUpdate -HeadsetId 3 -Enabled $true); $script:memo = @{}
+Assert-Case 'worker: switch on again -> failures forgotten, updated' ((Step) -eq 'update')
+Remove-HeadsetCompanionUpdateData -HeadsetId 3
+Assert-Case 'removed headset: no row left' (@($script:kv.Keys | Where-Object { $_ -match '^companion_(auto_)?update.*_3$' }).Count -eq 0)
 Remove-Item -LiteralPath $tmpApk -Force -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ auto-approve (T4.2)

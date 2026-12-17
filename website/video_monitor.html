@@ -485,6 +485,42 @@
     .black-overlay button:disabled { opacity: 0.6; cursor: wait; }
     .cell.capture-black:not(.no-stream) .black-overlay { display: flex; }
 
+    /* Companion attached to another VRHM server (ADR-0054): slim notice at the bottom of a live tile.
+       The chips and the talk button move up to leave it the place. */
+    .foreign-notice {
+      position: absolute;
+      left: 50%; bottom: 8px;
+      transform: translateX(-50%);
+      z-index: 30;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      max-width: 72%;
+      padding: 4px 10px;
+      border-radius: 10px;
+      background: rgba(0,0,0,0.82);
+      border: 1px solid rgba(245,158,11,0.65);
+      color: #fcd34d;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .foreign-notice button {
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 3px 12px;
+      border-radius: 14px;
+      border: 1px solid rgba(245,158,11,0.7);
+      background: rgba(245,158,11,0.25);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .foreign-notice button:hover { background: rgba(245,158,11,0.5); }
+    .foreign-notice button:disabled { opacity: 0.6; cursor: wait; }
+    .cell.companion-foreign:not(.no-stream):not(.capture-black) .foreign-notice { display: flex; }
+    .cell.companion-foreign:not(.no-stream):not(.capture-black) .cell-bottom { bottom: 48px; }
+    .status-hidden.timer-hidden .foreign-notice { display: none !important; }   /* wall view without overlays */
+
     /* Local-only capture mode banner */
     .local-mode-banner {
       display: flex;
@@ -1218,6 +1254,8 @@
         }
         return;
       }
+      var adoptBtn = e.target.closest('[data-adopt]');
+      if (adoptBtn) { e.stopPropagation(); adoptCompanion(adoptBtn); return; }
       var launchBtn = e.target.closest('.launch-app-btn');
       if (launchBtn) { openLaunchModal(launchBtn.dataset.launchApp); return; }
       var setBtn = e.target.closest('[data-settings-headset]');
@@ -1233,6 +1271,22 @@
       var castBtn = e.target.closest('.cast-btn');
       if (castBtn) { e.stopPropagation(); openCastPanel(castBtn); }
     });
+
+    // "Adopt" of the foreign Companion notice: same action as the headset settings (Connectivity).
+    function adoptCompanion(btn) {
+      if (!confirm('Attach the VRHM Companion of this headset to THIS server? The other VRHM server stops receiving its data. The app is then updated in the background.')) return;
+      var label = btn.textContent;
+      btn.disabled = true; btn.textContent = '...';
+      fetch('/api/headset-companion-reattach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: parseInt(btn.dataset.adopt, 10) })
+      })
+        .then(function(r) { return r.json().catch(function() { return {}; }); })
+        .then(function(j) { if (!j.ok) alert('Adopt failed: ' + (j.error || 'unknown error')); return pollHeadsetsStatus(); })
+        .catch(function(err) { alert('Adopt failed: ' + err); })
+        .then(function() { btn.disabled = false; btn.textContent = label; });
+    }
 
     // "Reset headset interface" (black capture warning): same action as the DIAG page, restarts the
     // Meta shell of the headset. The warning clears by itself once the picture is back.
@@ -1262,6 +1316,9 @@
               scrcpy:     item.scrcpy,
               starting:   !!item.scrcpy_starting && !item.scrcpy,
               black:      !!item.capture_black,
+              foreign:    item.companion_notice || '',
+              foreignUrl: item.companion_owner_url || '',
+              adoptLabel: item.companion_adopt_label || 'Adopt',
               adb:        item.adb,
               record:     !!item.record,
               runningApp: item.running_app || '',
@@ -1388,6 +1445,16 @@
         // tile or already the expanded cell waiting for its first picture.
         cell.classList.toggle('starting',  !!stat.starting && !streaming);
         cell.classList.toggle('capture-black', !!stat.black && streaming);
+        cell.classList.toggle('companion-foreign', !!stat.foreign);
+        if (stat.foreign) {
+          var fn = cell.querySelector('.foreign-notice');
+          if (fn) {
+            fn.title = stat.foreignUrl;
+            fn.querySelector('span').textContent = stat.foreign;
+            var ab = fn.querySelector('button');
+            if (!ab.disabled) ab.textContent = stat.adoptLabel;
+          }
+        }
         if (wasStream !== streaming) scaleNeeded = true;
         cell.classList.toggle('no-stream', !streaming);
         if (!streaming) cell.style.width = ''; // clear layout width for compact offline tile
@@ -1936,6 +2003,7 @@
         '</button>' +
         '<div class="offline-overlay">OFFLINE</div>' +
         '<div class="starting-overlay"><span class="spin"></span>Capture starting...</div>' +
+        '<div class="foreign-notice"><span></span><button type="button" data-adopt="' + id + '">Adopt</button></div>' +
         '<div class="black-overlay"><span>Screen capture is not working properly, please restart the headset interface.</span>' +
           '<button type="button" data-reset-ui="' + id + '">Reset headset interface</button>' +
           '<button type="button" data-reboot-ui="' + id + '">Reboot headset</button></div>';

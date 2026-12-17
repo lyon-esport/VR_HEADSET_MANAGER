@@ -54,7 +54,7 @@ The result of an action appears on the line under the table for a minute instead
 
 | Key | Opens |
 |---|---|
-| **H** Headsets | Scan the network, add by IP, edit or remove a headset, enable WiFi ADB, add the USB headset, discovered devices (`8`), install the ADB auto-enable app (`9`) |
+| **H** Headsets | Scan the network, add by IP, edit or remove a headset, enable WiFi ADB, add the USB headset, discovered devices (`8`), install the VRHM Companion (`C`) |
 | **D** Discovered | Headsets found on the network and waiting for a decision — *only shown when there are some*. Add or forget them |
 | **A** Apps | Launch an app on a headset |
 | **S** Auto-cast | Every headset with its auto-restart switch — type an ID to toggle it |

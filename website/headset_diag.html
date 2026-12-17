@@ -233,8 +233,8 @@
             <button class="dg-btn" type="button" id="btn-tls-enable" data-confirm="Turn Wireless debugging on for this headset?">Enable on headset</button>
             <button class="dg-btn" type="button" id="btn-tls-disable">Disable on headset</button>
             <button class="dg-btn" type="button" id="btn-tls-connect" disabled>Connect to mDNS port</button>
-            <button class="dg-btn" type="button" id="btn-ae-install" data-confirm="Install the ADB auto-enable app on this headset (grants permissions, enables its accessibility service, may run adb tcpip)?">Install ADB auto-enable app</button>
-            <button class="dg-btn" type="button" id="btn-ae-uninstall" data-confirm="Uninstall the ADB auto-enable app from this headset? Wireless debugging will no longer be re-enabled at boot.">Uninstall app</button>
+            <button class="dg-btn" type="button" id="btn-ae-install" hidden data-confirm="Install the ADB auto-enable app on this headset (grants permissions, enables its accessibility service, may run adb tcpip)?">Install ADB auto-enable app</button>
+            <button class="dg-btn" type="button" id="btn-ae-uninstall" hidden data-confirm="Uninstall the ADB auto-enable app from this headset? Wireless debugging will no longer be re-enabled at boot.">Uninstall ADB auto-enable app</button>
           </div>
           <div id="tls-result" class="dg-muted"></div>
         </div>
@@ -640,11 +640,13 @@
               : '',
           kv('Wireless debugging', res.data.Enabled ? badge('on', 'good') : badge('off', '')),
           kv('mDNS connect port', res.data.MdnsPort ? esc(res.data.MdnsPort) : '<span class="dg-muted">not advertised</span>'),
-          kv('Auto-enable app', res.data.AutoEnableInstalled === true ? badge('installed', 'good') : (res.data.AutoEnableInstalled === false ? badge('not installed', '') : '<span class="dg-muted">unknown</span>'))
+          kv('ADB auto-enable app (replaced by the VRHM Companion)', res.data.AutoEnableInstalled === true ? badge('installed', 'good') : (res.data.AutoEnableInstalled === false ? badge('not installed', '') : '<span class="dg-muted">unknown</span>'))
         ]);
         $('btn-tls-connect').disabled = !res.data.MdnsPort;
         $('btn-ae-install').textContent = res.data.AutoEnableInstalled === true ? 'Reinstall ADB auto-enable app' : 'Install ADB auto-enable app';
-        $('btn-ae-uninstall').disabled = res.data.AutoEnableInstalled === false;
+        // Retired (ADR-0054): install only when apk.adbAutoEnableOffered is on, uninstall only when present.
+        $('btn-ae-install').hidden = !res.data.AutoEnableOffered;
+        $('btn-ae-uninstall').hidden = res.data.AutoEnableInstalled !== true;
       });
     }
 

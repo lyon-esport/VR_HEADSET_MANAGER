@@ -187,7 +187,8 @@ function Invoke-RouteInstalladbwifiapk {
 }
 
 # API: POST /api/installadbautoenable  body (optional): {"id":<headsetId>}  - installs and configures
-# the ADB auto-enable app (S10-6). With an id it acts on that headset over its own ADB link; without
+# the ADB auto-enable app (S10-6). Retired (ADR-0054): answers ok=false unless apk.adbAutoEnableOffered is
+# on, use /api/installvrhmcompanion. With an id it acts on that headset over its own ADB link; without
 # one, on the USB-cabled headset. Mirrors /api/installvrhmcompanion (ADR-0043 per-headset targeting).
 function Invoke-RouteInstalladbautoenable {
     # POST /api/installadbautoenable
@@ -201,6 +202,10 @@ function Invoke-RouteInstalladbautoenable {
             $body = Read-RequestBody -Request $request -Response $response -MaxBytes 4096
             if ($body) { $json = $body | ConvertFrom-Json; [void][int]::TryParse([string]$json.id, [ref]$hsId) }
         } catch {}
+        if (-not $global:ADBAutoEnableOffered) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$msg.AdbWifi.AutoEnableRetired }
+            return
+        }
         $r = Resolve-AdbToolsRouteDevice -Id $hsId
         if (-not $r.Ok) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = $r.Error }
@@ -273,6 +278,8 @@ function Invoke-RouteInstallvrhmcompanion {
             # which re-enumerates the USB transport. A WiFi target needs no claim.
             if ($r.Usb) { Set-UsbBusy -Seconds 180; $claimed = $true }
             $res = Install-VrhmCompanion -Device $r.Device -adb $adbPath
+            # The worker reads the headset again: clears an earlier failure badge, removes ADB Auto Enable.
+            if ($hsId -gt 0 -and $res.Ok) { Request-HeadsetCompanionUpdate -HeadsetId $hsId -Reason 'installed by hand' }
             Send-JsonResponse -Response $response -Body @{
                 ok          = [bool]$res.Ok
                 model       = [string]$r.Model
@@ -367,6 +374,28 @@ function Invoke-RouteHeadsetcompanionreattach {
         Close-HttpResponse -Response $response
     }
     return
+}
+
+# API: POST /api/headset-companion-autoupdate  body: {"id":<headsetId>,"enabled":bool}  - switches the
+# automatic install / update of the Companion for one headset (ADR-0054). Database only, the VRMonitor
+# worker applies it within seconds.
+function Invoke-RouteHeadsetcompanionautoupdate {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = (Read-RequestBody -Request $request -Response $response -MaxBytes 4096) | ConvertFrom-Json
+        $hid = 0
+        [void][int]::TryParse([string]$json.id, [ref]$hid)
+        if ($hid -le 0 -or $json.enabled -isnot [bool]) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id and enabled required' }; return }
+        if (-not (@(Get-KnownHeadsetsCached) | Where-Object { [int]$_.ID -eq $hid })) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'unknown headset' }; return }
+        $ok = Set-HeadsetCompanionAutoUpdate -HeadsetId $hid -Enabled $json.enabled
+        Send-JsonResponse -Response $response -Body @{ ok = $ok; id = $hid; enabled = (Get-HeadsetCompanionAutoUpdate -HeadsetId $hid) }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' }
+    } finally {
+        Close-HttpResponse -Response $response
+    }
 }
 
 # API: GET /api/headset-companion-approve?id=<n>  and  POST /api/headset-companion-approve

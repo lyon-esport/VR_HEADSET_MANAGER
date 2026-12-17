@@ -13,7 +13,7 @@
          the defaults served by /api/config/defaults, including the "both off" case.
       3. /api/headsets-status carries adb_wifi_mode.
       4. /api/usbdeviceinfo carries autoEnableInstalled.
-      5. POST /api/installadbautoenable without a USB headset answers {ok:false} and the USB-busy
+      5. POST /api/installadbautoenable (retired, ADR-0054) answers {ok:false} and the USB-busy
          claim is shrunk again (the route must not leave the watcher blocked for 180 s).
       6. (needs hardware, SKIP otherwise) a headset reachable only over TLS: status green,
          adb_wifi_mode = TLS, a DIAG firmware section answers. Name it with
@@ -152,9 +152,10 @@ Invoke-RegressionTest -Name '/api/usbdeviceinfo carries autoEnableInstalled' -Te
     Assert-True ($r.Json.PSObject.Properties['autoEnableInstalled']) 'the autoEnableInstalled field exists'
 }
 
-Invoke-RegressionTest -Name 'POST /api/installadbautoenable with no USB headset answers ok:false and frees the USB claim' -Test {
+Invoke-RegressionTest -Name 'POST /api/installadbautoenable (retired) answers ok:false and frees the USB claim' -Test {
     $det = Invoke-VrmApi -Path '/api/usbdeviceinfo'
-    if ($det.Json.found) { Skip-Test 'a USB headset is cabled: this route would really install the app' }
+    # Retired (ADR-0054): refused by default. Only apk.adbAutoEnableOffered = true would really install it.
+    if ($det.Json.found -and (Invoke-VrmApi -Path '/api/config').Json.apk.adbAutoEnableOffered) { Skip-Test 'a USB headset is cabled and the app is offered: this route would really install it' }
     $r = Invoke-VrmApi -Path '/api/installadbautoenable' -Method POST -Body @{} -TimeoutSec 60
     Add-TestEvidence ("HTTP {0} ok={1} error={2}" -f $r.StatusCode, $r.Json.ok, $r.Json.error)
     Assert-True ($r.Ok) 'the route answers'

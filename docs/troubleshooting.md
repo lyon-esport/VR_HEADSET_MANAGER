@@ -20,7 +20,7 @@ Increase verbosity in **Config → App Configuration → General** (`Logging.deb
 
 ### PING OK but ADB KO
 
-- ADB over WiFi is not (or no longer) enabled — classic WiFi ADB turns off at every headset reboot. Plug the headset in over USB for a few seconds (auto re-enable), and install the **ADB auto-enable app** so it comes back by itself: [Keeping WiFi ADB on after a reboot](connecting-headsets.md#keeping-wifi-adb-on-after-a-reboot).
+- ADB over WiFi is not (or no longer) enabled — classic WiFi ADB turns off at every headset reboot. Plug the headset in over USB for a few seconds (auto re-enable), and check that the **VRHM Companion app** is installed (VRHM does it automatically) so it comes back by itself: [Keeping WiFi ADB on after a reboot](connecting-headsets.md#keeping-wifi-adb-on-after-a-reboot).
 - With TLS (Wireless debugging), the headset must be on the **same network segment** as the PC: its announcements (mDNS) do not cross VLANs. On another VLAN, use classic WiFi ADB.
 - The ADB **authorization prompt** inside the headset was never accepted: put the headset on and accept "Allow USB debugging", ticking *Always allow*.
 

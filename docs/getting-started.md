@@ -39,7 +39,7 @@ The same dialog checks everything the headset needs and offers a button for each
 
 - **WiFi connection** — moves the headset onto the WiFi network configured on the server (the password never leaves the server)
 - **WiFi ADB** — enables ADB over WiFi now
-- **ADB WiFi app** / **ADB auto-enable app (TLS)** — small headset apps that turn wireless ADB back on after every reboot, so you do not need the cable again. See [Connecting headsets](connecting-headsets.md#keeping-wifi-adb-on-after-a-reboot).
+- **VRHM Companion app** — installed automatically on every registered headset; it turns wireless ADB back on after every reboot, so you do not need the cable again. See [Connecting headsets](connecting-headsets.md#keeping-wifi-adb-on-after-a-reboot).
 
 Once added, the headset gets its own card in **Headset Settings**:
 

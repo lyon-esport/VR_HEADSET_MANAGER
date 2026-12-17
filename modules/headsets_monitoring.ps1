@@ -721,6 +721,7 @@ function Start-VRMonitor {
         # Single optional runspace (not a per-device registry): @{PS;Runspace;Handle} or $null
         $discoveryRunspace = $null
         $companionRunspace = $null
+        $companionUpdateRunspace = $null
         $computerMonitorRunspace = $null
         $sharedState["_refresh_timer"] = $global:VRMonitor_refresh_timer
 
@@ -1468,6 +1469,62 @@ function Start-VRMonitor {
             }
         }
 
+        # Automatic install / update of the Companion app (ADR-0054, modules\companion_update.ps1). One
+        # runspace for all headsets: an install takes up to a minute and they run one at a time.
+        $companionUpdatePollBlock = {
+            param(
+                [string]$scriptPath,
+                [string]$configFilePath
+            )
+            # No host here: see $companionPollBlock (S5-5).
+            $global:PSDefaultParameterValues['Write-Host:InformationAction'] = 'Ignore'
+            $global:ScriptPath     = $scriptPath
+            $global:ConfigFilePath = $configFilePath
+            $modPath = Join-Path $scriptPath "modules"
+            # voice_*.ps1: an update waits for the end of a voice session of that headset.
+            foreach ($mod in @("logging.ps1","config_files_loader.ps1","utils.ps1","wifi_store.ps1","network_scanner.ps1","adb_transport.ps1","adb_wifi_modes.ps1","adb_telemetry.ps1","adb_apps.ps1","adb_device_settings.ps1","database.ps1","usb_manager.ps1","headset_diag.ps1","companion_api.ps1","voice_ptt.ps1","voice_conference.ps1","headsets_manager.ps1","companion_update.ps1")) {
+                $f = Join-Path $modPath $mod
+                if (Test-Path -LiteralPath $f) { . $f }
+            }
+            Get-Config -ConfigFilePath $configFilePath | Out-Null
+            $transFolder = Join-Path $scriptPath "modules\translations"
+            $transFile   = Join-Path $transFolder "$($global:SelectedLanguage).psd1"
+            if (-not (Test-Path -LiteralPath $transFile)) { $transFile = Join-Path $transFolder "en-US.psd1" }
+            if (Test-Path -LiteralPath $transFile) { $global:msg = Import-PowerShellDataFile -LiteralPath $transFile }
+            if (Get-Command Initialize-Database -ErrorAction SilentlyContinue) {
+                try { Initialize-Database -Role Worker | Out-Null } catch { }
+            }
+
+            $memo = @{}
+            try {
+            while ($true) {
+                if ($sharedState["_stop_all"]) { return }
+                try {
+                    try { if (Test-ConfigChanged -ConfigFilePath $configFilePath) { Get-Config -ConfigFilePath $configFilePath | Out-Null } } catch { }
+                    $hold = ''
+                    if ($sharedState["_benchmark_active"]) { $hold = 'a benchmark is running' }
+                    elseif (Test-UsbBusy) { $hold = 'USB is busy' }
+                    foreach ($h in @(Get-KnownHeadsets)) {
+                        if ($sharedState["_stop_all"]) { return }
+                        $live = if ($h.IPAddress) { $sharedState[[string]$h.IPAddress] } else { $null }
+                        $online = ($live -and [string]$live.ADBWifi -eq 'True')
+                        [void](Update-HeadsetCompanion -Headset $h -Online ([bool]$online) -Hold $hold -Memo $memo)
+                    }
+                } catch {
+                    Write-Log ("Companion update runspace: " + $_.Exception.Message) -Level WARNING
+                }
+                for ($s = 0; $s -lt 5; $s++) {
+                    Start-Sleep -Seconds 1
+                    if ($sharedState["_stop_all"]) { return }
+                }
+            }
+            } finally {
+                if (Get-Command Close-DbConnection -ErrorAction SilentlyContinue) {
+                    try { Close-DbConnection } catch { }
+                }
+            }
+        }
+
         # Computer monitoring (S3-2): the CPU/RAM/GPU/workload snapshot runs here, never on
         # the VRMonitor thread. It keeps a sampler (New-ComputerMonitorSampler) for its whole
         # life, so a sample is a few hundred ms with no sleep instead of 6-19 s. Schedule:
@@ -1755,6 +1812,18 @@ function Start-VRMonitor {
                     }
                     try { $companionRunspace.PS.Dispose() }       catch {}
                     try { $companionRunspace.Runspace.Dispose() } catch {}
+                }
+                if ($companionUpdateRunspace) {
+                    # An adb install cannot be interrupted cleanly: give it a moment, then let the end of
+                    # this process take the runspace (its install lock dies with the process).
+                    $companionDeadline = (Get-Date).AddSeconds(15)
+                    while (-not $companionUpdateRunspace.Handle.IsCompleted -and (Get-Date) -lt $companionDeadline) {
+                        Start-Sleep -Milliseconds 200
+                    }
+                    if ($companionUpdateRunspace.Handle.IsCompleted) {
+                        try { $companionUpdateRunspace.PS.Dispose() }       catch {}
+                        try { $companionUpdateRunspace.Runspace.Dispose() } catch {}
+                    }
                 }
                 try { Stop-ComputerMonitorRunspace -registry ([ref]$computerMonitorRunspace) -sharedState $sharedState } catch {}
                 # Release the job's own connection last, after every runspace it
@@ -2260,6 +2329,13 @@ function Start-VRMonitor {
                     # adds). Replies were already checked in Invoke-CompanionDiscovery (serial
                     # shape, claimed ip == UDP sender).
                     try {
+                        Sync-CompanionUpdateRunspace -registry ([ref]$companionUpdateRunspace) -sharedState $sharedState `
+                            -scriptPath $global:ScriptPath -configFilePath $global:ConfigFilePath `
+                            -pollBlock $companionUpdatePollBlock
+                    } catch {
+                        Write-Log ("Companion update runspace not started: " + $_.Exception.Message) -Level WARNING
+                    }
+                    try {
                         Sync-CompanionDiscoveryRunspace -registry ([ref]$companionRunspace) -sharedState $sharedState `
                             -scriptPath $global:ScriptPath -configFilePath $global:ConfigFilePath `
                             -pollBlock $companionPollBlock
@@ -2372,7 +2448,7 @@ function Start-VRMonitor {
                     # Drop the stream records and output every polling runspace piled up since
                     # the last slow tick (S5-5): nobody reads them, and nothing else bounds them.
                     Clear-RunspaceStreams -Entries (@($runspaceRegistry.Values) + @($kioskRunspaceRegistry.Values) +
-                        @($discoveryRunspace, $companionRunspace, $computerMonitorRunspace))
+                        @($discoveryRunspace, $companionRunspace, $companionUpdateRunspace, $computerMonitorRunspace))
 
                     # Database housekeeping - currently the battery-history retention
                     # window. Called on every slow tick but self-throttled to

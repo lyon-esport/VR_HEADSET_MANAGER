@@ -46,8 +46,15 @@ Location and package name of the bundled [oculus-wireless-adb](https://github.co
 | Key | Default | Description |
 |---|---|---|
 | `adbAutoEnableFolder` | `ADB Wireless activator` | Folder under `sources\` holding the ADB auto-enable app APK. Falls back to `adbWirelessActivatorFolder` when absent |
-| `adbAutoEnableApk` | `eu.project_simple.adbautoenable-3.0.0.apk` | APK file name installed by "Install ADB auto-enable app" (web Manage New Devices, console **H** then **9**). It restores Wireless debugging at every headset boot |
+| `adbAutoEnableApk` | `eu.project_simple.adbautoenable-3.0.0.apk` | APK file name of the retired ADB auto-enable app (replaced by the VRHM Companion) |
 | `adbAutoEnablePackageName` | `eu.project_simple.adbautoenable` | Android package name, used to detect whether the app is already installed on the headset |
+| `adbAutoEnableOffered` | `false` | `true` offers the retired ADB auto-enable app for install again and stops its automatic removal |
+
+### `companion`
+
+| Key | Default | Description |
+|---|---|---|
+| `auto_update_mode` | `install_update` | Automatic install / update of the VRHM Companion app on the registered headsets: `install_update`, `update` (only where it is already installed) or `off`. Each headset can be left out in its settings |
 
 ### `Logging`
 

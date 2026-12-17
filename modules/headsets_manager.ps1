@@ -593,6 +593,9 @@ function Set-HeadsetIdentity {
     $result.Name     = $owner.Name
     $result.Released = $released
 
+    # -AllowAdd = the operator registers this headset (again): check its Companion now (ADR-0054).
+    if ($AllowAdd -and (Get-Command Request-HeadsetCompanionUpdate -ErrorAction SilentlyContinue)) { Request-HeadsetCompanionUpdate -HeadsetId ([int]$owner.ID) -Reason 'registered' }
+
     if (-not $changed) {
         # No write, no HTML regeneration - this is the common case on a steady-state poll.
         $result.Action = 'unchanged'
@@ -683,6 +686,9 @@ function Add-Headset {
     # the per-headset copy of it moved into the database. Save-Headsets above has
     # already created the row, so the id exists to attach the favourites to.
     Initialize-HeadsetFavorites -headsetName $Name
+
+    # A registered headset gets the Companion of this server as soon as it is reachable (ADR-0054).
+    if (Get-Command Request-HeadsetCompanionUpdate -ErrorAction SilentlyContinue) { Request-HeadsetCompanionUpdate -HeadsetId $nextID -Reason 'registered' }
 } # OK
 
 
@@ -950,6 +956,10 @@ function Remove-Headset {
         # Stored companion ownership (which server it reports to), another app_kv row.
         if (Get-Command Remove-CompanionOwnerState -ErrorAction SilentlyContinue) {
             try { Remove-CompanionOwnerState -HeadsetId ([int]$headsetToRemove.ID) } catch { }
+        }
+        # Companion auto-update switch, state and pending request (ADR-0054), other app_kv rows.
+        if (Get-Command Remove-HeadsetCompanionUpdateData -ErrorAction SilentlyContinue) {
+            try { Remove-HeadsetCompanionUpdateData -HeadsetId ([int]$headsetToRemove.ID) } catch { }
         }
         # Companion boot ADB mode stamp: a re-added headset must count as new.
         if (Get-Command Remove-CompanionBootModeStamp -ErrorAction SilentlyContinue) {

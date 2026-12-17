@@ -271,6 +271,9 @@ function Get-Config {
     $global:ADBAutoEnableAPK = Join-Path -Path (Join-Path -Path $sourcesPath -ChildPath $autoEnableFolder) -ChildPath $autoEnableApk
     $global:ADBAutoEnablePackageName = if ($configContent.apk.adbAutoEnablePackageName) { [string]$configContent.apk.adbAutoEnablePackageName } else { "eu.project_simple.adbautoenable" }
 
+    # Retired (ADR-0054): the VRHM Companion replaces it. true offers its install again in the web UI and the console.
+    $global:ADBAutoEnableOffered = if ($null -ne $configContent.apk.adbAutoEnableOffered) { [bool]$configContent.apk.adbAutoEnableOffered } else { $false }
+
     # VRHM Companion app (ADR-0042). Null guards: a config.json written before it has no such keys.
     $companionFolder = if ($configContent.apk.companionFolder) { [string]$configContent.apk.companionFolder } else { "VRHM Companion" }
     $companionApk    = if ($configContent.apk.companionApk) { [string]$configContent.apk.companionApk } else { "VRHM-Companion.apk" }
@@ -300,6 +303,9 @@ function Get-Config {
     if ($compFullMin -lt 1) { $compFullMin = 1 }
     if ($compFullMin -gt 60) { $compFullMin = 60 }
     $global:Companion_full_resend_min = $compFullMin
+    # Automatic install / update of the Companion on the headsets (ADR-0054): off, update, install_update (default).
+    $compAutoMode = ([string]$configContent.companion.auto_update_mode).Trim().ToLowerInvariant()
+    $global:Companion_auto_update_mode = if ($compAutoMode -in @('off', 'update', 'install_update')) { $compAutoMode } else { 'install_update' }
     $global:Companion_probe_overrides = if ($null -ne $configContent.companion.probe_overrides) { $configContent.companion.probe_overrides } else { $null }
 
     # Push to talk (modules\voice_ptt.ps1, docs\voice-ptt.md). Every value has a default so a

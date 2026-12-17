@@ -47,21 +47,38 @@ Classic WiFi ADB is switched off by the headset at every reboot. Three ways to a
 
 | Option | How | Notes |
 |---|---|---|
-| **ADB auto-enable app (TLS)** — recommended | *Manage New Devices → ADB auto-enable app → Install* (console: **H** then **9**) | VRHM installs the app and grants it every permission it needs; Wireless debugging (TLS mode) then comes back on by itself at every boot. Meta Quest only (see below). |
+| **VRHM Companion app** — recommended | Automatic | VRHM installs it on every registered headset and keeps it up to date, in the background, even while a game runs. It turns WiFi ADB back on at every boot and reports battery, temperature and apps. See [below](#vrhm-companion-automatic-install-and-update). |
 | **ADB WiFi app** (oculus-wireless-adb) | *Manage New Devices → ADB WiFi app → Install* | Re-enables classic WiFi ADB from inside the headset. Meta Quest only. |
 | **[VRHM ADB WiFi app](android-adb-wifi.md)** | Build/install from `android_adb_wifi/` | Our own app: classic WiFi ADB on launch or at headset startup. |
 
 Without any of them, plugging the headset into the VRHM PC for a few seconds is enough.
+
+### VRHM Companion: automatic install and update
+
+As soon as a registered headset is reachable (USB or WiFi), VRHM compares its Companion app with the one bundled with this server: missing = installed, older = updated, newer = left alone. Nothing opens on the headset and the running game goes on. The update waits for the end of a push-to-talk session with that headset. After 3 failures VRHM stops trying that version and shows "failed" on the headset card.
+
+- **All headsets:** App Configuration 
+→
+ ADB 
+→
+ *Companion auto-install / update* (Install + update, Update only, Off).
+- **One headset:** headset settings 
+→
+ Connectivity 
+→
+ *Auto-update Companion* (console: headset panel, key **V**).
+- **Companion attached to another VRHM server:** it is never touched. A notice with an **Adopt** button appears at the bottom of its capture tile and in its Connectivity tab (console: key **C**). Adopting attaches it to this server and updates it.
+- **ADB Auto Enable** (the former helper app) is no longer installed. VRHM removes it from a headset once the Companion works there.
 
 ## WiFi ADB modes: classic and TLS
 
 VRHM supports both WiFi modes and uses whichever answers:
 
 - **Classic** — the long-standing `adb tcpip` mode on a fixed port (`ADB.adbPort_default`, 5555). Fast to connect, but lost at every reboot unless a helper app turns it back on.
-- **TLS (Wireless debugging)** — Android's encrypted mode. The port changes at every restart, so VRHM finds the headset by its **serial number** in the network announcements (mDNS) — no IP needed. With the ADB auto-enable app it survives reboots.
+- **TLS (Wireless debugging)** — Android's encrypted mode. The port changes at every restart, so VRHM finds the headset by its **serial number** in the network announcements (mDNS) — no IP needed. With the VRHM Companion app it survives reboots.
 
 > [!NOTE]
-> **PICO headsets cannot use TLS.** Their firmware lacks the *allow wireless debugging on this network* dialog, so Wireless debugging switches itself off within a second. VRHM knows it: a PICO always stays on classic WiFi ADB, is never switched to TLS, and the ADB auto-enable app is refused on it. After a reboot, plug a PICO in over USB for a few seconds to bring WiFi ADB back.
+> **PICO headsets cannot use TLS.** Their firmware lacks the *allow wireless debugging on this network* dialog, so Wireless debugging switches itself off within a second. VRHM knows it: a PICO always stays on classic WiFi ADB and is never switched to TLS. After a reboot, plug a PICO in over USB for a few seconds to bring WiFi ADB back.
 
 Three settings in **App Configuration → ADB** (or console **C → A**) control them:
 

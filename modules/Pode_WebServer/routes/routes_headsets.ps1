@@ -521,6 +521,9 @@ function Invoke-RouteHeadsetSettings {
             if (Get-Command Test-HeadsetTlsCapable -ErrorAction SilentlyContinue) { $tlsOk = Test-HeadsetTlsCapable -Headset $headset }
         } catch {}
 
+        # Automatic Companion update (ADR-0054): switch, fleet mode and last state (no ADB).
+        $compUpdate = Get-CompanionUpdateSummary -HeadsetId ([int]$headset.ID)
+
         # Companion ownership (which server it reports to) and version state, from stored data (no ADB).
         $compOwner = $null; $compVerState = 'ok'
         try {
@@ -573,6 +576,7 @@ function Invoke-RouteHeadsetSettings {
             companionCap     = $compCap
             companionOwner   = $compOwner
             companionVersionState = $compVerState
+            companionUpdate  = $compUpdate
             tlsSupported     = $tlsOk
             keepAwake        = $kaWish
             keepAwakeStored  = $kaStored
@@ -585,7 +589,7 @@ function Invoke-RouteHeadsetSettings {
                 ok = $false; error = $_.Exception.Message
                 infoSource = $infoSrc; infoSourceGlobal = $infoSrcGlobal; companionInstalled = $ci
                 companionCap = $compCap; tlsSupported = $tlsOk
-                companionOwner = $compOwner; companionVersionState = $compVerState
+                companionOwner = $compOwner; companionVersionState = $compVerState; companionUpdate = $compUpdate
                 keepAwake = $kaWish; keepAwakeStored = $kaStored; keepAwakeApplied = $kaApplied
                 voiceEnabled = $voiceOn
             }
@@ -959,7 +963,14 @@ function Invoke-RouteHeadsetsStatus {
                 $cs   = if (Get-Command Get-CompanionPushSummary -ErrorAction SilentlyContinue) { Get-CompanionPushSummary -HeadsetId ([int]$h.ID) } else { @{} }
                 $pw = if (Get-Command Get-CompanionPowerDisplay -ErrorAction SilentlyContinue) { Get-CompanionPowerDisplay -HeadsetId ([int]$h.ID) } else { @{} }
                 $accessories = Get-HeadsetAccessories -HeadsetId ([int]$h.ID)
+                $owner = Get-CompanionOwnerState -HeadsetId ([int]$h.ID)
                 @{
+                    # Automatic Companion update (ADR-0054) and the server the Companion reports to.
+                    companion_update      = (Get-CompanionUpdateSummary -HeadsetId ([int]$h.ID))
+                    companion_owner       = $(if ($owner) { [string]$owner.state } else { '' })
+                    companion_owner_url   = $(if ($owner) { [string]$owner.reportUrl } else { '' })
+                    companion_notice      = $(if ($owner -and [string]$owner.state -eq 'foreign') { (Get-CompanionText -Key 'TileForeign' -Fallback 'Companion attached to another VRHM server') } else { '' })
+                    companion_adopt_label = (Get-CompanionText -Key 'Adopt' -Fallback 'Adopt')
                     plugged                      = $pw.plugged
                     batt_status          = $pw.batt_status
                     charge_counter_mah   = $pw.charge_counter_mah

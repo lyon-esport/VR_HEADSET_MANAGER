@@ -676,6 +676,12 @@ function Install-AdbAutoEnableApk {
         Write-Log ($msg.AdbWifi.AutoEnableStep -f $Name, $Detail) -Level $lvl
     }
 
+    # Retired in favour of the VRHM Companion (ADR-0054); the app stays in the repository.
+    if (-not $global:ADBAutoEnableOffered) {
+        $result.Error = $msg.AdbWifi.AutoEnableRetired
+        Write-Log $result.Error -Level WARNING
+        return $result
+    }
     if (-not (Test-Path -LiteralPath $adb)) {
         $result.Error = ($msg.ADBNotFound -f $global:adbFolder)
         Write-Log $result.Error -Level ERROR

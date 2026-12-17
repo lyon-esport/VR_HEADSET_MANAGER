@@ -1066,7 +1066,7 @@
         { path: 'ADB.adbPort_default', label: 'Classic WiFi ADB port', type: 'number', min: 1, max: 65535,
           desc: 'TCP port of classic WiFi ADB connections. Usually 5555.' },
         { path: 'ADB.wifi_tls_enabled', label: 'Search ADB over TLS (Wireless debugging)', type: 'boolean',
-          desc: 'Look for headsets that advertise ADB over TLS (Wireless debugging, random port found through mDNS). This mode survives a reboot when the headset runs the auto-enable app. The PC must have been authorised once over USB (Always allow). Takes effect on the next monitor cycle, no restart.' },
+          desc: 'Look for headsets that advertise ADB over TLS (Wireless debugging, random port found through mDNS). This mode survives a reboot when the headset runs the VRHM Companion app. The PC must have been authorised once over USB (Always allow). Takes effect on the next monitor cycle, no restart.' },
         { path: 'ADB.wifi_preferred_mode', label: 'Preferred WiFi ADB mode', type: 'select',
           options: [{value:'tls',label:'TLS (Wireless debugging)'},{value:'classic',label:'Classic (tcpip)'}],
           desc: 'Default: TLS. A headset reachable only in the other mode is switched to the preferred one (classic is enabled on the port above, or Wireless debugging is turned on), then screen casting and every ADB request use it; the other mode stays the automatic fallback, and is kept when the preferred one cannot be enabled. A running capture moves according to the USB switch mode (stable: never while recording). Only one mode enabled above = nothing is switched. Takes effect on the next monitor cycle, no restart.' },
@@ -1075,6 +1075,9 @@
         { path: 'ADB.info_source', label: 'Preferred information source', type: 'select',
           options: [{value:'companion',label:'VRHM Companion (the headset app pushes them)'},{value:'adb',label:'ADB (VRHM polls battery/temperature/apps)'}],
           desc: 'Where VRHM gets each headset\'s battery, temperature, controllers and installed apps. VRHM Companion (default): the companion app on the headset pushes them within ~1 s, and VRHM stops the per-cycle ADB telemetry reads for that headset. A headset WITHOUT the companion app (so no push) automatically falls back to ADB - nothing to configure. ADB: VRHM always reads them over ADB every cycle, in the transport chosen by "Preferred WiFi ADB mode" above (TLS or Classic on the port above). This is the fleet default - each headset card can override it. Takes effect on the next monitor cycle, no restart.' },
+        { path: 'companion.auto_update_mode', label: 'Companion auto-install / update', type: 'select',
+          options: [{value:'install_update',label:'Install + update (default)'},{value:'update',label:'Update only'},{value:'off',label:'Off'}],
+          desc: 'Keeps the VRHM Companion app of every registered headset at the version of this server. Install + update: also installs it where it is missing. It works in the background while a game runs, waits for the end of a voice session, never downgrades a newer app and never touches a Companion attached to another VRHM server. Each headset can be left out with "Auto-update Companion" in its settings (Connectivity). Takes effect on the next monitor cycle, no restart.' },
         { path: 'companion.telemetry_stale_sec', label: 'Companion telemetry timeout', type: 'number', min: 6, max: 3600, unit: 'seconds',
           desc: 'When a headset using the Companion information source has pushed nothing for this long, VRHM resumes polling it over ADB. Keep it above the report interval. Takes effect on the next monitor cycle, no restart.' },
         { path: 'companion.report_interval_sec', label: 'Companion report interval', type: 'number', min: 1, max: 600, unit: 'seconds',
@@ -1329,7 +1332,8 @@
       { path: 'apk.adbWirelessActivatorPackageName', label: 'APK Package Name' },
       { path: 'apk.adbAutoEnableFolder',            label: 'Auto-enable APK Source Folder' },
       { path: 'apk.adbAutoEnableApk',               label: 'Auto-enable APK File Name' },
-      { path: 'apk.adbAutoEnablePackageName',       label: 'Auto-enable APK Package Name' }
+      { path: 'apk.adbAutoEnablePackageName',       label: 'Auto-enable APK Package Name' },
+      { path: 'apk.adbAutoEnableOffered',           label: 'Auto-enable app offered for install' }
     ];
 
     // Renders a "<Label> / installed version / check-for-update / update" row,

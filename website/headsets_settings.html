@@ -117,6 +117,13 @@
     .dot-blue   { background: var(--scrcpy-ok); }
     .dot-grey   { background: #333; }
 
+    /* Automatic Companion update (ADR-0054): one line under the card header, only when there is something to say */
+    .comp-upd { display: none; padding: 4px 14px; font-size: 11px; font-weight: 600; border-top: 1px solid var(--card-border); color: var(--muted); }
+    .comp-upd.show { display: block; }
+    .comp-upd.updating { color: #3b82f6; }
+    .comp-upd.waiting, .comp-upd.retry, .comp-upd.blocked { color: #f59e0b; }
+    .comp-upd.failed { color: #ef4444; }
+
     /* Card body */
     .card-body {
       padding: 12px 14px;
@@ -1212,12 +1219,19 @@
               <span id="adv-companion-chip" style="font-size:.72rem;white-space:nowrap;flex-shrink:0;"></span>
             </div>
             <div class="adv-field adv-field-col" id="adv-companion-notice" style="width:100%;display:none;font-size:.8rem;"></div>
+            <div class="adv-field" id="adv-compupd-row">
+              <label title="On (default): this server installs the VRHM Companion app on this headset when it is missing and updates it when it is older than the bundled version, in the background, without touching the running app. Off: this headset is left alone.">Auto-update Companion</label>
+              <button class="toggle-btn" id="adv-compupd-toggle" style="font-size:.8rem;">
+                <span id="adv-compupd-label">--</span>
+              </button>
+              <span class="adv-note" id="adv-compupd-note"></span>
+            </div>
             <div class="adv-field adv-field-col" style="width:100%">
               <label title="The VRHM Companion can click 'Allow' on the headset's 'Allow debugging?' popup by itself, but only for the computers whose adb key is listed here. Needs the companion app on the headset.">Debugging auto-approve</label>
               <div id="adv-approve-body" style="width:100%;font-size:.8rem;"></div>
             </div>
             <div class="adv-field adv-field-col" style="width:100%">
-              <label title="Headset-side helper apps that re-enable ADB after a reboot. Acts on THIS headset over its own ADB link (USB or WiFi).">ADB helper apps</label>
+              <label title="The VRHM Companion app of this headset (re-enables ADB after a reboot, reports battery and apps). Acts on THIS headset over its own ADB link (USB or WiFi).">Headset helper apps</label>
               <div id="adv-adbtools-body" style="width:100%;font-size:.8rem;"></div>
             </div>
           </div>
@@ -1482,6 +1496,7 @@
               '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>' +
             '</button>' +
           '</div>' +
+          '<div class="comp-upd" data-comp-upd="' + dn + '"></div>' +
           '<div class="card-toggle-row">' +
             '<span class="toggle-label">' +
               '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
@@ -2304,6 +2319,12 @@
         }
         var startChip = document.querySelector('[data-starting-chip="' + dn + '"]');
         if (startChip) { startChip.classList.toggle('hidden', !startingNow); }
+        var cuEl = document.querySelector('[data-comp-upd="' + dn + '"]');
+        if (cuEl) {
+          var cu = s.compUpdate || {};
+          cuEl.textContent = cu.text ? ('Companion: ' + cu.text) : '';
+          cuEl.className = 'comp-upd' + (cu.text ? (' show ' + cu.state) : '');
+        }
 
         var killBtn = document.querySelector('[data-kill-headset="' + dn + '"]');
         if (killBtn) { killBtn.classList.toggle('hidden', !s.scrcpy); }
@@ -2478,12 +2499,16 @@
               id:             item.id,
               infoSource:     item.info_source || 'default',
               companionFresh: !!item.companion_fresh,
+              compUpdate:     item.companion_update || null,
               refreshHz:      item.refresh_hz || 0,
               refreshForcedHz: item.refresh_forced_hz || 0
             };
           });
           if (cardsBuilt) { updateStatusDots(); updateIpdRows(); }
-          if (_advDn) updateAdvCompanionChip();
+          if (_advDn) {
+            updateAdvCompanionChip();
+            if (headsetStatus[_advDn] && !document.getElementById('adv-compupd-toggle').dataset.busy) renderAdvCompUpdate(headsetStatus[_advDn].compUpdate);
+          }
         })
         .catch(function() {})
         .finally(ensureFastStatus);
@@ -2949,6 +2974,17 @@
       _advVerState = j.companionVersionState || 'ok';
       updateAdvCompanionChip();
       renderAdvCompanionNotice();
+      renderAdvCompUpdate(j.companionUpdate);
+    }
+    // Automatic Companion update (ADR-0054): per-headset switch and last state.
+    function renderAdvCompUpdate(cu) {
+      var note = document.getElementById('adv-compupd-note');
+      if (!cu || !note) return;
+      setAdvToggleState('adv-compupd-toggle', 'adv-compupd-label', cu.enabled !== false, 'On', 'Off');
+      var t = cu.text || (cu.state === 'ok' && cu.from ? ('version ' + cu.from) : '');
+      if (cu.mode === 'off') t = 'switched off for all headsets in the configuration';
+      note.textContent = t;
+      note.style.color = (cu.state === 'failed') ? '#ef4444' : ((cu.state === 'updating') ? '#3b82f6' : '');
     }
     // Companion owned by another VRHM server / outdated companion: notice + operator buttons.
     var _advOwner = null, _advVerState = 'ok';
@@ -2960,10 +2996,10 @@
         var where = _advOwner.reportUrl ? (' (' + esc(_advOwner.reportUrl) + ')') : '';
         html += '<div style="color:#f59e0b;display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
           '<span>The companion on this headset is attached to another VRHM server' + where + '.</span>' +
-          '<button class="hs-adv-btn" id="adv-companion-reattach" style="font-size:.78rem">Attach to this server</button></div>';
+          '<button class="hs-adv-btn" id="adv-companion-reattach" style="font-size:.78rem" title="Attach this companion to this server and update it">Adopt</button></div>';
       }
       if (_advVerState === 'older') {
-        html += '<div style="color:#f59e0b;margin-top:4px">The companion is older than the version bundled with this server. Use Upgrade in "ADB helper apps" below.</div>';
+        html += '<div style="color:#f59e0b;margin-top:4px">The companion is older than the version bundled with this server. It is updated automatically when the switch below is on, or now with Upgrade in "Headset helper apps".</div>';
       } else if (_advVerState === 'newer') {
         html += '<div style="color:var(--muted,#888);margin-top:4px">The companion is newer than the version bundled with this server.</div>';
       }
@@ -3498,7 +3534,7 @@
         var bothInstalled = apps.filter(function(a) { return a.installed; }).length > 1;
         var html = '';
         if (bothInstalled) {
-          html += '<div style="color:#c90;margin-bottom:6px">Both helper apps are installed. Running only one is recommended to avoid them fighting over the ADB-on-boot setting.</div>';
+          html += '<div style="color:#c90;margin-bottom:6px">ADB Auto Enable is replaced by the VRHM Companion: both act on the same ADB setting at boot. It is removed automatically once the Companion answers this server.</div>';
         }
         apps.forEach(function(a) {
           var name = esc(a.name || a.key || a.packageName || '');
@@ -3513,7 +3549,7 @@
             html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Install</button>';
           } else {
             if (a.upgrade) { html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Upgrade to ' + esc(a.availableVersion || '?') + '</button>'; }
-            if (!a.upgrade) { html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Reinstall</button>'; }
+            if (!a.upgrade && !a.retired) { html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Reinstall</button>'; }
             html += '<button class="hs-adv-btn" data-at-uninstall="' + esc(a.packageName) + '" style="font-size:.78rem">Uninstall</button>';
           }
           html += '</span></div>';
@@ -3633,6 +3669,26 @@
             } else { btn.disabled = false; alert(j.error || 'The change was not accepted.'); }
           })
           .catch(function() { btn.disabled = false; alert('Could not reach the server.'); });
+      });
+    })();
+    (function() {
+      var btn = document.getElementById('adv-compupd-toggle');
+      if (!btn) return;
+      btn.addEventListener('click', function() {
+        if (!_advId) return;
+        var next = btn.dataset.state !== 'true';
+        btn.disabled = true; btn.dataset.busy = '1';
+        fetch('/api/headset-companion-autoupdate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: parseInt(_advId, 10), enabled: next })
+        }).then(function(r) { return r.json(); })
+          .then(function(j) {
+            if (j.ok) { setAdvToggleState('adv-compupd-toggle', 'adv-compupd-label', j.enabled, 'On', 'Off'); }
+            else { alert(j.error || 'The change was not accepted.'); }
+          })
+          .catch(function() { alert('Could not reach the server.'); })
+          .then(function() { btn.disabled = false; btn.dataset.busy = ''; });
       });
     })();
     (function() {
@@ -4311,10 +4367,10 @@
           html += '</div>';
 
           // Headset ADB tools (ADR-0042): one entry that opens a sub-view managing both enabler apps.
-          html += '<div class="ndm-section"><div class="ndm-section-label">Headset ADB tools</div>';
+          html += '<div class="ndm-section"><div class="ndm-section-label">Headset helper apps</div>';
           html += '<button class="ndm-action-btn" id="ndm-btn-adb-tools" style="border-color:rgba(37,99,235,0.45);background:rgba(37,99,235,0.08)">' +
                     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-                    '<span><strong>Install ADB auto-enabler</strong><br><span style="font-size:11px;opacity:0.6">Install, update or remove the VRHM Companion and ADB Auto Enable apps</span></span>' +
+                    '<span><strong>VRHM Companion app</strong><br><span style="font-size:11px;opacity:0.6">Install, update or remove it. A registered headset gets it automatically.</span></span>' +
                   '</button>';
           html += '</div>';
 
@@ -4492,7 +4548,7 @@
 
       // -- Headset ADB tools: manage both enabler apps ------------------------
       } else if (step === 'adb-tools') {
-        _ndmSetTitle('Headset ADB tools');
+        _ndmSetTitle('Headset helper apps');
         body.innerHTML = '<div class="wifi-step-row">' + _spinSvg + 'Checking installed apps...</div>';
         footer.innerHTML = '';
         fetch('/api/headset-adb-tools-status')
@@ -4506,13 +4562,13 @@
             var h = '';
             if (bothInstalled) {
               h += '<div class="wifi-step-row" style="color:#f59e0b;align-items:flex-start;gap:8px">' + _warnSvg +
-                   '<div>Both apps are installed. They both re-enable wireless debugging at boot and can conflict - keep only the <strong>VRHM Companion</strong> unless you specifically need the fallback.</div></div>';
+                   '<div>Both apps are installed. They both re-enable wireless debugging at boot and can conflict - keep only the <strong>VRHM Companion</strong>.</div></div>';
             }
             apps.forEach(function(a) {
               var ver = a.installed ? ('installed v' + esc(a.installedVersion)) : 'not installed';
               var avail = a.availableVersion ? ('available v' + esc(a.availableVersion)) : '';
               var badge = a.recommended ? '<span style="font-size:10px;color:#2563eb;margin-left:6px">recommended</span>'
-                                        : '<span style="font-size:10px;opacity:0.6;margin-left:6px">secondary</span>';
+                                        : '<span style="font-size:10px;opacity:0.6;margin-left:6px">' + (a.retired ? 'replaced by the VRHM Companion' : 'secondary') + '</span>';
               h += '<div class="ndm-section"><div class="ndm-section-label">' + esc(a.name) + badge + '</div>';
               h += '<div style="font-size:12px;margin-bottom:8px;color:' + (a.installed ? '#22c55e' : '#888') + '">' + ver +
                    (avail ? ' <span style="opacity:0.6;color:#888">(' + avail + ')</span>' : '') + '</div>';
@@ -4523,7 +4579,7 @@
                 h += '<button class="pm-btn tool-install" data-k="' + a.key + '" style="color:#2563eb;border-color:rgba(37,99,235,0.35)">Upgrade to v' + esc(a.availableVersion) + '</button>';
                 h += '<button class="pm-btn tool-uninstall" data-p="' + esc(a.packageName) + '" data-n="' + esc(a.name) + '" style="color:#ef4444;border-color:rgba(239,68,68,0.35)">Uninstall</button>';
               } else {
-                h += '<button class="pm-btn tool-install" data-k="' + a.key + '">Reinstall</button>';
+                if (!a.retired) h += '<button class="pm-btn tool-install" data-k="' + a.key + '">Reinstall</button>';
                 h += '<button class="pm-btn tool-uninstall" data-p="' + esc(a.packageName) + '" data-n="' + esc(a.name) + '" style="color:#ef4444;border-color:rgba(239,68,68,0.35)">Uninstall</button>';
               }
               h += '</div></div>';
@@ -4535,7 +4591,7 @@
               btn.addEventListener('click', function() {
                 var k = btn.getAttribute('data-k');
                 var other = (k === 'companion') ? 'autoenable' : 'companion';
-                if (installed[other] && !confirm('The other ADB enabler is already installed. Running both apps can cause conflicts (both toggle wireless debugging at boot). Install this one as well?')) return;
+                if (k !== 'companion' && installed[other] && !confirm('The other ADB enabler is already installed. Running both apps can cause conflicts (both toggle wireless debugging at boot). Install this one as well?')) return;
                 if (k === 'companion') { renderNdmStep('installing', { kind: 'companion', reinstall: installed['companion'] }); submitInstallVrhmCompanion(); }
                 else { renderNdmStep('installing', { kind: 'autoenable', reinstall: installed['autoenable'] }); submitInstallAdbAutoEnable(); }
               });

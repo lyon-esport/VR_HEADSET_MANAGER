@@ -766,7 +766,8 @@ function Invoke-CompanionCmd {
         [string]$adb = $global:adbPath
     )
     $pkg = $global:CompanionPackageName
-    $amArgs = "am broadcast -a $pkg.CMD -n $pkg/.CmdReceiver --es cmd $Cmd"
+    # 0x20 = FLAG_INCLUDE_STOPPED_PACKAGES: a freshly installed or force-stopped app gets it too.
+    $amArgs = "am broadcast -f 0x20 -a $pkg.CMD -n $pkg/.CmdReceiver --es cmd $Cmd"
     if ($Extra.Count -gt 0) { $amArgs += ' ' + ($Extra -join ' ') }
     try {
         $r = Invoke-AdbCmd -Device $Device -Command $amArgs -ShellScript -adb $adb -SilentOnFail
@@ -947,12 +948,14 @@ function Get-HeadsetAdbToolsStatus {
            installed = [bool]$compVer; installedVersion = $compVer; availableVersion = $compAvail
            upgrade = ([bool]$compVer -and $compAvail -and ($compVer -ne $compAvail)) }
     )
-    # ADB Auto Enable is refused on a Pico (ADR-0038): the entry is not offered for that brand.
-    if (Test-HeadsetAdbTlsSupported -Brand $Brand) {
-        $aeVer = Get-HeadsetAppVersion -Device $Device -Pkg $aePkg -adb $adb
-        $result += @{ key = 'autoenable'; packageName = $aePkg; name = 'ADB Auto Enable'; recommended = $false
+    # ADB Auto Enable is retired (ADR-0054): listed only to remove it, unless apk.adbAutoEnableOffered is on
+    # (then also as an install choice, except on a Pico, ADR-0038).
+    $aeOffered = ([bool]$global:ADBAutoEnableOffered -and (Test-HeadsetAdbTlsSupported -Brand $Brand))
+    $aeVer = Get-HeadsetAppVersion -Device $Device -Pkg $aePkg -adb $adb
+    if ($aeVer -or $aeOffered) {
+        $result += @{ key = 'autoenable'; packageName = $aePkg; name = 'ADB Auto Enable'; recommended = $false; retired = (-not $aeOffered)
            installed = [bool]$aeVer; installedVersion = $aeVer; availableVersion = $aeAvail
-           upgrade = ([bool]$aeVer -and $aeAvail -and ($aeVer -ne $aeAvail)) }
+           upgrade = ($aeOffered -and [bool]$aeVer -and $aeAvail -and ($aeVer -ne $aeAvail)) }
     }
     return $result
 }
@@ -980,6 +983,40 @@ function Uninstall-HeadsetAdbTool {
 }
 
 
+# One Companion install or update at a time for the whole site (console, web server and VRMonitor are
+# different processes): app_kv companion_install_lock = {token;by;pid;until}. Returns a token to give back
+# to Exit-CompanionInstallLock, or '' when another install runs. A lock expires after 6 min, or at once
+# when its process is gone. A database error does not block the install. Never throws.
+# Example: $l = Enter-CompanionInstallLock -By 'web'; if ($l) { try { } finally { Exit-CompanionInstallLock -Token $l } }
+function Enter-CompanionInstallLock {
+    param([string]$By = '')
+    $lockRow = [PSCustomObject]@{ token = [Guid]::NewGuid().ToString('N'); by = $By; pid = $PID; until = [datetime]::UtcNow.AddMinutes(6).ToString('o') }
+    try {
+        $taken = Invoke-DbTransaction -Script {
+            $cur = Get-DbKeyValue -Key 'companion_install_lock'
+            if ($cur) {
+                $until = ConvertTo-CompanionUtc -Text $cur.until
+                if ($until -and $until -gt [datetime]::UtcNow -and (Get-Process -Id ([int]$cur.pid) -ErrorAction SilentlyContinue)) { return $false }
+            }
+            Set-DbKeyValue -Key 'companion_install_lock' -Value $lockRow
+            return $true
+        }
+        if (@($taken) -contains $false) { return '' }
+    } catch { }
+    return [string]$lockRow.token
+}
+
+# Gives the install lock back; does nothing when it is not (or no longer) ours. Never throws.
+# Example: Exit-CompanionInstallLock -Token $l
+function Exit-CompanionInstallLock {
+    param([string]$Token = '')
+    try {
+        $cur = Get-DbKeyValue -Key 'companion_install_lock'
+        if ($cur -and $Token -and [string]$cur.token -eq $Token) { Remove-DbKeyValue -Key 'companion_install_lock' }
+    } catch { }
+}
+
+
 function Install-VrhmCompanion {
     <#
     .SYNOPSIS
@@ -992,8 +1029,14 @@ function Install-VrhmCompanion {
     never overwriting), provision the HTTP token (settoken), push this PC's adb key fingerprint to
     the auto-approve allowlist (trust_add), set the boot mode (setmode/setport), optionally enable
     auto-approve (approve_on), start the app, and for CLASSIC mode open tcpip now.
-    The caller MUST hold Set-UsbBusy (tcpip re-enumerates the USB transport).
+    The caller MUST hold Set-UsbBusy (tcpip re-enumerates the USB transport), except with -Silent.
+    One install at a time (Enter-CompanionInstallLock): Busy = $true in the result when another one runs.
 
+    .PARAMETER Silent
+    Install behind a running game (automatic install, modules\companion_update.ps1): no downgrade, the
+    service is started by a broadcast instead of opening the app, no tcpip, and the boot ADB mode is left
+    to Sync-CompanionBootMode (setmode applies the mode at once). On a Pico the mode is set here, where it
+    has no immediate effect.
     .PARAMETER Device
     A resolved USB ADB device object (Get-AdbUsbDeviceDetails). Resolved if omitted.
     .PARAMETER Mode
@@ -1019,6 +1062,7 @@ function Install-VrhmCompanion {
         [int]$ClassicPort = 0,
         [switch]$AutoApprove,
         [switch]$ResetAllowlist,
+        [switch]$Silent,
         [string]$Token = '',
         [string[]]$TrustedFingerprints = @(),
         [string]$adb = $global:adbPath
@@ -1027,7 +1071,7 @@ function Install-VrhmCompanion {
     $apkPath = $global:CompanionAPK
     $pkg     = $global:CompanionPackageName
     $steps   = New-Object System.Collections.ArrayList
-    $result  = @{ Ok = $false; Steps = @(); Reinstalled = $false; Error = ''; Token = ''; Fingerprint = '' }
+    $result  = @{ Ok = $false; Busy = $false; Steps = @(); Reinstalled = $false; Error = ''; Token = ''; Fingerprint = '' }
 
     $addStep = {
         # $Ok is untyped on purpose: a step's success expression may be a bool, an Invoke-AdbCmd /
@@ -1096,6 +1140,15 @@ function Install-VrhmCompanion {
     $isUsbTarget = $false
     try { $isUsbTarget = [bool](Test-AdbDeviceIdIsUsb -Id ([string]$Device.DeviceId)) } catch { $isUsbTarget = $false }
 
+    $installLock = Enter-CompanionInstallLock -By "install $($Device.DeviceId)"
+    if (-not $installLock) {
+        $result.Busy = $true
+        $result.Error = (Get-CompanionText -Key 'InstallBusy' -Fallback 'Another Companion install is running, try again in a minute')
+        Write-Log $result.Error -Level WARNING
+        return $result
+    }
+    # try/finally around the rest of the function (not indented): the lock is always given back.
+    try {
     Write-Log "Installing VRHM Companion on $($Device.DeviceId)" -Level INFO
     if ($modeNote) { & $addStep 'mode forced' $true $modeNote }
 
@@ -1103,7 +1156,8 @@ function Install-VrhmCompanion {
     try {
         $pm = Invoke-AdbCmd -Device $Device -Command "pm list packages $pkg" -ShellScript -adb $adb -SilentOnFail
         $result.Reinstalled = ($pm -ne $false) -and [bool](@($pm) | Where-Object { $_ -match "^package:$([regex]::Escape($pkg))\s*$" })
-        $out = Invoke-AdbCmd -Device $Device -Command "install -r -d `"$apkPath`"" -TimeoutSeconds 180 -adb $adb
+        $downgrade = if ($Silent) { '' } else { ' -d' }
+        $out = Invoke-AdbCmd -Device $Device -Command "install -r$downgrade `"$apkPath`"" -TimeoutSeconds 180 -adb $adb
         $okInstall = ($out -ne $false) -and [bool](@($out) -match 'Success')
         & $addStep 'install' $okInstall $(if ($okInstall) { if ($result.Reinstalled) { 'reinstalled' } else { 'installed' } } else { (@($out) -join ' ') })
     } catch { & $addStep 'install' $false $_.Exception.Message }
@@ -1188,9 +1242,11 @@ function Install-VrhmCompanion {
     }
 
     # f. mode + optional auto-approve
-    $okPort = & $cmd 'setport' @('--ei','port',"$ClassicPort")
-    $okMode = & $cmd 'setmode' @('--es','mode',$Mode)
-    & $addStep 'mode' ($okPort -and $okMode) $(if ($okPort -and $okMode) { "$Mode (port $ClassicPort)" } else { $failTxt })
+    if (-not $Silent -or -not $tlsOk) {
+        $okPort = & $cmd 'setport' @('--ei','port',"$ClassicPort")
+        $okMode = & $cmd 'setmode' @('--es','mode',$Mode)
+        & $addStep 'mode' ($okPort -and $okMode) $(if ($okPort -and $okMode) { "$Mode (port $ClassicPort)" } else { $failTxt })
+    }
     if ($AutoApprove) {
         $okAp = & $cmd 'approve_on'
         & $addStep 'auto-approve' $okAp $(if ($okAp) { 'on' } else { $failTxt })
@@ -1199,14 +1255,19 @@ function Install-VrhmCompanion {
     # g. enable its accessibility service to actually bind, and start the app once
     $okA11y = & $cmd 'a11y_on'
     & $addStep 'a11y bind' $okA11y $(if ($okA11y) { Get-CompanionText -Key 'StepRequested' -Fallback 'requested' } else { $failTxt })
-    try {
-        $r = Invoke-AdbCmd -Device $Device -Command "am start -n `"$pkg/.MainActivity`"" -ShellScript -adb $adb
-        & $addStep 'start' ($r -ne $false) $(if ($r -ne $false) { 'started' } else { 'am start failed' })
-    } catch { & $addStep 'start' $false $_.Exception.Message }
+    if ($Silent) {
+        $okStart = & $cmd 'start'
+        & $addStep 'start' $okStart $(if ($okStart) { 'started in the background' } else { $failTxt })
+    } else {
+        try {
+            $r = Invoke-AdbCmd -Device $Device -Command "am start -n `"$pkg/.MainActivity`"" -ShellScript -adb $adb
+            & $addStep 'start' ($r -ne $false) $(if ($r -ne $false) { 'started' } else { 'am start failed' })
+        } catch { & $addStep 'start' $false $_.Exception.Message }
+    }
 
     # h. CLASSIC: open tcpip now (usable without waiting for a reboot). tcpip drops USB for seconds,
     # so it is only fired on a USB target.
-    if ($Mode -eq 'CLASSIC') {
+    if ($Mode -eq 'CLASSIC' -and -not $Silent) {
         if ($isUsbTarget) {
             $okTcp = & $cmd 'forceclassic'
             & $addStep 'classic tcpip' $okTcp $(if ($okTcp) { "port $ClassicPort" } else { $failTxt })
@@ -1235,6 +1296,7 @@ function Install-VrhmCompanion {
     if ($result.Ok) { Write-Log 'VRHM Companion installed and provisioned' -Level SUCCESS }
     else { $result.Error = ('steps failed: ' + (($failed | ForEach-Object { $_.Name }) -join ', ')) }
     return $result
+    } finally { Exit-CompanionInstallLock -Token $installLock }
 }
 
 
@@ -2369,6 +2431,8 @@ function Invoke-CompanionReattach {
         $res.State = [string]$o.State
         $res.Ok = ($pushed -and $o.State -eq 'ours')
         if (-not $res.Ok) { $res.Error = (Get-CompanionText -Key 'ReattachIncomplete' -Fallback 'Token sent, but the companion did not accept the new report address yet') }
+        # An adopted Companion gets the version of this server within seconds.
+        elseif (Get-Command Request-HeadsetCompanionUpdate -ErrorAction SilentlyContinue) { Request-HeadsetCompanionUpdate -HeadsetId $id -Reason 'adopted' }
         Write-Log ((Get-CompanionText -Key 'Reattached' -Fallback 'Companion on {0}: re-attached to this server ({1})') -f [string]$Headset.Name, $res.State) -Level WARNING
     } catch { $res.Error = $_.Exception.Message }
     return $res

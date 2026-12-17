@@ -11,11 +11,13 @@
                 "adbAutoEnableFolder":  "ADB Wireless activator",
                 "adbAutoEnableApk":  "eu.project_simple.adbautoenable-3.0.0.apk",
                 "adbAutoEnablePackageName":  "eu.project_simple.adbautoenable",
+                "adbAutoEnableOffered":  false,
                 "companionFolder":  "VRHM Companion",
                 "companionApk":  "VRHM-Companion.apk",
                 "companionPackageName":  "com.vrheadsetmanager.companion"
             },
     "companion":  {
+                      "auto_update_mode":  "install_update",
                       "telemetry_stale_sec":  10,
                       "report_interval_sec":  1,
                       "full_resend_min":  5,

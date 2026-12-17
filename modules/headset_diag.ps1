@@ -1872,6 +1872,7 @@ function Get-HeadsetDiagSection {
                 }
             } catch { }
             $d | Add-Member -NotePropertyName AutoEnableInstalled -NotePropertyValue $aeInstalled -Force
+            $d | Add-Member -NotePropertyName AutoEnableOffered -NotePropertyValue ([bool]$global:ADBAutoEnableOffered) -Force
             $d | Add-Member -NotePropertyName PreferredWifiMode -NotePropertyValue ([string]$pref) -Force
             $res.data = $d; $res.ok = [bool]$d.Ok; $res.error = $d.Error
         }
@@ -1967,6 +1968,7 @@ function Invoke-HeadsetDiagActionByName {
                 if ($ok) { Set-CaptureBlackState -HeadsetId ([int]$Headset.ID) -Clear }
                 [PSCustomObject]@{ Ok = [bool]$ok; Output = ''; Error = $(if ($ok) { $null } else { 'Reboot failed' }) }
             }
+            # Refused by Install-AdbAutoEnableApk unless apk.adbAutoEnableOffered is on (ADR-0054).
             'autoenable_install'      {
                 # adb tcpip (last step, classic mode) re-enumerates USB: hold the claim like the other USB-mutating routes.
                 try { Set-UsbBusy -Seconds 180; Install-AdbAutoEnableApk -Device $device } finally { Set-UsbBusy -Seconds 10 }

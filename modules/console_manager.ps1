@@ -329,10 +329,37 @@ function Set-CockpitNotice {
     $script:CockpitNotice = @{ Text = $Text; Kind = $Kind; At = Get-Date }
 }
 
+function Get-CockpitCompanionAlert {
+    <#
+    .SYNOPSIS
+    One line about the automatic Companion updates that need the operator (failed, or Companion attached
+    to another VRHM server), '' when there is none. Cached 10 s. Never throws (ADR-0054).
+    .EXAMPLE
+    Get-CockpitCompanionAlert
+    #>
+    $k = $script:CockpitCompanionAlert
+    if ($k -and ((Get-Date) - $k.At).TotalSeconds -lt 10) { return $k.Text }
+    $text = ''
+    try {
+        $parts = @(foreach ($h in @(Get-KnownHeadsets)) {
+            $s = Get-CompanionUpdateSummary -HeadsetId ([int]$h.ID)
+            if ($s.state -in @('failed', 'blocked')) { '{0}: {1}' -f $h.Name, $s.text }
+        })
+        if ($parts.Count -gt 0) { $text = 'Companion - ' + ($parts -join '; ') }
+    } catch { $text = '' }
+    $script:CockpitCompanionAlert = @{ At = Get-Date; Text = $text }
+    return $text
+}
+
 function Get-CockpitNoticeSegments {
     # Segments of the current notice, or a blank line once it is older than 60 s.
     $n = $script:CockpitNotice
-    if (-not $n -or ((Get-Date) - $n.At).TotalSeconds -gt 60) { return @(New-UiSegment '') }
+    if (-not $n -or ((Get-Date) - $n.At).TotalSeconds -gt 60) {
+        # Nothing recent: a Companion update that failed, or a headset attached to another server.
+        $alert = Get-CockpitCompanionAlert
+        if ($alert) { return @((New-UiSegment '  [!!] ' 'Yellow'), (New-UiSegment $alert 'White')) }
+        return @(New-UiSegment '')
+    }
     $tag, $color = switch ($n.Kind) {
         'ok'   { '[OK]', 'Green' }
         'warn' { '[!!]', 'Yellow' }
@@ -889,6 +916,7 @@ function Get-HeadsetPanelKeymap {
         @{ Key = 'E'; Group = 'Device';  Label = $c.PanelEdit },
         @{ Key = 'B'; Group = 'Device';  Label = $c.PanelDiag },
         @{ Key = 'C'; Group = 'Setup';   Label = $c.PanelCompanion },
+        @{ Key = 'V'; Group = 'Setup';   Label = $c.PanelAutoUpdate },
         @{ Key = 'A'; Group = 'Setup';   Label = $c.PanelApprove },
         @{ Key = 'U'; Group = 'Device';  Label = $c.PanelUiReset },
         @{ Key = 'R'; Group = 'Device';  Label = $c.PanelReboot },
@@ -961,6 +989,15 @@ function Write-HeadsetPanelCard {
                 $lines += , (& $cell $msg.Companion.OwnerLabel ($msg.Companion.VersionOlder -f $seenVer, (Get-CompanionBundledVersion)) 'Yellow' $Width)
             }
         }
+    } catch { }
+    # Automatic Companion update (ADR-0054): switch and what is going on.
+    try {
+        $cu = Get-CompanionUpdateSummary -HeadsetId $Id
+        $cuOn = ($cu.enabled -and $cu.mode -ne 'off')
+        $cuText = if ($cuOn) { $c.On } else { $c.Off }
+        if ($cu.text) { $cuText += ' - ' + $cu.text }
+        $cuColor = switch ($cu.state) { 'failed' { 'Red' } 'updating' { 'Cyan' } { $_ -in @('waiting', 'retry', 'blocked') } { 'Yellow' } default { if ($cuOn) { 'Green' } else { 'DarkGray' } } }
+        $lines += , (& $cell $msg.Companion.AutoLabel $cuText $cuColor $Width)
     } catch { }
     # Local probes (ADR-0046): refresh rate, from fresh companion fields only.
     try {
@@ -1110,6 +1147,12 @@ function Show-HeadsetPanel {
                     }
                 }
                 else { Set-CockpitNotice -Text ($msg.Companion.CompanionOk -f $row.Name) -Kind info }
+            }
+            'V' {
+                # Same switch as "Auto-update Companion" of the web headset settings (ADR-0054).
+                $next = -not (Get-HeadsetCompanionAutoUpdate -HeadsetId $id)
+                if (-not (Set-HeadsetCompanionAutoUpdate -HeadsetId $id -Enabled $next)) { Set-CockpitNotice -Text ($c.ActionFailed -f $row.Name) -Kind err }
+                else { Set-CockpitNotice -Text ($(if ($next) { $msg.Companion.AutoOn } else { $msg.Companion.AutoOff }) -f $row.Name) -Kind ok }
             }
             'U' {
                 # Same action as the web "Reset headset interface" buttons (Invoke-HeadsetUiReset).
@@ -1448,9 +1491,10 @@ function Show-SubMenu-AddHeadset {
             @{ Separator = $true; Label = 'USB' },
             @{ Key = '6'; Label = $c.HsWifiAdb },
             @{ Key = '7'; Label = $c.HsSerial },
-            @{ Key = 'C'; Label = $c.HsCompanion },
-            @{ Key = '9'; Label = $c.HsAutoEnable }
+            @{ Key = 'C'; Label = $c.HsCompanion }
         )
+        # ADB Auto Enable is replaced by the Companion (ADR-0054): listed only when offered in the config.
+        if ($global:ADBAutoEnableOffered) { $items += @{ Key = '9'; Label = $c.HsAutoEnable } }
         if ($pendingDiscovered.Count -gt 0) {
             $items += @{ Separator = $true }
             $items += @{ Key = '8'; Label = $c.HsDiscovered; Value = [string]$pendingDiscovered.Count; ValueColor = 'Cyan' }
@@ -1460,6 +1504,7 @@ function Show-SubMenu-AddHeadset {
         $userInput = Read-UiKey
         if ($userInput -in @('0', 'ESC')) { return }
         if ($userInput -notin @('1', '2', '3', '4', '5', '6', '7', '8', '9', 'C')) { continue }
+        if ($userInput -eq '9' -and -not $global:ADBAutoEnableOffered) { continue }
         Write-Host ''
         Invoke-HeadsetsMenuChoice -Choice $userInput
         if ($userInput -in @('1', '6', '7', '9', 'C')) { Wait-UiKey }

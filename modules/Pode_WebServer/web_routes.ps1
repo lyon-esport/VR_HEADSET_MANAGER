@@ -831,6 +831,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/installvrhmcompanion',              'Invoke-RouteInstallvrhmcompanion')
     ,@('GET',   '/api/headset-adb-tools-status',          'Invoke-RouteHeadsetadbtoolsstatus')
     ,@('POST',  '/api/headset-companion-reattach',        'Invoke-RouteHeadsetcompanionreattach')
+    ,@('POST',  '/api/headset-companion-autoupdate',      'Invoke-RouteHeadsetcompanionautoupdate')   # per-headset switch (ADR-0054), database only
     ,@('GET',   '/api/headset-companion-approve',         'Invoke-RouteHeadsetcompanionapprove')   # auto-approve state (T4.2)
     ,@('POST',  '/api/headset-companion-approve',         'Invoke-RouteHeadsetcompanionapprove')
     ,@('POST',  '/api/uninstall-headset-app',             'Invoke-RouteUninstallheadsetapp')
