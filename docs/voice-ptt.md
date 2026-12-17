@@ -146,6 +146,16 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 
 `website/assets/voice_client.js` is the operator side of push to talk, shared by every page that talks. A press opens the microphone, a release closes it, so the browser indicator is on only during a talk. The connection to MediaMTX stays open between talks and carries silence, so a press only waits for the microphone. *Hold to test* shows the level without talking. Each page publishes to its own path `ptt/op-<name>-<page id>`; `GET /api/voice/state` gives `path` (`ptt/op-<name>`, what the Stream Deck compares) and `voicePath`.
 
+## Listen to a group or to everyone
+
+*Listen to ALL headsets* and the *Listen to <group>* button of each block start every headset that can be heard, in one request, and play them mixed with one level meter per headset. Offline headsets and headsets with push to talk off are left out and named. A second press stops them all. The captures start together (`Start-VoiceListenMany`), so several headsets take about the time of one. Console: Voice menu, `6`, then a headset id, `g<group id>` or `A`. Routes: `GET /api/voice/listen-target`, `POST /api/voice/listen` with `headsetIds`.
+
+## Operator scopes
+
+An operator is global by default: they talk to and hear everyone. The *Operators* list at the bottom of the Talk page (or the Voice menu of the console, `O`) limits an operator to one group. That operator then sees only their group, "all" means their group, and the server refuses a talk or a listen outside it, also from the capture pages and the Stream Deck. A limited operator cannot change scopes. The scope belongs to the browser of the operator, not to the name: a new name keeps it. It is an organisation aid, not access control: there are no accounts, so another browser starts as a global operator. Deleting the group makes its operators global again. An operator not seen for 30 days is forgotten.
+
+Scopes are stored with the operator names in the app_kv row `voice_operators` (`scope` = group id, 0 = global). Every rule goes through `Resolve-VoiceScopedTarget`. Operators hearing each other is not built.
+
 ## Push to talk on the captures
 
 `website/assets/ptt_button.js` puts a *Talk* button at the bottom of each tile of `video_monitor.html` and of the `<name>[video].html` page. It talks to that headset only, with the same operator name, microphone and latch setting as the Talk page of that browser. It is shown only while the talk can work (`ptt_ready`: push to talk and MediaMTX on, headset switch on, Companion 1.5 or later reporting) and never with `?nooverlay`, in OBS, or when both the status and the timer overlays are hidden. Amber: opening. Red *ON AIR*: the voice goes out; the dot is green when the headset plays it. On a plain HTTP page of another device the browser gives no microphone: the button then opens the Talk page, which leads to HTTPS.

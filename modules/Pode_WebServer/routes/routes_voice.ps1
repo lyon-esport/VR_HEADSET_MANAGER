@@ -428,23 +428,37 @@ function Invoke-RouteVoiceListen {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
-        $hid = 0
-        [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
-        if ($hid -le 0 -or $null -eq $json.PSObject.Properties['on'] -or $json.on -isnot [bool]) {
-            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId and on (true or false) required' } -StatusCode 400
+        # {headsetId, on} for one headset, {headsetIds: [..], on} for several (answer: results per id)
+        $many = ($null -ne $json.PSObject.Properties['headsetIds'])
+        $ids = @(@($(if ($many) { $json.headsetIds } else { $json.headsetId })) | ForEach-Object { $n = 0; if ([int]::TryParse([string]$_, [ref]$n) -and $n -gt 0) { $n } })
+        if ($ids.Count -eq 0 -or $null -eq $json.PSObject.Properties['on'] -or $json.on -isnot [bool]) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId (or headsetIds) and on (true or false) required' } -StatusCode 400
             return
         }
+        $results = @{}
         if ([bool]$json.on) {
             if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
                 Send-JsonResponse -Response $response -Body @{ ok = $false; error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.'); disabled = $true } -StatusCode 409
                 return
             }
-            $r = Start-VoiceListen -HeadsetId $hid
-            Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; listening = [bool]$r.Ok; micPath = [string]$r.MicPath; recordFile = [string]$r.RecordFile; error = [string]$r.Error }
+            foreach ($id in $ids) {
+                $scoped = Resolve-VoiceScopedTarget -Operator ([string]$json.operator) -TargetType headset -TargetId $id
+                if (-not $scoped.Ok) { $results[[string]$id] = @{ Ok = $false; MicPath = ''; RecordFile = ''; Error = $scoped.Error } }
+            }
+            $allowed = @($ids | Where-Object { -not $results.ContainsKey([string]$_) })
+            if ($allowed.Count) {
+                $started = Start-VoiceListenMany -HeadsetIds $allowed
+                foreach ($k in $started.Keys) { $results[$k] = $started[$k] }
+            }
         } else {
-            $r = Stop-VoiceListen -HeadsetId $hid
-            Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; listening = $false; micPath = ''; recordFile = ''; error = '' }
+            foreach ($id in $ids) { $results[[string]$id] = @{ Ok = [bool](Stop-VoiceListen -HeadsetId $id).Ok; MicPath = ''; RecordFile = ''; Error = '' } }
         }
+        $rows = @($ids | Select-Object -Unique | ForEach-Object {
+            $v = $results[[string]$_]
+            @{ headsetId = $_; ok = [bool]$v.Ok; listening = ([bool]$json.on -and [bool]$v.Ok); micPath = [string]$v.MicPath; recordFile = [string]$v.RecordFile; error = [string]$v.Error }
+        })
+        if ($many) { Send-JsonResponse -Response $response -Body @{ ok = (@($rows | Where-Object { -not $_.ok }).Count -eq 0); results = $rows } -Depth 4 }
+        else { Send-JsonResponse -Response $response -Body $rows[0] }
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {
@@ -475,6 +489,7 @@ function Invoke-RouteVoiceState {
         })
         Send-JsonResponse -Response $response -Body @{
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
+            registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName } })
             operators = $ops; listens = $listens; pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
         } -Depth 6
     } catch {
@@ -532,6 +547,61 @@ function Invoke-RouteVoiceOperator {
         $r = Register-VoiceOperatorName -DeviceId $device -Name $op -Not ([string]$json.not)
         $code = if ($r.Ok) { 200 } else { 500 }
         Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; name = [string]$r.Name; inUse = [bool]$r.InUse; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/operator/scope {by, device, groupId} -> {ok, error}. Limits the operator of a device to
+# one voice group, 0 = global. by = the device that asks: refused (403) when it is limited itself.
+function Invoke-RouteVoiceOperatorScope {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $gid = -1
+        $by = [string]$json.by; $device = [string]$json.device
+        if ($by -notmatch '^[A-Za-z0-9]{8,40}\z' -or $device -notmatch '^[A-Za-z0-9]{8,40}\z' -or -not [int]::TryParse([string]$json.groupId, [ref]$gid) -or $gid -lt 0) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'by, device and groupId (0 = global) required' } -StatusCode 400
+            return
+        }
+        $r = Set-VoiceOperatorScope -DeviceId $device -GroupId $gid -ByDevice $by
+        $code = if ($r.Ok) { 200 } else { 403 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: GET /api/voice/listen-target?operator=<name>&type=group|all&id=<n> -> {ok, error, headsets:[{id, name}],
+# skipped:[{id, name, reason: off|offline}]}. What "Listen to all" / "Listen to this group" can start.
+function Invoke-RouteVoiceListenTarget {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $op = Get-VoiceRouteOperator -Value $request.QueryString['operator']
+        $type = ([string]$request.QueryString['type']).ToLowerInvariant()
+        $tid = 0
+        [void][int]::TryParse([string]$request.QueryString['id'], [ref]$tid)
+        if ($null -eq $op -or $type -notin @('group', 'all') -or ($type -eq 'group' -and $tid -le 0)) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator, type (group or all) and id required' } -StatusCode 400
+            return
+        }
+        $r = Resolve-VoiceListenTarget -Operator $op -TargetType $type -TargetId $tid
+        Send-JsonResponse -Response $response -Body @{
+            ok = [bool]$r.Ok; error = [string]$r.Error
+            headsets = @(@($r.Rows) | ForEach-Object { @{ id = $_.Id; name = $_.Name } })
+            skipped = @(@($r.Skipped) | ForEach-Object { @{ id = $_.Id; name = $_.Name; reason = $_.Reason } })
+        } -Depth 4
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

@@ -96,6 +96,42 @@ $r = Start-VoicePtt -Operator 'manu' -TargetType all
 Assert-Case 'stop during a start: the next start works' ($r.Ok -and @((Get-VoiceState).Operators).Count -eq 1)
 [void](Stop-VoicePtt -Operator 'manu')
 
+# ------------------------------------------------------------------ operator scopes and listen targets
+Reset-Fakes
+$realGroups = (Get-Command Get-VoiceGroups).ScriptBlock
+Set-Item -Path function:Get-VoiceGroups -Value { @([PSCustomObject]@{ Id = 1; Name = 'Team A'; HeadsetIds = @(3) }, [PSCustomObject]@{ Id = 2; Name = 'Team B'; HeadsetIds = @(5) }) }
+[void](Register-VoiceOperatorName -DeviceId 'devmaster1' -Name 'Master')
+[void](Register-VoiceOperatorName -DeviceId 'devcoachaa' -Name 'Coach A')
+Assert-Case 'scope: a new operator is global' (@(Get-VoiceOperators | Where-Object { $_.ScopeId -ne 0 }).Count -eq 0 -and @(Get-VoiceOperators).Count -eq 2)
+Assert-Case 'scope: a global operator limits another one' ((Set-VoiceOperatorScope -DeviceId 'devcoachaa' -GroupId 1 -ByDevice 'devmaster1').Ok)
+Assert-Case 'scope: shown with the group name' (@(Get-VoiceOperators | Where-Object { $_.Name -eq 'Coach A' })[0].ScopeName -eq 'Team A')
+Assert-Case 'scope: a limited operator cannot change it' (-not (Set-VoiceOperatorScope -DeviceId 'devcoachaa' -GroupId 0 -ByDevice 'devcoachaa').Ok)
+Assert-Case 'scope: unknown group refused' (-not (Set-VoiceOperatorScope -DeviceId 'devcoachaa' -GroupId 99).Ok)
+Assert-Case 'scope: unknown operator refused' (-not (Set-VoiceOperatorScope -DeviceId 'devnobody1' -GroupId 1).Ok)
+$sc = Resolve-VoiceScopedTarget -Operator 'Coach A' -TargetType all
+Assert-Case 'scope: everyone becomes the group' ($sc.Ok -and $sc.Type -eq 'group' -and $sc.Id -eq 1)
+Assert-Case 'scope: own headset allowed' ((Resolve-VoiceScopedTarget -Operator 'Coach A' -TargetType headset -TargetId 3).Ok)
+$no = Resolve-VoiceScopedTarget -Operator 'Coach A' -TargetType headset -TargetId 5
+Assert-Case 'scope: headset of the other team refused with a reason' (-not $no.Ok -and $no.Error -match 'Team A')
+Assert-Case 'scope: other group refused' (-not (Resolve-VoiceScopedTarget -Operator 'Coach A' -TargetType group -TargetId 2).Ok)
+Assert-Case 'scope: global operator not limited' ((Resolve-VoiceScopedTarget -Operator 'Master' -TargetType all).Type -eq 'all')
+Assert-Case 'scope: console not limited' ((Resolve-VoiceScopedTarget -Operator 'console' -TargetType headset -TargetId 5).Ok)
+$deny = Start-VoicePtt -Operator 'Coach A' -TargetType headset -TargetId 5
+Assert-Case 'scope: the talk start itself is refused, nothing sent' (-not $deny.Ok -and $deny.Error -match 'Team A' -and $script:calls.Count -eq 0)
+[void](Register-VoiceOperatorName -DeviceId 'devcoachaa' -Name 'Coach Alpha')
+Assert-Case 'scope: a new name keeps the scope' (@(Get-VoiceOperators | Where-Object { $_.Name -eq 'Coach Alpha' })[0].ScopeId -eq 1)
+Set-Item -Path function:Get-HeadsetInfosMerged -Value { @([PSCustomObject]@{ ID = 3; ADBWifi = 'True' }, [PSCustomObject]@{ ID = 5; ADBWifi = 'False' }) }
+Set-Item -Path function:Get-PublishedUsbDevices -Value { @() }
+$lt = Resolve-VoiceListenTarget -Operator 'Master' -TargetType all
+Assert-Case 'listen all: reachable headsets only' (@($lt.Rows).Count -eq 1 -and $lt.Rows[0].Id -eq 3)
+Assert-Case 'listen all: the others have a reason' (@($lt.Skipped | Where-Object { $_.Id -eq 4 })[0].Reason -eq 'offline')
+$lt = Resolve-VoiceListenTarget -Operator 'Coach Alpha' -TargetType all
+Assert-Case 'listen all: a limited operator gets its group' (@($lt.Rows).Count -eq 1 -and @($lt.Skipped).Count -eq 0)
+Assert-Case 'listen group: other team refused' (-not (Resolve-VoiceListenTarget -Operator 'Coach Alpha' -TargetType group -TargetId 2).Ok)
+Set-Item -Path function:Get-VoiceGroups -Value { @() }
+Assert-Case 'scope: a deleted group makes the operator global' ((Resolve-VoiceScopedTarget -Operator 'Coach Alpha' -TargetType all).Type -eq 'all')
+Set-Item -Path function:Get-VoiceGroups -Value $realGroups
+
 # ------------------------------------------------------------------ push to talk button of the capture pages
 Reset-Fakes
 $realTel = (Get-Command Get-CompanionTelemetry).ScriptBlock

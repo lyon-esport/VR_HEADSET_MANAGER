@@ -57,6 +57,20 @@
     StatusListening: 'Listening: {0}',
     StatusServerDown: 'Server unreachable',
     TargetAll: 'All headsets',
+    ListenAll: 'Listen to ALL headsets',
+    ListenGroup: 'Listen to {0}',
+    ListenTargetOn: 'Stop listening ({0})',
+    ListenNobody: 'No headset to listen to: {0}',
+    ListenSkipped: 'Not listening to: {0}',
+    ListenSkipOff: 'push to talk off',
+    ListenSkipOffline: 'offline',
+    OperatorsTitle: 'Operators',
+    ScopeSelfConfirm: 'Limit yourself to {0}? Only another operator, or the console of the server, can undo it.',
+    ScopeEveryone: 'Everyone',
+    ScopeYou: 'you',
+    ScopeAway: 'away',
+    ScopeLabel: 'Talks to and hears',
+    ScopeChanged: 'You now talk to and hear: {0}',
     PttAll: 'Talk to ALL headsets',
     PttAllOn: 'TALKING to ALL headsets',
     PttGroup: 'Talk to {0}',
@@ -691,7 +705,7 @@
     if (srv && srv.micPath) { listenAttach(hid, srv.micPath); return; }   // someone else started it: just hear it here
     l = listens[hid] = { want: true, status: 'starting', pendingStart: true };
     updateDynamic();
-    api('POST', '/api/voice/listen', { headsetId: hid, on: true }, 40000).then(function (r) {
+    api('POST', '/api/voice/listen', { headsetId: hid, on: true, operator: opName }, 40000).then(function (r) {
       var d = r.data || {};
       if (listens[hid] !== l || !l.want) {
         if (d.ok) api('POST', '/api/voice/listen', { headsetId: hid, on: false }, 15000).catch(function () {});
@@ -707,6 +721,124 @@
       api('POST', '/api/voice/listen', { headsetId: hid, on: false }, 15000).catch(function () {});
       if (listens[hid] === l) { delete listens[hid]; toast(t('ListenFailed', hname, t('ErrGeneric')), true); updateDynamic(); }
     });
+  }
+
+  // Listen to a group or to everyone. The server answers which headsets can be heard and why the others cannot,
+  // then starts all of them in one request. A second press stops every listen of that target.
+  var listenTargets = {};   // target key -> true while its button is on, 'busy' while it starts
+  function targetHeadsetIds(tg) {
+    if (tg.type === 'all') return headsets.map(function (h) { return h.id; }).filter(inScope);
+    var g = groupById(tg.id);
+    return g ? g.headsetIds : [];
+  }
+  function listenedIn(tg) { return targetHeadsetIds(tg).filter(function (id) { return listens[id] && listens[id].want; }); }
+  function toggleListenTarget(tg) {
+    VC.ensureAudioCtx();
+    var key = targetKey(tg);
+    if (listenTargets[key] === 'busy') return;
+    if (listenTargets[key]) {
+      var ids = listenedIn(tg).filter(function (id) { return !listens[id].pendingStart; });
+      delete listenTargets[key];
+      ids.forEach(listenStopLocal);
+      if (ids.length) api('POST', '/api/voice/listen', { headsetIds: ids, on: false }, 30000).catch(function () {});
+      updateDynamic();
+      return;
+    }
+    listenTargets[key] = 'busy';
+    updateDynamic();
+    var started = [];
+    var fail = function () {
+      started.forEach(function (id) { if (listens[id] && listens[id].pendingStart) delete listens[id]; });
+      delete listenTargets[key];
+      updateDynamic();
+    };
+    api('GET', '/api/voice/listen-target?operator=' + encodeURIComponent(opName) + '&type=' + tg.type + '&id=' + (tg.id || 0), undefined, 8000).then(function (r) {
+      var d = r.data || {};
+      if (!r.ok || !d.ok) throw new Error(d.error || '');
+      var skipped = (d.skipped || []).map(function (s) { return s.name + ' (' + t(s.reason === 'off' ? 'ListenSkipOff' : 'ListenSkipOffline') + ')'; }).join(', ');
+      if (!d.headsets.length) { fail(); toast(t('ListenNobody', skipped || '-'), true); return null; }
+      if (skipped) toast(t('ListenSkipped', skipped));
+      d.headsets.forEach(function (h) {
+        if (listens[h.id] && listens[h.id].want) return;
+        var srv = serverListenFor(h.id);
+        if (srv && srv.micPath && srv.state !== 'starting') { listenAttach(h.id, srv.micPath); return; }
+        listens[h.id] = { want: true, status: 'starting', pendingStart: true };
+        started.push(h.id);
+      });
+      updateDynamic();
+      if (!started.length) { listenTargets[key] = true; updateDynamic(); return null; }
+      return api('POST', '/api/voice/listen', { headsetIds: started, on: true, operator: opName }, 60000).then(function (r2) {
+        var errs = [];
+        ((r2.data && r2.data.results) || []).forEach(function (x) {
+          var l = listens[x.headsetId];
+          if (!l || !l.pendingStart) return;
+          l.pendingStart = false;
+          if (x.ok && x.micPath) { listenAttach(x.headsetId, x.micPath); return; }
+          delete listens[x.headsetId];
+          var h = headsetById(x.headsetId);
+          errs.push((h ? h.name : '#' + x.headsetId) + ' (' + (x.error || t('ErrGeneric')) + ')');
+        });
+        if (!r2.data || !r2.data.results) throw new Error((r2.data && r2.data.error) || '');
+        listenTargets[key] = true;
+        if (errs.length) toast(t('ListenSkipped', errs.join(', ')), true);
+        updateDynamic();
+      });
+    }).catch(function (e) {
+      if (started.length) api('POST', '/api/voice/listen', { headsetIds: started, on: false }, 30000).catch(function () {});
+      fail();
+      toast((e && e.message) || t('ErrGeneric'), true);
+    });
+  }
+
+  // ---- operators: who talks to whom --------------------------------------------------------------
+  // The server limits an operator to one group (its scope) on every talk and listen start; this page then shows
+  // that group only. A global operator sets the scope of anyone, itself included, in the Operators list.
+  var scopeId = 0, scopeSeen = false;
+  function myDevice() { return lsGet('vrhm-talk-device') || ''; }
+  function inScope(hid) {
+    if (!scopeId) return true;
+    var g = groupById(scopeId);
+    return !!g && g.headsetIds.indexOf(hid) >= 0;
+  }
+  function scopeName() { var g = groupById(scopeId); return g ? g.name : t('ScopeEveryone'); }
+  function applyRegistry(list) {
+    var me = null;
+    list.forEach(function (o) { if (o.device === myDevice()) me = o; });
+    var next = me ? (me.scopeId || 0) : 0;
+    if (next !== scopeId) {
+      scopeId = next;
+      if (scopeId) {
+        if (talk) stopTalk();
+        Object.keys(listens).forEach(function (k) { if (!inScope(parseInt(k, 10))) listenStopLocal(parseInt(k, 10)); });
+        listenTargets = {};
+        selected = { type: 'all', id: 0 };
+      }
+      renderAll(true);
+      if (scopeSeen || scopeId) toast(t('ScopeChanged', scopeName()));
+    }
+    scopeSeen = true;
+    renderOperators(list);
+  }
+  function renderOperators(list) {
+    var box = $('operators');
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;   // a list is open
+    var html = list.map(function (o) {
+      var mine = o.device === myDevice();
+      return '<div class="oprow' + (o.active ? '' : ' away') + '"><span class="opn">' + esc(o.name) + (mine ? ' (' + esc(t('ScopeYou')) + ')' : (o.active ? '' : ' (' + esc(t('ScopeAway')) + ')')) + '</span>' +
+        '<select data-opscope="' + esc(o.device) + '"' + (scopeId ? ' disabled' : '') + ' aria-label="' + esc(t('ScopeLabel') + ': ' + o.name) + '">' +
+        '<option value="0">' + esc(t('ScopeEveryone')) + '</option>' +
+        groups.map(function (g) { return '<option value="' + g.id + '"' + (g.id === o.scopeId ? ' selected' : '') + '>' + esc(g.name) + '</option>'; }).join('') +
+        '</select></div>';
+    }).join('');
+    if (box.getAttribute('data-html') !== html) { box.innerHTML = html; box.setAttribute('data-html', html); }
+  }
+  function setOperatorScope(device, gid) {
+    if (gid && device === myDevice() && !window.confirm(t('ScopeSelfConfirm', (groupById(gid) || {}).name || '?'))) { $('operators').removeAttribute('data-html'); return; }
+    api('POST', '/api/voice/operator/scope', { by: myDevice(), device: device, groupId: gid }, 8000).then(function (r) {
+      reportApi(r);
+      $('operators').removeAttribute('data-html');
+      return pollState();
+    }).catch(function () { toast(t('ErrGeneric'), true); });
   }
 
   function serverListenFor(hid) {
@@ -890,8 +1022,11 @@
     var assigned = {};
     groups.forEach(function (g) { g.headsetIds.forEach(function (id) { assigned[id] = true; }); });
 
+    var scoped = !!scopeId;
+    document.body.classList.toggle('scoped', scoped);   // hides what a limited operator cannot use
     var html = '';
     groups.forEach(function (g) {
+      if (scoped && g.id !== scopeId) return;
       var members = g.headsetIds.map(headsetById).filter(Boolean)
         .sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
       var gn = esc(g.name);
@@ -904,6 +1039,7 @@
           '<button type="button" class="icon-btn del" data-delgroup="' + g.id + '" aria-label="' + esc(t('DeleteGroup')) + ': ' + gn + '" title="' + esc(t('DeleteGroup')) + '">&#10005;</button>' +
         '</div>' +
         '<button type="button" class="ptt" data-target-type="group" data-target-id="' + g.id + '" aria-pressed="false"' + (members.length ? '' : ' disabled title="' + esc(t('PttEmptyGroup')) + '"') + '>' + esc(t('PttGroup', g.name)) + '</button>' +
+        '<button type="button" class="listen listen-target" data-listen-target="group" data-listen-id="' + g.id + '" aria-pressed="false"' + (members.length ? '' : ' disabled') + '><span data-ltext>' + esc(t('ListenGroup', g.name)) + '</span></button>' +
         '<div class="tiles">' + (members.length ? members.map(function (h) { return tileHtml(h, g.id, g.color); }).join('') : '<div class="empty">' + esc(t('BlockEmpty')) + '</div>') + '</div>' +
       '</section>';
     });
@@ -954,7 +1090,7 @@
       b.classList.toggle('selected', key === selKey);
       b.setAttribute('aria-pressed', mine ? 'true' : 'false');
       var label;
-      if (tg.type === 'all') label = t(mine ? 'PttAllOn' : 'PttAll');
+      if (tg.type === 'all') label = scopeId ? t(mine ? 'PttGroupOn' : 'PttGroup', scopeName()) : t(mine ? 'PttAllOn' : 'PttAll');
       else if (tg.type === 'group') { var gg = groupById(tg.id); label = gg ? t(mine ? 'PttGroupOn' : 'PttGroup', gg.name) : '?'; }
       else label = t(mine ? 'PttHeadsetOn' : (serverState.off[tg.id] ? 'PttOff' : 'PttHeadset'));
       var why = targetOff(tg);
@@ -998,6 +1134,18 @@
       lbs[li].setAttribute('aria-pressed', pressed);
       var tx = lbs[li].querySelector('[data-ltext]');
       if (tx && tx.textContent !== txt) tx.textContent = txt;
+    }
+    var lts = document.querySelectorAll('[data-listen-target]');
+    for (var lt = 0; lt < lts.length; lt++) {
+      var ltg = { type: lts[lt].getAttribute('data-listen-target'), id: parseInt(lts[lt].getAttribute('data-listen-id'), 10) || 0 };
+      var lkey = targetKey(ltg), lst = listenTargets[lkey], lnum = listenedIn(ltg).length;
+      if (lst === true && !lnum) { delete listenTargets[lkey]; lst = false; }
+      var ltxt = lst === 'busy' ? t('ListenStarting') : (lst ? t('ListenTargetOn', lnum) : (ltg.type === 'all' ? (scopeId ? t('ListenGroup', scopeName()) : t('ListenAll')) : t('ListenGroup', (groupById(ltg.id) || {}).name || '?')));
+      lts[lt].classList.toggle('on', lst === true);
+      lts[lt].classList.toggle('busy', lst === 'busy');
+      lts[lt].setAttribute('aria-pressed', lst ? 'true' : 'false');
+      var ltx = lts[lt].querySelector('[data-ltext]');
+      if (ltx.textContent !== ltxt) ltx.textContent = ltxt;
     }
     renderStatus();
     renderDelivery();
@@ -1061,6 +1209,7 @@
       });
       noteOtherTalks();
       updateBanners();
+      applyRegistry(r.data.registry || []);
       updateDynamic();
     }, function (err) { netError = true; renderStatus(); throw err; });
   }
@@ -1205,6 +1354,8 @@
     if (ren) { editingGroup = parseInt(ren.getAttribute('data-rename'), 10); pendingRender = false; renderAll(true); focusEdit(); return; }
     var del = el.closest('[data-delgroup]');
     if (del) { deleteGroup(parseInt(del.getAttribute('data-delgroup'), 10)); return; }
+    var lt = el.closest('[data-listen-target]');
+    if (lt) { toggleListenTarget({ type: lt.getAttribute('data-listen-target'), id: parseInt(lt.getAttribute('data-listen-id'), 10) || 0 }); return; }
     var lb = el.closest('[data-listen]');
     if (lb) { toggleListen(parseInt(lb.getAttribute('data-listen'), 10)); return; }
     var blk = el.closest('.block');
@@ -1273,6 +1424,7 @@
 
   function stopAll() {
     voice.stopLocal();
+    listenTargets = {};
     Object.keys(listens).forEach(function (k) { listenStopLocal(parseInt(k, 10)); });
     applyHalfDuplex();
     updateDynamic();
@@ -1307,6 +1459,10 @@
     $('mic-device').addEventListener('change', onMicDeviceChange);
     fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
+    $('operators').addEventListener('change', function (e) {
+      var dev = e.target.getAttribute('data-opscope');
+      if (dev) { e.target.blur(); setOperatorScope(dev, parseInt(e.target.value, 10) || 0); }
+    });
     $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) !== '0';
     $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
     $('chk-latch').addEventListener('change', function () {

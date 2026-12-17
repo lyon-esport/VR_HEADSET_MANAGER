@@ -151,6 +151,17 @@
     .listen.on { border-color: var(--success); background: rgba(34,197,94,0.15); }
     .listen.remote { border-color: var(--warn); }
     .listen.busy { opacity: 0.7; }
+    .listen-target { width: 100%; align-items: center; justify-content: center; }
+    .listen-all { max-width: 520px; min-height: 48px; font-size: 14px; }
+    /* ---- operators: everyone or one group ---- */
+    .operators { display: flex; flex-direction: column; gap: 6px; max-width: 520px; background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+    .oprow { display: flex; align-items: center; gap: 10px; }
+    .oprow .opn { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .oprow.away .opn { color: var(--text2); font-weight: 400; }
+    .oprow select { min-height: 40px; max-width: 50%; background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+    /* A limited operator sees its group only and cannot change the groups. */
+    .scoped .pool, .scoped .pool-title, .scoped #btn-newgroup, .scoped .del, .scoped [data-menu], .scoped .block > .ptt, .scoped .block > .listen-target { display: none; }
+    .scoped .gname, .scoped .block-head input[type=color], .scoped .grip { pointer-events: none; }
     .meter { width: 100%; height: 5px; background: var(--bg4); border-radius: 3px; overflow: hidden; }
     .meter > i { display: block; height: 100%; width: 0; background: var(--success); transition: width 0.08s linear; }
     /* ---- operator microphone level, ON AIR, delivery ---- */
@@ -276,6 +287,7 @@
     </section>
 
     <button class="ptt ptt-all" id="ptt-all" type="button" data-target="all" aria-pressed="false" data-t="PttAll">Talk to ALL headsets</button>
+    <button class="listen listen-target listen-all" type="button" data-listen-target="all" data-listen-id="0" aria-pressed="false"><span data-ltext>Listen to ALL headsets</span></button>
 
     <div class="section-title">
       <span data-t="GroupsTitle">Groups</span>
@@ -283,8 +295,11 @@
     </div>
     <div class="blocks" id="blocks"></div>
 
-    <div class="section-title"><span data-t="PoolTitle">Unassigned headsets</span></div>
+    <div class="section-title pool-title"><span data-t="PoolTitle">Unassigned headsets</span></div>
     <div class="pool" id="pool" data-drop="pool"><div class="tiles" id="pool-tiles"></div></div>
+
+    <div class="section-title"><span data-t="OperatorsTitle">Operators</span></div>
+    <div class="operators" id="operators"></div>
 
     <p class="help" id="help-text"></p>
   </main>
