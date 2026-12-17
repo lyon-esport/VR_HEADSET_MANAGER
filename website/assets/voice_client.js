@@ -135,6 +135,21 @@
   ['pointerdown', 'keydown', 'click'].forEach(function (ev) {
     document.addEventListener(ev, function () { if (audioCtx && audioCtx.state === 'suspended') ensureAudioCtx(); }, true);
   });
+  // Everything the page plays from the headsets also goes into this node: the operator microphone takes it out of
+  // what it sends (see micOpen). The browser echo canceller does not always see sound played through WebAudio.
+  var playedNode = null;
+  function played() {
+    var ctx = ensureAudioCtx();
+    if (!ctx) return null;
+    if (!playedNode || playedNode.context !== ctx) playedNode = ctx.createGain();
+    return playedNode;
+  }
+  // Options of the guard that sits on the sound of one headset: lowers it when the headset is next to the PC (near) and
+  // levels a quiet headset microphone (agc, up to +20 dB). settings: the /api/voice/config settings.
+  function listenGuardOptions(settings) {
+    settings = settings || {};
+    return { maxLagMs: 1500, cancel: false, near: settings.nearVoiceReduction !== false, agc: settings.listenAgc !== false, agcMax: 10, agcMin: 0.002 };
+  }
   // Resolves a loop guard node (voice_guard.js), or null where AudioWorklet is not available (plain HTTP page).
   // options: {maxLagMs, agc}; onState receives its state changes.
   function createGuard(options, onState) {
@@ -172,7 +187,7 @@
         var stream = evt.streams[0] || new MediaStream([evt.track]);
         audio = new Audio(); audio.muted = true; audio.srcObject = stream;      // Chrome only feeds WebAudio from a stream that plays
         var p = audio.play(); if (p && p.catch) p.catch(function () {});
-        Promise.all([createGuard({ maxLagMs: 3000, external: true }), createGuard({ maxLagMs: 1500, cancel: false, near: true }), opt.reference()]).then(function (g) {
+        Promise.all([createGuard({ maxLagMs: 3000, external: true }), createGuard(listenGuardOptions(((opt.cfg && opt.cfg()) || {}).settings)), opt.reference()]).then(function (g) {
           if (my !== pc) { g.slice(0, 2).forEach(function (n) { if (n) n.port.postMessage('stop'); }); return; }
           var src = ctx.createMediaStreamSource(stream), last = src, tap = ctx.createGain();
           meter = ctx.createAnalyser(); meter.fftSize = 1024; buf = new Float32Array(1024);
@@ -181,6 +196,7 @@
           last.connect(meter);
           if (g[1]) { last.connect(g[1]); last = g[1]; nodes.push(g[1]); }
           last.connect(ctx.destination);
+          if (played()) last.connect(played());
           nodes.refOff = function () { try { g[2].disconnect(tap); } catch (e) {} };
         }).catch(function () {});
       };
@@ -388,6 +404,7 @@
     function micClose() {
       clearInterval(meter.timer); meter.timer = 0;
       if (meter.src) { try { meter.src.disconnect(); } catch (e) {} }
+      if (mic.ec) { try { if (playedNode) playedNode.disconnect(mic.ec); mic.ec.disconnect(); mic.ec.port.postMessage('stop'); } catch (e) {} mic.ec = null; }
       meter.src = null; meter.analyser = null; meter.silentSince = 0;
       stopStream(mic.stream);
       mic.stream = null;
@@ -395,8 +412,21 @@
     }
     function micRoute() {                          // voice to the connection only while talking
       if (!meter.src || !out) return;
-      try { meter.src.disconnect(out.input); } catch (e) {}
-      if (vc.talk) meter.src.connect(out.input);
+      [meter.src, mic.ec].forEach(function (n) { if (n) { try { n.disconnect(out.input); } catch (e) {} } });
+      if (vc.talk) (mic.ec || meter.src).connect(out.input);
+    }
+    // During a phone call the PC plays the player while the microphone is open: what the PC plays is taken out of
+    // what the microphone sends (echo canceller with that sound as reference, delays from 5 ms), or the player hears
+    // their own voice a moment later.
+    function micEcho(stream) {
+      createGuard({ maxLagMs: 1000, minLagMs: 5, external: true }).then(function (g) {
+        if (!g) return;
+        var ref = played();
+        if (mic.stream !== stream || !meter.src || !ref) { g.port.postMessage('stop'); return; }
+        meter.src.connect(g); ref.connect(g, 0, 1);
+        mic.ec = g;
+        micRoute();
+      }).catch(function () {});
     }
     function micErrorText(err) {
       var n = err && err.name;
@@ -427,6 +457,7 @@
         meter.src.connect(meter.analyser);
         meter.timer = setInterval(meterTick, 50);
         micRoute();
+        micEcho(stream);
         call('onConn');
         return true;
       }).catch(function (err) { mic.opening = false; mic.error = micErrorText(err); throw err; });
@@ -603,7 +634,7 @@
 
   window.VoiceClient = {
     create: create, api: api, operatorPath: operatorPath, claimName: claimName, storedName: storedName, targetKey: targetKey,
-    micAvailable: micAvailable, ensureAudioCtx: ensureAudioCtx, createGuard: createGuard, playMic: playMic, heardInfo: heardInfo,
+    micAvailable: micAvailable, ensureAudioCtx: ensureAudioCtx, createGuard: createGuard, played: played, listenGuardOptions: listenGuardOptions, playMic: playMic, heardInfo: heardInfo,
     signal: signal, deleteSession: deleteSession, webrtcBase: webrtcBase, lsGet: lsGet, lsSet: lsSet
   };
 }());

@@ -34,6 +34,7 @@ function voice(sec) {
 const room = [[0, 1]];
 for (let i = 0; i < 60; i++) room.push([Math.floor(Math.abs(rnd()) * 6000), rnd() * Math.exp(-i / 25)]);
 const energy = Math.sqrt(room.reduce((s, x) => s + x[1] * x[1], 0));
+const small = room.map(([d, a]) => [Math.floor(d / 20), a]);      // a desk: reflections within 6 ms
 
 function run(src, gain, delayMs, guarded, options) {
   const D = Math.round(delayMs * R / 1000), N = src.length + 4 * R, out = new Float32Array(N), G = guarded ? new VoiceGuard(R, options) : null;
@@ -74,12 +75,15 @@ check('listen of a headset elsewhere is left alone', far.states.every(s => s.cut
 // Echo of the operator in a Listen: the reference is what the operator sends, the signal is that echo (room, and
 // the noise a voice codec adds) and, from the 9th second, the player speaking over it.
 const op = voice(16), player = voice(16);
-for (const [gain, delay] of [[0.5, 500], [2, 900], [0, 500]]) {
-  const N = op.length, D = Math.round(delay * R / 1000), G = new VoiceGuard(R, { maxLagMs: 3000, external: true });
-  const sig = new Float32Array(N), out = new Float32Array(N), hpOnly = new Float32Array(N), H = new VoiceGuard(R, { maxLagMs: 3000, external: true });
+// The same canceller on the operator microphone (phone call): the reference is what the PC speakers play, a much
+// shorter way round (minLagMs 5), and a room that answers within a few ms.
+for (const [gain, delay, opt] of [[0.5, 500], [2, 900], [0, 500], [1, 40, 'pc'], [0.6, 15, 'pc']]) {
+  const o = opt ? { maxLagMs: 1000, minLagMs: 5, external: true } : { maxLagMs: 3000, external: true };
+  const N = op.length, D = Math.round(delay * R / 1000), G = new VoiceGuard(R, o);
+  const sig = new Float32Array(N), out = new Float32Array(N), hpOnly = new Float32Array(N), H = new VoiceGuard(R, o);
   for (let i = 0; i < N; i++) {
     let e = 0;
-    if (gain) for (const [d, a] of room) { const k = i - D - d; if (k >= 0) e += op[k] * a / energy; }
+    if (gain) for (const [d, a] of (opt ? small : room)) { const k = i - D - d; if (k >= 0) e += op[k] * a / energy; }
     hpOnly[i] = (i > 9 * R ? player[i] : 0);
     sig[i] = e * gain * (1 + 0.4 * rnd()) + hpOnly[i] + rnd() * 0.0005;
   }
@@ -92,8 +96,9 @@ for (const [gain, delay] of [[0.5, 500], [2, 900], [0, 500]]) {
   let c = 0, a = 0, b = 0;
   for (let i = 10 * R; i < 15 * R; i++) { c += out[i] * clean[i]; a += out[i] * out[i]; b += clean[i] * clean[i]; }
   const same = c / Math.sqrt(a * b);
-  if (gain) check('listen echo x' + gain + ', ' + delay + ' ms: cancelled', level(out, 4, 8.5) < level(sig, 4, 8.5) - 15, level(sig, 4, 8.5).toFixed(0) + ' dB -> ' + level(out, 4, 8.5).toFixed(0) + ' dB');
-  check('listen echo x' + gain + ', ' + delay + ' ms: the player stays', same > (gain > 1 ? 0.7 : 0.9), 'likeness ' + same.toFixed(2));
+  const label = opt ? 'operator microphone hears the PC x' : 'listen echo x';
+  if (gain) check(label + gain + ', ' + delay + ' ms: cancelled', level(out, 4, 8.5) < level(sig, 4, 8.5) - 15, level(sig, 4, 8.5).toFixed(0) + ' dB -> ' + level(out, 4, 8.5).toFixed(0) + ' dB');
+  check(label + gain + ', ' + delay + ' ms: the ' + (opt ? 'operator' : 'player') + ' stays', same > (gain > 1 ? 0.7 : 0.9), 'likeness ' + same.toFixed(2));
 }
 
 // Headset next to the operator: several headsets play the voice, one of them comes back into the microphone. The search

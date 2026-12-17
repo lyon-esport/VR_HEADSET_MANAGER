@@ -1218,6 +1218,8 @@
           desc: 'While listening to a headset microphone, also save it to an audio file (.mka) in the headset recordings folder.' },
         { path: 'PTT.near_voice_reduction', label: 'Lower the voice near the operator', type: 'boolean',
           desc: 'A headset close to the person who talks plays their voice more quietly, so it does not loop back into their microphone. Goes before the minimum volume. The Talk page hears its own voice come back and finds the headset that causes it; the level comes back slowly afterwards. Needs Companion 1.8.0 and the HTTPS page (or localhost).' },
+        { path: 'PTT.listen_agc', label: 'Level the headset voice', type: 'boolean',
+          desc: 'A quiet headset microphone is turned up on the PC (up to +20 dB) for Listen, conferences and the answers of the Talk button, so every player is heard at about the same level. Paused while a sound loop is seen.' },
         { path: 'PTT.conference_max_speakers', label: 'Voices at the same time in a conference', type: 'number', min: 1, max: 8,
           desc: 'In a conference only the loudest players are heard at the same moment, so a big team stays understandable. Applies to the next conference.' },
         { path: 'PTT.answer_tail_sec', label: 'Hear the answer after a talk', type: 'number', min: 0, max: 60, unit: 's',

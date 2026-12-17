@@ -18,7 +18,11 @@
  * Option near (one Listen): the own sound coming back means that the headset hears the PC speakers, so whoever is
  * there hears everything twice. The return is then held at NEAR_TARGET instead, for NEAR_HOLD_S.
  *
- * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, agc, external, cancel, near) and posts {loopDb, echoDb, gainDb,
+ * Option minLagMs (default 50): shortest delay looked for. The operator microphone hearing the PC speakers is a much
+ * shorter way round than the network (5 ms is enough there). Options agcMax (gain factor, default 4) and agcMin (rms
+ * that counts as speech, default 0.006) let a quiet headset microphone be levelled further than the operator voice.
+ *
+ * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, minLagMs, agc, agcMax, agcMin, external, cancel, near) and posts {loopDb, echoDb, gainDb,
  * delayMs, notches, active, checks, hits, hitDb} when the state changes. In Node the class is exported for the tests.
  * ASCII only.
  */
@@ -157,6 +161,8 @@
     opt = opt || {};
     this.rate = rate;
     this.agcOn = !!opt.agc;
+    this.agcMax = opt.agcMax > 1 ? opt.agcMax : AGC_MAX;
+    this.agcMin = opt.agcMin > 0 ? opt.agcMin : AGC_SPEECH_MIN;
     this.target = opt.near ? NEAR_TARGET : LOOP_TARGET;
     this.hold = opt.near ? NEAR_HOLD_S : HOLD_S;
     this.external = !!opt.external;                   // echo of another signal (second input): cancel it, leave the level alone
@@ -164,6 +170,7 @@
     this.lastOut = 0;
     this.dec = Math.max(1, Math.round(rate / CORR_HZ));
     this.crate = rate / this.dec;
+    this.minLag = opt.minLagMs >= 0 ? Math.round(opt.minLagMs / 1000 * this.crate) : MIN_LAG;
     this.frameLen = Math.round(rate * FRAME_MS / 1000);
     this.hp = new Biquad('hp', 120, 0.7, rate);
     this.slices = Math.ceil((opt.maxLagMs || 1600) / 1000 * this.crate / WIN);
@@ -256,7 +263,7 @@
     ifft(w, wi);
     // shift s in 0..WIN: the window matches the output that starts at start + s, so the delay is (k+1)*WIN - s
     var best = 0, at = 0, sum = 0, s;
-    for (s = 0; s <= WIN; s++) { sum += w[s] * w[s]; if (Math.abs(w[s]) > best && (k + 1) * WIN - s >= MIN_LAG) { best = Math.abs(w[s]); at = s; } }
+    for (s = 0; s <= WIN; s++) { sum += w[s] * w[s]; if (Math.abs(w[s]) > best && (k + 1) * WIN - s >= this.minLag) { best = Math.abs(w[s]); at = s; } }
     var peak = best / Math.sqrt(sum / (WIN + 1) + 1e-30);
     if (peak <= j.peak) return;
     j.peak = peak; j.lag = (k + 1) * WIN - at;
@@ -310,12 +317,12 @@
     var dt = FRAME_MS / 1000, now = this.now();
     // The gain only covers what the canceller leaves of the loop.
     if (now - this.seenAt < HOLD_S) this.cap = Math.max(MIN_GAIN, this.target / (this.loop * (this.ec ? Math.max(0.5, 2 * this.ec.remaining()) : 1)));
-    if (this.agcOn && rms > AGC_SPEECH_MIN && now - this.seenAt > 1) {
-      var want = Math.max(1, Math.min(AGC_MAX, AGC_TARGET / rms));
+    if (this.agcOn && rms > this.agcMin && now - this.seenAt > 1) {
+      var want = Math.max(1, Math.min(this.agcMax, AGC_TARGET / rms));
       this.agc *= Math.pow(10, (want > this.agc ? AGC_UP_DB_S : -12 * AGC_UP_DB_S) * dt / 20);
-      this.agc = Math.max(1, Math.min(AGC_MAX, this.agc));
+      this.agc = Math.max(1, Math.min(this.agcMax, this.agc));
     }
-    if (rms > AGC_SPEECH_MIN && now - this.seenAt > this.hold && this.cap < AGC_MAX) { this.cap *= Math.pow(10, RECOVER_DB_S * dt / 20); this.loop = this.target / this.cap; }
+    if (rms > this.agcMin && now - this.seenAt > this.hold && this.cap < this.agcMax) { this.cap *= Math.pow(10, RECOVER_DB_S * dt / 20); this.loop = this.target / this.cap; }
     if (now - this.howl.at > HOLD_S && this.howlCut < 1) this.howlCut = Math.min(1, this.howlCut * Math.pow(10, RECOVER_DB_S * dt / 20));
     if (this.notches.length) this.notches = this.notches.filter(function (q) { return q.until > now; });
   };

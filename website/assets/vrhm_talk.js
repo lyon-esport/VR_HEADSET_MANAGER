@@ -637,7 +637,10 @@
         if (s.active && !listenLoopShown) toast(t('ListenLoop'), true);
         if (s.active) listenLoopHeard();
         listenLoopShown = s.active;
-      }).then(function (g) { if (g) g.connect(VC.ensureAudioCtx().destination); return g; });
+      }).then(function (g) {
+        if (g) { g.connect(VC.ensureAudioCtx().destination); if (VC.played && VC.played()) g.connect(VC.played()); }   // played: echo reference of the operator microphone
+        return g;
+      });
     }
     return listenBusReady;
   }
@@ -645,9 +648,13 @@
   // Headset next to the PC: its microphone hears the PC speakers, so everything said there comes out of them a moment
   // later, again and again. A guard per Listen notices that the sound of this headset comes back to itself (nothing
   // else can cause that) and turns this Listen down. Not for a conference, which carries the other players too.
+  // The same guard levels a quiet headset microphone (PTT.listen_agc), a conference included.
   function listenNear(hid, l, my) {
-    if (!/^\d+$/.test(String(hid)) || (cfg.settings || {}).nearVoiceReduction === false) return Promise.resolve(null);
-    return VC.createGuard({ maxLagMs: 1500, cancel: false, near: true }, function (s) {
+    var o = VC.listenGuardOptions(cfg.settings);
+    if (!/^\d+$/.test(String(hid))) o.near = false;
+    l.nearOn = o.near;
+    if (!o.near && !o.agc) return Promise.resolve(null);
+    return VC.createGuard(o, function (s) {
       if (s.recent) { if (l.onRecent) l.onRecent(s); return; }
       var db = my === l.seq && s.cutDb <= -3 ? s.cutDb : 0;
       if (db !== (l.nearDb || 0)) { l.nearDb = db; l.nearState = s; updateDynamic(); }
@@ -680,7 +687,7 @@
   }
   function nearProbe() {
     probeTimer = 0;
-    var ctx = VC.ensureAudioCtx(), list = Object.keys(listens).map(function (k) { return [k, listens[k]]; }).filter(function (x) { return x[1].near && !x[1].probed; });
+    var ctx = VC.ensureAudioCtx(), list = Object.keys(listens).map(function (k) { return [k, listens[k]]; }).filter(function (x) { return x[1].near && x[1].nearOn && !x[1].probed; });
     if (!list.length || !ctx || ctx.state !== 'running') return;
     list.forEach(function (x) { x[1].probed = true; });
     var w = probeWave(ctx.sampleRate), b = ctx.createBuffer(1, w.length, ctx.sampleRate), src = ctx.createBufferSource();
@@ -784,7 +791,7 @@
             if (!bus || my !== l.seq || !l.gain) return null;
             return listenNear(hid, l, my).then(function (n) {
               if (my !== l.seq || !l.gain) { if (n) n.port.postMessage('stop'); return; }
-              if (n) { l.gain.connect(n); n.connect(bus); l.near = n; if (!l.probed) { clearTimeout(probeTimer); probeTimer = setTimeout(nearProbe, 1200); } } else l.gain.connect(bus);
+              if (n) { l.gain.connect(n); n.connect(bus); l.near = n; if (!l.probed && l.nearOn) { clearTimeout(probeTimer); probeTimer = setTimeout(nearProbe, 1200); } } else l.gain.connect(bus);
               l.viaBus = true;
               listenSetMute(hid, l);
             });

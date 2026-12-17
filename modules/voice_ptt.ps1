@@ -79,6 +79,7 @@ $script:VoiceSettingDefaults = @{
     latch_mode               = $false
     headset_mic_source       = 'auto'
     near_voice_reduction     = $true
+    listen_agc               = $true
     conference_max_speakers  = 4
     answer_tail_sec          = 5
     hotkey                   = 'Space'
@@ -151,6 +152,7 @@ function Get-VoiceSettings {
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
         headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
         nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
+        listenAgc             = [bool](Get-VoiceSetting -Name 'listen_agc')
         conferenceMaxSpeakers = [int](Get-VoiceSetting -Name 'conference_max_speakers')
         answerTailSec         = [int](Get-VoiceSetting -Name 'answer_tail_sec')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
@@ -2100,7 +2102,7 @@ function Test-VoiceMicWanted {
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'conference_max_speakers', 'answer_tail_sec')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000

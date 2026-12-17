@@ -327,6 +327,8 @@ function Get-Config {
     $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
     # A headset next to the operator plays their voice more quietly (no echo, no howl).
     $global:PTT_near_voice_reduction = if ($pttCfg -and $null -ne $pttCfg.near_voice_reduction) { [bool]$pttCfg.near_voice_reduction } else { $true }
+    # The PC levels a quiet headset microphone (Listen, conference, Talk button answers), up to +20 dB.
+    $global:PTT_listen_agc = if ($pttCfg -and $null -ne $pttCfg.listen_agc) { [bool]$pttCfg.listen_agc } else { $true }
     # Talk button of the capture pages: seconds the player is still heard after the operator stopped talking.
     $pttTail = if ($pttCfg -and $null -ne $pttCfg.answer_tail_sec) { try { [int]$pttCfg.answer_tail_sec } catch { 5 } } else { 5 }
     $global:PTT_answer_tail_sec = [Math]::Min(60, [Math]::Max(0, $pttTail))
