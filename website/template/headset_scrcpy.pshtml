@@ -179,6 +179,7 @@
       #timer-ctrl-btn.paused  { background: rgba(234,179,8,0.40);  border-color: rgba(234,179,8,0.6);  color: #fbbf24; }
       #timer-ctrl-btn.paused:hover  { background: rgba(234,179,8,0.60);  border-color: rgba(234,179,8,0.8); }
 
+      #btn-ptt { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 41; }
       /* Timer overlay - white text centered at the bottom of the video rect */
       #timer-overlay {
         position: absolute;
@@ -278,6 +279,8 @@
     </div>
 
     <div id="timer-overlay"></div>
+    <!-- Push to talk to this headset (assets/ptt_button.js): bottom centre, only while it can work -->
+    <button id="btn-ptt" type="button" hidden></button>
 
     <button id="timer-ctrl-btn" class="action-btn" title="Start timer (long press: reset)" aria-label="Timer control">
       <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -304,6 +307,7 @@
     </div>
 
     <script src="/assets/vrhm_common.js"></script>
+    <script src="/assets/ptt_button.js"></script>
     <script>
       // -----------------------------------------------------------------------
       // WHEP (WebRTC HTTP Egress Protocol) player for mediamtx
@@ -348,6 +352,11 @@
       // process that starts the capture): the page asks for it while it has no picture, and a
       // little more slowly otherwise to notice a restart that is about to drop the stream.
       var CAPTURE_ID = '<%= $headset_id %>';
+      // ?nooverlay (bare) or ?nooverlay=1: clean picture, no push to talk button either.
+      var NO_OVERLAY = (function() {
+        var q = new URLSearchParams(window.location.search);
+        return q.has('nooverlay') && ['0', 'false'].indexOf((q.get('nooverlay') || '').toLowerCase()) === -1;
+      })();
       var capture = { starting: false, scrcpy: true, autoRestart: false, known: false };
       var capturePollTimer = null;
       var hasPicture = false;
@@ -488,6 +497,7 @@
             if (Date.now() >= recordPendingUntil) { setRecordBtn(!!j.record); }
             document.getElementById('black-warn').classList.toggle('show',
               !!j.capture_black && j.scrcpy !== false && window.self === window.top);
+            if (window.self === window.top && !NO_OVERLAY) { PttButton.update(document.getElementById('btn-ptt'), CAPTURE_ID, !!j.ptt_ready); }
             if (document.hidden && pausedForVisibility) { return; }
             if (capture.starting && hasPicture) {
               // The stream is about to be replaced: say so over the frozen last picture.

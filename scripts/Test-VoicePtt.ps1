@@ -96,6 +96,26 @@ $r = Start-VoicePtt -Operator 'manu' -TargetType all
 Assert-Case 'stop during a start: the next start works' ($r.Ok -and @((Get-VoiceState).Operators).Count -eq 1)
 [void](Stop-VoicePtt -Operator 'manu')
 
+# ------------------------------------------------------------------ push to talk button of the capture pages
+Reset-Fakes
+$realTel = (Get-Command Get-CompanionTelemetry).ScriptBlock
+$hadMtx = $global:mediamtxEnabled; $global:mediamtxEnabled = $true
+foreach ($c in @(@('1.7.1', $true), @('1.5.0', $true), @('1.4.5', $false), @('', $false), @('2.0.0-beta', $true))) {
+    $script:fakeVer = $c[0]
+    Set-Item -Path function:Get-CompanionTelemetry -Value { param([int]$HeadsetId, [int]$MaxAgeSec = 0) [PSCustomObject]@{ _cap = [PSCustomObject]@{ appVersion = $script:fakeVer } } }
+    Assert-Case ("ptt button: Companion '{0}' -> {1}" -f $c[0], $c[1]) ((Test-HeadsetPttReady -HeadsetId 3) -eq $c[1])
+}
+$script:fakeVer = '1.7.1'
+$global:mediamtxEnabled = $false
+Assert-Case 'ptt button: hidden without MediaMTX' (-not (Test-HeadsetPttReady -HeadsetId 3))
+$global:mediamtxEnabled = $hadMtx
+Set-Item -Path function:Get-CompanionTelemetry -Value $realTel
+$global:mediamtxEnabled = $true
+Assert-Case 'ptt button: hidden when the Companion does not report' (-not (Test-HeadsetPttReady -HeadsetId 3))
+$global:mediamtxEnabled = $hadMtx
+$btnJs = Get-Content -LiteralPath (Join-Path $root 'website\assets\ptt_button.js') -Raw -Encoding UTF8
+Assert-Case 'ptt button: ASCII only' ($btnJs -notmatch '[^\x00-\x7F]')
+
 # ------------------------------------------------------------------ offline headsets do not delay the others
 Reset-Fakes
 $allIds = @(Resolve-VoiceTarget -Type all | ForEach-Object { [int]$_.Id })

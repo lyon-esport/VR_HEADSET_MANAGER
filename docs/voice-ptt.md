@@ -146,6 +146,10 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 
 `website/assets/voice_client.js` is the operator side of push to talk, shared by every page that talks. A press opens the microphone, a release closes it, so the browser indicator is on only during a talk. The connection to MediaMTX stays open between talks and carries silence, so a press only waits for the microphone. *Hold to test* shows the level without talking. Each page publishes to its own path `ptt/op-<name>-<page id>`; `GET /api/voice/state` gives `path` (`ptt/op-<name>`, what the Stream Deck compares) and `voicePath`.
 
+## Push to talk on the captures
+
+`website/assets/ptt_button.js` puts a *Talk* button at the bottom of each tile of `video_monitor.html` and of the `<name>[video].html` page. It talks to that headset only, with the same operator name, microphone and latch setting as the Talk page of that browser. It is shown only while the talk can work (`ptt_ready`: push to talk and MediaMTX on, headset switch on, Companion 1.5 or later reporting) and never with `?nooverlay`, in OBS, or when both the status and the timer overlays are hidden. Amber: opening. Red *ON AIR*: the voice goes out; the dot is green when the headset plays it. On a plain HTTP page of another device the browser gives no microphone: the button then opens the Talk page, which leads to HTTPS.
+
 ## Offline headsets in a target
 
 The server calls every headset of a target at the same time and waits for those that reported in the last seconds (and, on a stop, for those that accepted the talk). The others get 120 ms to answer instead of the whole `companion_timeout_ms`, so a talk to a group or to all headsets starts and stops as fast as a talk to one headset, also when some are switched off. A single headset always gets the whole timeout.

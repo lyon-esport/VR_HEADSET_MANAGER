@@ -572,6 +572,23 @@ function Get-HeadsetVoiceEnabled {
     } catch { return $true }
 }
 
+# Whether a talk to this headset can work right now: push to talk and MediaMTX on, the switch of the
+# headset on, and a Companion with the voice feature (1.5 or later) that reported recently. Read by
+# the status routes for the push to talk button of the capture pages. Never throws.
+# Example: Test-HeadsetPttReady -HeadsetId 10
+function Test-HeadsetPttReady {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    try {
+        if (-not [bool](Get-VoiceSetting -Name 'enabled') -or -not [bool]$global:mediamtxEnabled) { return $false }
+        $tel = Get-CompanionTelemetry -HeadsetId $HeadsetId
+        if (-not $tel -or -not $tel._cap) { return $false }
+        $v = [version]'0.0'
+        if (-not [version]::TryParse((([string]$tel._cap.appVersion) -replace '[^0-9.].*$', ''), [ref]$v)) { return $false }
+        if ($v -lt [version]'1.5') { return $false }
+        return (Get-HeadsetVoiceEnabled -HeadsetId $HeadsetId)
+    } catch { return $false }
+}
+
 # Ids of the registered headsets whose push to talk is off. Wrap in @().
 # Example: @(Get-VoiceOffHeadsetIds) -contains 3
 function Get-VoiceOffHeadsetIds {

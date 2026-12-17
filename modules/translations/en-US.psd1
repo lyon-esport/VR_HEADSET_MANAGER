@@ -1529,6 +1529,8 @@
             PttGroup            = 'Talk to {0}'
             PttGroupOn          = 'TALKING to {0}'
             PttHeadset          = 'Talk'
+            PttButtonHold       = 'Hold to talk to this headset'
+            PttButtonLatch      = 'Press to talk to this headset, press again to stop'
             PttHeadsetOn        = 'TALKING'
             PttEmptyGroup       = 'This group has no headset.'
             GroupsTitle         = 'Groups'

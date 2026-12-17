@@ -437,6 +437,8 @@ function Invoke-RouteHeadsetStatus {
             battery_ctrl_left    = $battLeft
             battery_ctrl_right   = $battRight
             accessories          = $accessories
+            # A talk to this headset can work now: the capture pages show their push to talk button.
+            ptt_ready            = (Test-HeadsetPttReady -HeadsetId ([int]$headsetRow.ID))
             charging             = [bool]($row.Charging -eq 'True')
             charging_wattage     = if ($row.ChargingWattage -and $row.ChargingWattage -ne '-') { $row.ChargingWattage } else { '' }
             battery_power        = if ($row.BatteryPower -and $row.BatteryPower -ne '-') { $row.BatteryPower } else { '' }
@@ -983,6 +985,7 @@ function Invoke-RouteHeadsetsStatus {
                     battery_ctrl_left     = if ($info.BatteryControllerLeft  -and $info.BatteryControllerLeft  -ne '-') { $info.BatteryControllerLeft  } else { '-' }
                     battery_ctrl_right    = if ($info.BatteryControllerRight -and $info.BatteryControllerRight -ne '-') { $info.BatteryControllerRight } else { '-' }
                     accessories           = $accessories
+                    ptt_ready             = (Test-HeadsetPttReady -HeadsetId ([int]$h.ID))
                     temp                  = if ($info.Temp -and $info.Temp -ne '-') { $info.Temp } else { '-' }
                     cpu_temp              = if ($info.CpuTemp -and $info.CpuTemp -ne '-') { $info.CpuTemp } else { '-' }
                     adb_transport         = if ($info.AdbTransport -and $info.AdbTransport -ne '-') { $info.AdbTransport } else { '' }

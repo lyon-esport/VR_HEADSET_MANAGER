@@ -1529,6 +1529,8 @@
             PttGroup            = 'Parler a {0}'
             PttGroupOn          = 'EN COURS vers {0}'
             PttHeadset          = 'Parler'
+            PttButtonHold       = 'Maintenir pour parler a ce casque'
+            PttButtonLatch      = 'Appuyer pour parler a ce casque, appuyer encore pour arreter'
             PttHeadsetOn        = 'EN COURS'
             PttEmptyGroup       = 'Ce groupe ne contient aucun casque.'
             GroupsTitle         = 'Groupes'

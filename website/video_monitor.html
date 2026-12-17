@@ -12,6 +12,7 @@
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
   <script src="assets/accessories.js"></script>
+  <script src="assets/ptt_button.js"></script>
   <style>
     /* --------- Configuration --------------------------------------------------------------------------------------------------------------------------------------------------------------------- */
     :root {
@@ -243,13 +244,20 @@
 
     /* Haptic accessory chips - bottom-left of a streaming tile (a no-stream tile already shows
        them in its status overlay, which fills the cell). Scaled with the cell like the badge above. */
-    .cell-accessories {
+    /* Bottom centre of a tile: the chips, then the push to talk button. */
+    .cell-bottom {
       position: absolute;
       left: 50%; bottom: 1.2%;
       transform: translateX(-50%);
-      z-index: 15;
-      max-width: 60%;
+      z-index: 25;
+      max-width: 70%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
     }
+    .cell-bottom > * { pointer-events: auto; }
+    .status-hidden.timer-hidden .cell-ptt { display: none !important; }   /* nooverlay / wall view without overlays */
     .cell-accessories .acc-row { justify-content: center; }
     .cell-accessories .acc-row { font-size: max(10px, 1.5cqw); }
     .cell-accessories:empty { display: none; }
@@ -1258,13 +1266,15 @@
               record:     !!item.record,
               runningApp: item.running_app || '',
               id:         item.id,
-              accessories: item.accessories
+              accessories: item.accessories,
+              pttReady:   !!item.ptt_ready
             };
             autoRestartState[item.display_name] = item.scrcpy_auto_restart;
           });
           headsetStatus = newStatus;
           updateRunningApps();
           updateAccessories();
+          updatePttButtons();
           if (!initialFilterApplied) {
             initialFilterApplied = true;
             if (filterIds.length) {
@@ -1328,6 +1338,14 @@
 
     // ------ Haptic accessory chips (shared helper: assets/accessories.js) ------------------------------------------------
     // innerHTML is only rewritten when the markup changed, so a 5 s poll does not churn the DOM.
+    // Push to talk button of each tile: shown while the server says a talk to that headset can work.
+    function updatePttButtons() {
+      document.querySelectorAll('[data-ptt-cell]').forEach(function(el) {
+        var st = headsetStatus[el.dataset.pttCell];
+        if (st) PttButton.update(el, st.id, st.pttReady);
+      });
+    }
+
     function updateAccessories() {
       document.querySelectorAll('[data-accessories-cell]').forEach(function(el) {
         var st   = headsetStatus[el.dataset.accessoriesCell] || {};
@@ -1902,7 +1920,8 @@
           '</button>' +
         '</div>' +
         '<div class="running-app hidden" data-running-app="' + dn + '"><span class="running-app-name"></span></div>' +
-        '<div class="cell-accessories" data-accessories-cell="' + dn + '"></div>' +
+        '<div class="cell-bottom"><div class="cell-accessories" data-accessories-cell="' + dn + '"></div>' +
+        '<button type="button" class="cell-ptt" data-ptt-cell="' + dn + '" hidden></button></div>' +
         '<div class="timer-overlay" data-timer-cell="' + id + '"></div>' +
         '<button class="cell-timer-btn" data-timer-cell="' + id + '" title="Start timer (long press: reset)" aria-label="Timer control">' +
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
