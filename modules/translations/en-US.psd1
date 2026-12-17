@@ -1460,6 +1460,8 @@
         NotAllowed          = 'Your profile does not allow this.'
         OutOfScope          = "{0} is limited to the group '{1}'."
         CliPttSwitch        = 'Push to talk on/off for a headset'
+        CliMicSource        = 'Headset microphone source: {0}'
+        CliMicSourceSet     = 'Headset microphone source is now: {0}. It applies to the next listen.'
         CliPttSwitchLater   = 'saved, the headset gets it when it answers ({0})'
         Talk = @{
             PttSettings         = 'PTT settings'
@@ -1576,6 +1578,8 @@
             ListenTap           = 'Tap to play'
             ListenFailed        = 'Could not listen to {0}: {1}'
             ListenLost          = 'The audio of {0} stopped.'
+            MicPathApp          = 'Sound sent by the VRHM app of the headset'
+            MicPathScrcpy       = 'Sound captured by scrcpy (longer delay)'
             TalkFailed          = 'Talk failed: {0}'
             TalkPartial         = 'Not reached: {0}'
             MicDeviceLabel      = 'Microphone device'

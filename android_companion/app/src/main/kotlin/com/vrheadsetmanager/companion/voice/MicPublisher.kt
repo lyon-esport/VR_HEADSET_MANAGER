@@ -1,0 +1,114 @@
+package com.vrheadsetmanager.companion.voice
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.util.Log
+
+/**
+ * Sends the headset microphone to the VRHM server while somebody listens: [MicCapture] -> [SpeechGate] ->
+ * [OpusEncoder] -> [RtspPublisher]. With the gate, silence costs one packet every [KEEPALIVE_BLOCKS] blocks
+ * (the stream stays alive) and [PRE_ROLL] blocks from before the voice are sent first, so no syllable is cut.
+ */
+object MicPublisher {
+    private const val TAG = "VRHMVoice"
+    private const val BITRATE = 24_000
+    private const val PRE_ROLL = 2
+    private const val KEEPALIVE_BLOCKS = 20
+
+    private class Run(val path: String, val gated: Boolean) {
+        val startedAt = SystemClock.elapsedRealtime()
+        val gate = SpeechGate(MicCapture.BLOCK_MS)
+        lateinit var mic: MicCapture
+        lateinit var rtsp: RtspPublisher
+        var encoder: OpusEncoder? = null
+        var blocks = 0L
+        @Volatile var encoderDelayMs = 0L
+        @Volatile var onlyZeros = true
+        private val held = ArrayDeque<Pair<ShortArray, Long>>()
+        private var sinceSent = 0
+        private var silentBefore = true
+
+        fun onBlock(pcm: ShortArray) {
+            val index = blocks++
+            if (onlyZeros && pcm.any { it.toInt() != 0 }) onlyZeros = false
+            val open = gate.offer(mic.levelDb) || !gated
+            if (open) {
+                while (held.isNotEmpty()) held.removeFirst().let { send(it.first, it.second) }
+                send(pcm, index)
+                return
+            }
+            held.addLast(pcm.copyOf() to index)
+            if (held.size > PRE_ROLL) held.removeFirst()
+            silentBefore = true
+            if (++sinceSent >= KEEPALIVE_BLOCKS) { send(pcm, index); held.clear(); silentBefore = true }
+        }
+
+        private fun send(pcm: ShortArray, index: Long) {
+            sinceSent = 0
+            val enc = encoder ?: OpusEncoder(MicCapture.RATE, BITRATE).also { encoder = it }
+            enc.encode(pcm, index * MicCapture.BLOCK_MS * 1000L) { opus, us -> encoderDelayMs = index * MicCapture.BLOCK_MS - us / 1000; rtsp.send(opus, us * 48 / 1000, silentBefore); silentBefore = false }
+        }
+    }
+
+    @Volatile private var run: Run? = null
+    val isOn: Boolean get() = run != null
+    private var lastEnd = ""
+
+    fun hasPermission(ctx: Context) = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Starts sending to [path] of the server, or keeps the stream that already does. Returns null, or why not. */
+    @Synchronized
+    fun start(ctx: Context, path: String, rtspPort: Int, gated: Boolean): String? {
+        if (!VoiceManager.isEnabled(ctx)) return "push to talk is off on this headset"
+        if (!hasPermission(ctx)) return "microphone permission missing"
+        val host = VoiceManager.reportHost(ctx) ?: return "no VRHM server host known"
+        run?.let { if (it.path == path && it.gated == gated && it.mic.isRunning) return null }
+        stop("replaced")
+        com.vrheadsetmanager.companion.CompanionService.microphoneInUse(true)
+        val r = Run(path, gated)
+        r.mic = MicCapture(ctx.applicationContext) { pcm, _ -> r.onBlock(pcm) }
+        r.rtsp = RtspPublisher(VoicePaths.buildUrl(host, rtspPort, path)) { why -> Thread { stop("server lost: $why", r) }.start() }
+        run = r
+        lastEnd = ""
+        r.rtsp.start()
+        r.mic.start()
+        Log.i(TAG, "microphone -> $path${if (gated) " (speech only)" else ""}")
+        return null
+    }
+
+    @Synchronized
+    fun stop(why: String = "stopped"): Boolean {
+        val r = run ?: return false
+        stop(why, r)
+        return true
+    }
+
+    @Synchronized
+    private fun stop(why: String, r: Run) {
+        if (run !== r) return
+        run = null
+        lastEnd = why
+        r.mic.stop()
+        r.rtsp.stop()
+        r.encoder?.release()
+        com.vrheadsetmanager.companion.CompanionService.microphoneInUse(false)
+        Log.i(TAG, "microphone off ($why), ${r.rtsp.sent} packets sent, ${r.rtsp.dropped} dropped, capture ${r.mic.delayMs} ms, encoder ${r.encoderDelayMs} ms")
+    }
+
+    @Synchronized
+    fun status(ctx: Context): Map<String, Any?> {
+        val r = run ?: return mapOf("active" to false, "permission" to hasPermission(ctx), "lastEnd" to lastEnd)
+        return linkedMapOf(
+            "active" to r.mic.isRunning, "permission" to true, "path" to r.path, "connected" to r.rtsp.connected,
+            "blocks" to r.blocks, "packets" to r.rtsp.sent, "dropped" to r.rtsp.dropped,
+            "levelDb" to Math.round(r.mic.levelDb), "floorDb" to Math.round(r.gate.floorDb), "speaking" to r.gate.isOpen,
+            // Nothing but zeros = Android gives no sound, whatever it says in "silenced".
+            "silenced" to (r.mic.silenced == true || (r.onlyZeros && r.blocks * MicCapture.BLOCK_MS >= 1000)),
+            "captureDelayMs" to r.mic.delayMs, "encoderDelayMs" to r.encoderDelayMs,
+            "heard" to !r.onlyZeros,
+            "ageMs" to SystemClock.elapsedRealtime() - r.startedAt, "error" to (r.mic.error ?: r.rtsp.lastError),
+        )
+    }
+}

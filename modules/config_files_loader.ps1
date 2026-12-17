@@ -314,6 +314,9 @@ function Get-Config {
     $global:PTT_operator_voice_in_stream = if ($pttCfg -and $null -ne $pttCfg.operator_voice_in_stream) { [bool]$pttCfg.operator_voice_in_stream } else { $false }
     $global:PTT_record_player_answers    = if ($pttCfg -and $null -ne $pttCfg.record_player_answers) { [bool]$pttCfg.record_player_answers } else { $false }
     $global:PTT_latch_mode = if ($pttCfg -and $null -ne $pttCfg.latch_mode) { [bool]$pttCfg.latch_mode } else { $false }
+    # How the headset microphone reaches the PC: auto (headset app, scrcpy when it cannot), companion or scrcpy.
+    $pttMicSrc = if ($pttCfg -and $null -ne $pttCfg.headset_mic_source) { ([string]$pttCfg.headset_mic_source).Trim().ToLowerInvariant() } else { 'auto' }
+    $global:PTT_headset_mic_source = if ($pttMicSrc -in @('auto', 'companion', 'scrcpy')) { $pttMicSrc } else { 'auto' }
     $pttHotkey = if ($pttCfg -and $null -ne $pttCfg.hotkey) { ([string]$pttCfg.hotkey).Trim() } else { 'Space' }
     $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
     # The operator voice is never quieter than this on the headset (0 = it follows the game volume).

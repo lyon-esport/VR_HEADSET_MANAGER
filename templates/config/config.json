@@ -30,6 +30,7 @@
                 "operator_voice_in_stream":  false,
                 "record_player_answers":  false,
                 "latch_mode":  false,
+                "headset_mic_source":  "auto",
                 "hotkey":  "Space",
                 "transport":  "tcp",
                 "jitter_ms":  40,

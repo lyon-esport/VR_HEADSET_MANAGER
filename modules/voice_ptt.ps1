@@ -38,6 +38,9 @@ $script:VoiceRemotePageRefreshSec = 4               # a page registers itself at
 $script:VoiceListenClaimSec      = 60             # a 'starting' listen claim older than this is stale
 $script:VoiceStartToleranceTicks = 20000000        # process start time match tolerance (2 s)
 $script:VoiceListenDataWaitMs    = 15000           # first mic data arrives ~5 s after scrcpy starts
+$script:VoiceMicReadyWaitMs      = 3500            # the headset app must deliver sound within this time, else scrcpy takes over
+$script:VoiceMicRetrySec         = 300             # after a failure of the headset app, 'auto' starts with scrcpy for this long
+$script:VoiceMicLostSec          = 4               # a headset app stream missing from mediamtx for this long is dead
 $script:VoiceListenReadyWaitMs   = 2000            # wait for mediamtx to list mic/<headset> as published (ffmpeg exit ends it)
 $script:VoiceListenStopWaitMs    = 3000            # wait for ffmpeg to finish its file after scrcpy ends
 $script:VoiceToneFrequencyHz     = 1000            # test tone
@@ -73,6 +76,7 @@ $script:VoiceSettingDefaults = @{
     operator_voice_in_stream = $false
     record_player_answers    = $false
     latch_mode               = $false
+    headset_mic_source       = 'auto'
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -141,6 +145,7 @@ function Get-VoiceSettings {
         operatorVoiceInStream = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
         recordPlayerAnswers   = [bool](Get-VoiceSetting -Name 'record_player_answers')
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
+        headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
         transport             = [string](Get-VoiceSetting -Name 'transport')
         jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
@@ -817,12 +822,12 @@ function Remove-HeadsetVoiceEnabled {
 # are hashtables of hashtable entries keyed by operator path / headset id / operator path.
 # epoch counts emergency stops (see Stop-VoiceAll). Internal. Example: $s = Get-VoiceStateData; $s.listens.Count
 function Get-VoiceStateData {
-    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{} }
+    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{}; micFails = @{} }
     $raw = $null
     try { $raw = Get-DbKeyValue -Key $script:VoiceStateKey } catch { $raw = $null }
     if (-not $raw) { return $state }
     if ($raw.PSObject.Properties['epoch'] -and $null -ne $raw.epoch) { $state.epoch = [int]$raw.epoch }
-    foreach ($section in @('operators', 'listens', 'pushes', 'stops')) {
+    foreach ($section in @('operators', 'listens', 'pushes', 'stops', 'micFails')) {
         $prop = $raw.PSObject.Properties[$section]
         if (-not $prop -or -not $prop.Value) { continue }
         foreach ($p in $prop.Value.PSObject.Properties) {
@@ -893,7 +898,8 @@ function Stop-VoiceProcess {
 }
 
 # $true when a listen entry of the voice state is alive: a 'starting' claim whose owner process
-# lives and is younger than 60 s, or an active entry whose scrcpy AND ffmpeg processes live.
+# lives and is younger than 60 s, an active entry whose scrcpy AND ffmpeg processes live, or one sent by
+# the headset app (source 'companion') whose stream is still published.
 # Example: Test-VoiceListenEntryAlive -Entry $state.listens['3']
 function Test-VoiceListenEntryAlive {
     param($Entry)
@@ -902,16 +908,32 @@ function Test-VoiceListenEntryAlive {
         if ((Get-VoiceAgeSec -Stamp ([string]$Entry.startedAt)) -gt $script:VoiceListenClaimSec) { return $false }
         return (Test-VoiceProcessAlive -ProcessId ([int]$Entry['ownerPid']))
     }
+    if ([string]$Entry['source'] -eq 'companion') { return (Test-VoiceMicStreamAlive -MicPath ([string]$Entry.micPath)) }
     return ((Test-VoiceProcessAlive -ProcessId ([int]$Entry.scrcpyPid) -Name 'scrcpy' -StartTicks ([long]$Entry['scrcpyStart'])) -and
             (Test-VoiceProcessAlive -ProcessId ([int]$Entry.ffmpegPid) -Name 'ffmpeg' -StartTicks ([long]$Entry['ffmpegStart'])))
 }
 
+# $false once mediamtx has listed the stream of a headset app as not published for VoiceMicLostSec. An
+# unreadable media server counts as alive. One API read per 2 s in each process. Never throws.
+# Example: Test-VoiceMicStreamAlive -MicPath 'mic/q3_blue'
+function Test-VoiceMicStreamAlive {
+    param([string]$MicPath)
+    $now = [datetime]::UtcNow
+    if (-not $script:VoiceMicSeen) { $script:VoiceMicSeen = @{ At = [datetime]::MinValue; States = $null; Lost = @{} } }
+    $m = $script:VoiceMicSeen
+    if (($now - $m.At).TotalSeconds -ge 2) { $m.States = Get-MediaMtxPathStates -TimeoutMs 400; $m.At = $now }
+    if (-not $m.States -or ($m.States[$MicPath] -and [bool]$m.States[$MicPath].Ready)) { [void]$m.Lost.Remove($MicPath); return $true }
+    if (-not $m.Lost.ContainsKey($MicPath)) { $m.Lost[$MicPath] = $now }
+    return (($now - $m.Lost[$MicPath]).TotalSeconds -lt $script:VoiceMicLostSec)
+}
+
 # Current voice state, READ ONLY (no write, no kill; stale cleanup is Invoke-VoiceStateMaintenance):
 # operator sessions, live listens (State 'starting' or 'active') and live PC microphone pushes.
-# Returns @{ Operators; Listens; Pushes; MaxTalkSec } with PascalCase objects. Never throws.
+# Lost = headset ids whose headset app stopped sending without a stop from VRHM.
+# Returns @{ Operators; Listens; Lost; Pushes; MaxTalkSec } with PascalCase objects. Never throws.
 # Example: (Get-VoiceState).Operators | ForEach-Object { $_.Operator }
 function Get-VoiceState {
-    $result = @{ Operators = @(); Listens = @(); Pushes = @(); MaxTalkSec = $script:VoicePttMaxTalkSec }
+    $result = @{ Operators = @(); Listens = @(); Lost = @(); Pushes = @(); MaxTalkSec = $script:VoicePttMaxTalkSec }
     try {
         $state = Get-VoiceStateData
         $result.Operators = @($state.operators.Keys | Sort-Object | ForEach-Object {
@@ -928,10 +950,12 @@ function Get-VoiceState {
             [PSCustomObject]@{
                 HeadsetId = [int]$e.headsetId; Name = [string]$e.name; MicPath = [string]$e.micPath
                 State = $(if ([string]$e['state'] -eq 'starting') { 'starting' } else { 'active' })
+                Source = $(if ($e['source']) { [string]$e['source'] } else { 'scrcpy' }); Fallback = [string]$e['fallback']
                 ScrcpyPid = [int]$e.scrcpyPid; FfmpegPid = [int]$e.ffmpegPid
                 StartedAt = [string]$e.startedAt; RecordFile = [string]$e.recordFile
             }
         })
+        $result.Lost = @($state.listens.Keys | Where-Object { [string]$state.listens[$_]['source'] -eq 'companion' -and -not (Test-VoiceListenEntryAlive -Entry $state.listens[$_]) } | ForEach-Object { [int]$_ })
         $result.Pushes = @($state.pushes.Keys | Where-Object { Test-VoiceProcessAlive -ProcessId ([int]$state.pushes[$_].pid) -Name 'ffmpeg' -StartTicks ([long]$state.pushes[$_]['pidStart']) } | Sort-Object | ForEach-Object {
             $e = $state.pushes[$_]
             [PSCustomObject]@{ Operator = [string]$e.operator; Path = [string]$e.path; Pid = [int]$e.pid; Source = [string]$e.source; StartedAt = [string]$e.startedAt }
@@ -962,6 +986,7 @@ function Invoke-VoiceStateMaintenance {
             Write-Log ("Voice: operator session {0} older than {1} s stopped and removed" -f $k, $script:VoiceOperatorSafetyNetSec) -Level WARNING
         }
         foreach ($k in $deadListens) {
+            if ([string]$state.listens[$k]['source'] -eq 'companion') { Set-VoiceMicFailure -HeadsetId ([int]$k) -Reason 'the stream of the headset app stopped' }
             [void](Stop-VoiceListen -HeadsetId ([int]$k))
             Write-Log ("Voice: listen on headset {0} ended (a process is gone) - entry removed" -f $k) -Level INFO
         }
@@ -1735,7 +1760,9 @@ function Start-VoiceListen {
     return (Start-VoiceListenMany -HeadsetIds @($HeadsetId))[[string]$HeadsetId]
 }
 
-# Starts listening to one or several players: audio-only scrcpy capture of the headset microphone (raw PCM, next
+# Starts listening to one or several players. The headset app sends the microphone itself to mediamtx
+# (Start-VoiceMicFromApp); where it cannot, scrcpy takes over (setting PTT.headset_mic_source: auto,
+# companion = never scrcpy, scrcpy = never the app). The scrcpy way: audio-only scrcpy capture of the headset microphone (raw PCM, next
 # to any running video capture) -> pipe bridge -> ffmpeg -> mediamtx path mic/<name>. With
 # PTT.record_player_answers the stream is also written to an .mka file in the headset recordings
 # folder. Needs MediaMTX on and a streaming capture mode. The listen entry is CLAIMED in the
@@ -1743,7 +1770,7 @@ function Start-VoiceListen {
 # any process answers "already starting" or "already active"; the claim is released on failure.
 # An emergency stop during the start undoes it. The steps run over all headsets one step at a time, so
 # the slow part (waiting for the first sound of each headset) is shared: several headsets take about
-# the time of one. Returns headset id (string) -> @{ Ok; AlreadyRunning; MicPath; RecordFile; Error }.
+# the time of one. Returns headset id (string) -> @{ Ok; AlreadyRunning; MicPath; RecordFile; Error; Source }.
 # Example: (Start-VoiceListenMany -HeadsetIds 3, 10)['10'].MicPath
 function Start-VoiceListenMany {
     param([Parameter(Mandatory)][int[]]$HeadsetIds)
@@ -1753,12 +1780,18 @@ function Start-VoiceListenMany {
         $c = Open-VoiceListen -HeadsetId $id
         if ($c.Done) { $out[[string]$id] = $c.Done } else { $open += $c }
     }
+    $app = Start-VoiceMicFromApp -Contexts $open
+    foreach ($k in $app.Keys) { $out[$k] = $app[$k] }
+    $open = @($open | Where-Object { -not $app.ContainsKey($_.key) } | ForEach-Object {
+        $c = Start-VoiceListenCapture -C $_
+        if ($c.Done) { $out[[string]$_.HeadsetId] = $c.Done } else { $c }
+    })
     foreach ($c in $open) { Connect-VoiceListen -C $c }
     foreach ($c in $open) { $out[[string]$c.HeadsetId] = Complete-VoiceListen -C $c }
     return $out
 }
 
-# Step 1 of Start-VoiceListenMany: claims the listen and starts the capture. Returns the context of the
+# Step 1 of Start-VoiceListenMany: checks and claims the listen. Returns the context of the
 # next steps, or @{ Done = <result> } when there is nothing more to do.
 function Open-VoiceListen {
     param([Parameter(Mandatory)][int]$HeadsetId)
@@ -1770,15 +1803,6 @@ function Open-VoiceListen {
     if (-not $avail.Available) { return (& $fail (Get-VoiceMediaMtxError -Reason $avail.Reason)) }
     $row = Get-HeadsetDiagTarget -Id $HeadsetId
     if (-not $row) { return (& $fail (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.')) }
-    if (-not $global:scrcpyFilePath -or -not (Test-Path -LiteralPath $global:scrcpyFilePath)) {
-        return (& $fail (Get-VoiceText -Key 'ScrcpyMissing' -Fallback 'scrcpy.exe was not found.'))
-    }
-    if (-not $global:ffmpegFilePath -or -not (Test-Path -LiteralPath $global:ffmpegFilePath)) {
-        return (& $fail (Get-VoiceText -Key 'FfmpegMissing' -Fallback 'ffmpeg.exe was not found.'))
-    }
-    $device = Resolve-HeadsetAdbDevice -Headset $row
-    if (-not $device) { return (& $fail (Get-VoiceText -Key 'HeadsetNotReachable' -Fallback 'The headset is not reachable over USB or WiFi ADB.')) }
-
     $display = Convert-Displayname -displayName ([string]$row.Name)
     $safe    = 'mic_' + $display
     $micPath = Get-VoiceMicPath -HeadsetName ([string]$row.Name)
@@ -1809,19 +1833,190 @@ function Open-VoiceListen {
     }
     if (-not $claim.Won) {
         if ($claim.Reason -eq 'active') {
-            return @{ Done = @{ Ok = $true; AlreadyRunning = $true; MicPath = [string]$claim.Existing.micPath; RecordFile = [string]$claim.Existing.recordFile; Error = '' } }
+            return @{ Done = @{ Ok = $true; AlreadyRunning = $true; Source = [string]$claim.Existing['source']; MicPath = [string]$claim.Existing.micPath; RecordFile = [string]$claim.Existing.recordFile; Error = '' } }
         }
         return (& $fail (Get-VoiceText -Key 'ListenAlreadyStarting' -Fallback 'Listening to this headset is already starting.'))
     }
 
-    $C = @{ HeadsetId = $HeadsetId; row = $row; safe = $safe; micPath = $micPath; rtspUrl = $rtspUrl; key = $key; claim = $claim
+    return @{ HeadsetId = $HeadsetId; row = $row; display = $display; names = $names; fallback = ''; safe = $safe; micPath = $micPath; rtspUrl = $rtspUrl; key = $key; claim = $claim
             recordFile = ''; bridge = $null; scrcpyProc = $null; push = $null; lock = $null; errWriter = $null; failed = '' }
+}
+
+# The .mka file of a listen when PTT.record_player_answers is on, else ''. Creates the folder. Internal.
+function New-VoiceListenRecordFile {
+    param([Parameter(Mandatory)][string]$Display)
+    if (-not [bool](Get-VoiceSetting -Name 'record_player_answers') -or -not $global:scrcpyRecordFolder) { return '' }
+    $folder = Join-Path -Path $global:scrcpyRecordFolder -ChildPath ("{0}\{1}" -f (Get-Date -Format 'yyyy-MM-dd'), $Display)
+    if (-not (Test-Path -LiteralPath $folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
+    return (Join-Path -Path $folder -ChildPath ("{0}_{1}_mic.mka" -f $Display, (Get-Date -Format 'yyyyMMdd_HHmmss')))
+}
+
+# Remembers that the headset app could not deliver the microphone of one headset ('auto' then starts with
+# scrcpy for VoiceMicRetrySec). -Reason '' forgets it. Internal.
+function Set-VoiceMicFailure {
+    param([Parameter(Mandatory)][int]$HeadsetId, [string]$Reason = '')
+    $voiceKey = [string]$HeadsetId; $voiceReason = $Reason
     try {
-        if ([bool](Get-VoiceSetting -Name 'record_player_answers') -and $global:scrcpyRecordFolder) {
-            $folder = Join-Path -Path $global:scrcpyRecordFolder -ChildPath ("{0}\{1}" -f (Get-Date -Format 'yyyy-MM-dd'), $display)
-            if (-not (Test-Path -LiteralPath $folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
-            $C.recordFile = Join-Path -Path $folder -ChildPath ("{0}_{1}_mic.mka" -f $display, (Get-Date -Format 'yyyyMMdd_HHmmss'))
+        if (-not $Reason -and -not (Get-VoiceStateData).micFails.ContainsKey($voiceKey)) { return }
+        Edit-VoiceState -Edit { param($s) if ($voiceReason) { $s.micFails[$voiceKey] = @{ at = (Get-VoiceNowText); why = $voiceReason } } else { [void]$s.micFails.Remove($voiceKey) } }
+    } catch { }
+}
+
+# Pure. The way to get the microphone of one headset: 'companion' or 'scrcpy'. -Setting = PTT.headset_mic_source,
+# -AppVersion = version of the headset app ('' = unknown or not reporting), -FailedAgoSec = age of its last failure.
+# Example: Resolve-VoiceMicSource -Setting auto -AppVersion '1.8.0' -FailedAgoSec 9999   # -> companion
+function Resolve-VoiceMicSource {
+    param([string]$Setting = 'auto', [string]$AppVersion = '', [int]$FailedAgoSec = [int]::MaxValue)
+    if ($Setting -eq 'scrcpy' -or $Setting -eq 'companion') { return $Setting }
+    $v = [version]'0.0'
+    if (-not [version]::TryParse(($AppVersion -replace '[^0-9.].*$', ''), [ref]$v) -or $v -lt [version]'1.8') { return 'scrcpy' }
+    if ($FailedAgoSec -lt $script:VoiceMicRetrySec) { return 'scrcpy' }
+    return 'companion'
+}
+
+# Asks the headset app of every context (Open-VoiceListen) to send its microphone and waits until the sound
+# really arrives: published in mediamtx, and not the silence Android gives to an app without the right to
+# record. A missing permission is granted over adb once. Returns headset id (string) -> result for the
+# headsets that are done; the others go on with scrcpy (their .fallback says why). Internal.
+function Start-VoiceMicFromApp {
+    param([AllowEmptyCollection()][array]$Contexts = @())
+    $done = @{}
+    $setting = [string](Get-VoiceSetting -Name 'headset_mic_source')
+    $state = Get-VoiceStateData
+    $wait = @{}
+    foreach ($c in @($Contexts)) {
+        $version = ''
+        $tel = Get-CompanionTelemetry -HeadsetId $c.HeadsetId
+        if ($tel -and $tel._cap) { $version = [string]$tel._cap.appVersion }
+        $failedAgo = [int]::MaxValue
+        if ($state.micFails[$c.key]) { $failedAgo = Get-VoiceAgeSec -Stamp ([string]$state.micFails[$c.key].at) }
+        if ((Resolve-VoiceMicSource -Setting $setting -AppVersion $version -FailedAgoSec $failedAgo) -eq 'companion') { $wait[$c.key] = $c }
+        elseif ($setting -ne 'scrcpy') { $c.fallback = $(if ($failedAgo -lt $script:VoiceMicRetrySec) { [string]$state.micFails[$c.key].why } else { 'headset app missing or older than 1.8' }) }
+    }
+    if ($wait.Count -eq 0) { return $done }
+    # Not speech only: a browser takes the silences for network delay and buffers up to 0.9 s (measured).
+    $requests = { param($Path, $Method) @($wait.Values | ForEach-Object { @{ Key = $_.key; IP = [string]$_.row.IPAddress; Path = $Path; Method = $Method; Body = @{ path = $_.micPath; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $false } } }) }
+    $timeout = [int](Get-VoiceSetting -Name 'companion_timeout_ms')
+    $why = @{}
+    $answers = @(Invoke-CompanionPostMany -Requests (& $requests '/voice/mic/start' 'POST') -TimeoutMs $timeout)
+    $denied = @($answers | Where-Object { [int]$_.Status -eq 409 -and [string]$_.Error -match 'permission' })
+    if ($denied.Count) {
+        foreach ($a in $denied) {
+            $device = Resolve-HeadsetAdbDevice -Headset $wait[[string]$a.Key].row
+            if ($device) { [void](Invoke-AdbCmd -Device $device -Command ('pm grant {0} android.permission.RECORD_AUDIO' -f $global:CompanionPackageName) -ShellScript) }
         }
+        $answers = @(Invoke-CompanionPostMany -Requests (& $requests '/voice/mic/start' 'POST') -TimeoutMs $timeout)
+    }
+    foreach ($a in $answers) { if (-not $a.Ok) { $why[[string]$a.Key] = $(if ([int]$a.Status -eq 404) { 'headset app older than 1.8' } else { [string]$a.Error }) } }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        foreach ($k in @($why.Keys)) { if ($wait.ContainsKey($k)) { $wait[$k].fallback = $why[$k]; [void]$wait.Remove($k) } }
+        if ($wait.Count -eq 0) { break }
+        $states = Get-MediaMtxPathStates -TimeoutMs 300
+        foreach ($a in @(Invoke-CompanionPostMany -Requests (& $requests '/voice/status' 'GET') -TimeoutMs 800)) {
+            $k = [string]$a.Key; $mic = $null
+            if ($a.Ok) { try { $mic = $(if ($a.Response -is [string]) { ($a.Response | ConvertFrom-Json).mic } else { $a.Response.mic }) } catch { $mic = $null } }
+            if (-not $mic) { continue }
+            if ([bool]$mic.silenced) { $why[$k] = 'Android gives no microphone sound to the headset app'; continue }
+            if (-not [bool]$mic.active) { $why[$k] = $(if ($mic.error) { [string]$mic.error } else { 'the headset app stopped its microphone' }); continue }
+            $c = $wait[$k]
+            if ([bool]$mic.heard -and [bool]$mic.connected -and $states -and $states[$c.micPath] -and [bool]$states[$c.micPath].Ready) {
+                $done[$k] = Complete-VoiceMicFromApp -C $c
+                [void]$wait.Remove($k)
+            }
+        }
+        if ($sw.ElapsedMilliseconds -gt $script:VoiceMicReadyWaitMs) { foreach ($k in $wait.Keys) { if (-not $why.ContainsKey($k)) { $why[$k] = 'no sound came from the headset app' } } }
+        elseif ($wait.Count -and $why.Count -eq 0) { Start-Sleep -Milliseconds 60 }
+    }
+    foreach ($c in @($Contexts | Where-Object { $why.ContainsKey($_.key) })) {
+        [void](Invoke-CompanionPostMany -Requests @(@{ Key = $c.key; IP = [string]$c.row.IPAddress; Path = '/voice/mic/stop'; Body = @{} }) -TimeoutMs 800)
+        Set-VoiceMicFailure -HeadsetId $c.HeadsetId -Reason $c.fallback
+        Write-Log ("Voice: the headset app of '{0}' could not send the microphone ({1})" -f $c.row.Name, $c.fallback) -Level WARNING
+        if ($setting -eq 'companion') { $done[$c.key] = Undo-VoiceListen -C $c -Why $c.fallback }
+    }
+    return $done
+}
+
+# Records a listen whose sound comes from the headset app; with PTT.record_player_answers ffmpeg also writes
+# the stream to a file (it ends by itself with the stream). Internal.
+function Complete-VoiceMicFromApp {
+    param([Parameter(Mandatory)][hashtable]$C)
+    $rec = $null
+    try {
+        $C.recordFile = New-VoiceListenRecordFile -Display $C.display
+        if ($C.recordFile) {
+            $argList = [System.Collections.Generic.List[string]]::new()
+            $argList.AddRange([string[]]@('-hide_banner', '-loglevel', 'warning', '-rtsp_transport', 'tcp', '-i', $C.rtspUrl, '-c', 'copy', $C.recordFile))
+            $rec = Start-FfmpegProcess -SafeName $C.safe -ArgList $argList -LogPath (Get-HeadsetLogPath -SafeName $C.safe -Kind ffmpeg)
+        }
+        $entry = @{
+            headsetId = $C.HeadsetId; name = [string]$C.row.Name; micPath = $C.micPath; safeName = $C.safe; state = 'active'; source = 'companion'
+            ip = [string]$C.row.IPAddress; ownerPid = [int]$PID; scrcpyPid = 0; scrcpyStart = 0
+            ffmpegPid = $(if ($rec) { [int]$rec.Process.Id } else { 0 }); ffmpegStart = $(if ($rec) { Get-VoiceProcessStamp -Process $rec.Process } else { 0 })
+            startedAt = (Get-VoiceNowText); recordFile = $C.recordFile
+        }
+        if (-not (Save-VoiceListenEntry -C $C -Entry $entry)) { throw (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
+        if ($rec) { $script:VoiceListenLocal[$C.key] = @{ Ffmpeg = $rec.Process; FfmpegWriter = $rec.ErrorWriter } }
+        Set-VoiceMicFailure -HeadsetId $C.HeadsetId
+        Write-Log ("Voice: listening to '{0}' on {1} (sent by the headset app{2})" -f $C.row.Name, $C.micPath, $(if ($C.recordFile) { ', recording' } else { '' })) -Level SUCCESS
+        return @{ Ok = $true; AlreadyRunning = $false; MicPath = $C.micPath; RecordFile = $C.recordFile; Error = ''; Source = 'companion' }
+    } catch {
+        $C.push = $rec
+        [void](Invoke-CompanionPostMany -Requests @(@{ Key = $C.key; IP = [string]$C.row.IPAddress; Path = '/voice/mic/stop'; Body = @{} }) -TimeoutMs 800)
+        return (Undo-VoiceListen -C $C -Why ([string]$_.Exception.Message))
+    }
+}
+
+# Replaces our claim with the final entry. $false when the claim is gone or an emergency stop happened. Internal.
+function Save-VoiceListenEntry {
+    param([Parameter(Mandatory)][hashtable]$C, [Parameter(Mandatory)][hashtable]$Entry)
+    $fin = @{ Fenced = $false }
+    $voiceKey = $C.key; $voiceEntry = $Entry; $voiceFin = $fin; $voiceEpoch = [int]$C.claim.Epoch
+    Edit-VoiceState -Edit {
+        param($s)
+        $c = $s.listens[$voiceKey]
+        if ([int]$s.epoch -ne $voiceEpoch -or -not $c -or [string]$c['state'] -ne 'starting' -or [int]$c['ownerPid'] -ne [int]$PID) { $voiceFin.Fenced = $true }
+        else { $s.listens[$voiceKey] = $voiceEntry }
+    }
+    return (-not $fin.Fenced)
+}
+
+# $true while somebody uses the microphone of this headset: the answer to its telemetry tells the app to stop
+# when a stop did not reach it. Never throws. Example: Test-VoiceMicWanted -HeadsetId 10
+function Test-VoiceMicWanted {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    try { $e = (Get-VoiceStateData).listens[[string]$HeadsetId]; return [bool]($e -and ([string]$e['state'] -eq 'starting' -or [string]$e['source'] -eq 'companion')) } catch { return $true }
+}
+
+# Writes PTT.headset_mic_source (auto, companion or scrcpy) to config.json and applies it to this process.
+# Returns @{ Ok; Error }. Example: Set-VoiceMicSource -Source scrcpy
+function Set-VoiceMicSource {
+    param([Parameter(Mandatory)][ValidateSet('auto', 'companion', 'scrcpy')][string]$Source)
+    try {
+        $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
+        $lock = Enter-VqaLock -TimeoutMs 5000
+        try {
+        $cfg = Read-ConfigJson -ConfigFilePath $path -NonInteractive
+        if (-not $cfg) { throw 'config.json cannot be read' }
+        if (-not $cfg.PSObject.Properties['PTT']) { $cfg | Add-Member -NotePropertyName PTT -NotePropertyValue ([PSCustomObject]@{}) }
+        $cfg.PTT | Add-Member -NotePropertyName headset_mic_source -NotePropertyValue $Source -Force
+        Write-ConfigJson -Object $cfg -Path $path -Depth 20
+        } finally { if ($lock) { Exit-VqaLock -Stream $lock } }
+        $global:PTT_headset_mic_source = $Source
+        return @{ Ok = $true; Error = '' }
+    } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# Step 1b, the scrcpy way: starts the pipe bridge and the audio-only scrcpy. Returns the context, or @{ Done }.
+function Start-VoiceListenCapture {
+    param([Parameter(Mandatory)][hashtable]$C)
+    $names = $C.names
+    try {
+        if (-not $global:scrcpyFilePath -or -not (Test-Path -LiteralPath $global:scrcpyFilePath)) { throw (Get-VoiceText -Key 'ScrcpyMissing' -Fallback 'scrcpy.exe was not found.') }
+        if (-not $global:ffmpegFilePath -or -not (Test-Path -LiteralPath $global:ffmpegFilePath)) { throw (Get-VoiceText -Key 'FfmpegMissing' -Fallback 'ffmpeg.exe was not found.') }
+        $device = Resolve-HeadsetAdbDevice -Headset $C.row
+        if (-not $device) { throw (Get-VoiceText -Key 'HeadsetNotReachable' -Fallback 'The headset is not reachable over USB or WiFi ADB.') }
+        $C.recordFile = New-VoiceListenRecordFile -Display $C.display
         # The bridge listens on both pipes before scrcpy starts writing to the input one.
         $C.bridge = Start-HeadsetPipeBridge -SafeName $C.safe
         if (-not (Wait-HeadsetPipeBridgeSignal -Bridge $C.bridge -Signal 'listening' -TimeoutMs 1000)) {
@@ -1870,7 +2065,6 @@ function Connect-VoiceListen {
 # Step 3: waits until the stream can be played, records the listen and returns its result.
 function Complete-VoiceListen {
     param([Parameter(Mandatory)][hashtable]$C)
-    $voiceKey = $C.key
     try {
         if ($C.failed) { throw $C.failed }
         # Wait until mediamtx lists the path as published (the page then connects at its first WHEP
@@ -1883,21 +2077,12 @@ function Complete-VoiceListen {
             ownerPid = [int]$PID
             scrcpyPid = [int]$C.scrcpyProc.Id; scrcpyStart = (Get-VoiceProcessStamp -Process $C.scrcpyProc)
             ffmpegPid = [int]$C.push.Process.Id; ffmpegStart = (Get-VoiceProcessStamp -Process $C.push.Process)
-            startedAt = (Get-VoiceNowText); recordFile = $C.recordFile
+            startedAt = (Get-VoiceNowText); recordFile = $C.recordFile; source = 'scrcpy'; fallback = $C.fallback
         }
-        # Record it only if our claim is intact and no emergency stop happened since.
-        $fin = @{ Fenced = $false }
-        $voiceEntry = $entry; $voiceFin = $fin; $voiceEpoch = [int]$C.claim.Epoch
-        Edit-VoiceState -Edit {
-            param($s)
-            $c = $s.listens[$voiceKey]
-            if ([int]$s.epoch -ne $voiceEpoch -or -not $c -or [string]$c['state'] -ne 'starting' -or [int]$c['ownerPid'] -ne [int]$PID) { $voiceFin.Fenced = $true }
-            else { $s.listens[$voiceKey] = $voiceEntry }
-        }
-        if ($fin.Fenced) { throw (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
+        if (-not (Save-VoiceListenEntry -C $C -Entry $entry)) { throw (Get-VoiceText -Key 'EmergencyStopped' -Fallback 'Stopped by an emergency stop.') }
         $script:VoiceListenLocal[$C.key] = @{ Bridge = $C.bridge; Scrcpy = $C.scrcpyProc; Ffmpeg = $C.push.Process; ScrcpyWriter = $C.errWriter; FfmpegWriter = $C.push.ErrorWriter; SafeName = $C.safe }
         Write-Log ("Voice: listening to '{0}' on {1} (scrcpy pid {2}, ffmpeg pid {3}{4})" -f $C.row.Name, $C.micPath, $C.scrcpyProc.Id, $C.push.Process.Id, $(if ($C.recordFile) { ', recording' } else { '' })) -Level SUCCESS
-        return @{ Ok = $true; AlreadyRunning = $false; MicPath = $C.micPath; RecordFile = $C.recordFile; Error = '' }
+        return @{ Ok = $true; AlreadyRunning = $false; MicPath = $C.micPath; RecordFile = $C.recordFile; Error = ''; Source = 'scrcpy' }
     } catch { return (Undo-VoiceListen -C $C -Why ([string]$_.Exception.Message)) }
 }
 
@@ -1939,7 +2124,9 @@ function Wait-VoiceMicPathReady {
     return $false
 }
 
-# Stops listening to a headset (or cancels a start in progress): scrcpy is ended first so the# pipe closes and ffmpeg finishes its .mka file by itself; ffmpeg is killed only if it is still
+# Stops listening to a headset (or cancels a start in progress). Sent by the headset app: the app is asked
+# to stop (its telemetry answer repeats it, see Test-VoiceMicWanted). Else scrcpy is ended first so the
+# pipe closes and ffmpeg finishes its .mka file by itself; ffmpeg is killed only if it is still
 # there after a few seconds. Processes are matched by name and start time. Works from any
 # process (pids from the voice state). Idempotent. Returns @{ Ok; WasListening }.
 # Example: Stop-VoiceListen -HeadsetId 3
@@ -1953,6 +2140,7 @@ function Stop-VoiceListen {
         $local = $script:VoiceListenLocal[$key]
         if ($entry) {
             $was = $true
+            if ([string]$entry['source'] -eq 'companion') { [void](Invoke-CompanionPostMany -Requests @(@{ Key = $key; IP = [string]$entry['ip']; Path = '/voice/mic/stop'; Body = @{} }) -TimeoutMs 1000) }
             $ffId = [int]$entry.ffmpegPid; $ffStart = [long]$entry['ffmpegStart']
             Stop-VoiceProcess -ProcessId ([int]$entry.scrcpyPid) -Name 'scrcpy' -StartTicks ([long]$entry['scrcpyStart'])
             $sw = [System.Diagnostics.Stopwatch]::StartNew()

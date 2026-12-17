@@ -17,7 +17,8 @@ Operator voice
   POST /voice/play  ... POST /voice/stop        (VRHM -> Companion, in parallel)
 
 Player voice
-  headset microphone -> scrcpy (audio only, raw PCM in WAV) -> pipe bridge -> ffmpeg (low-delay Opus) -> MediaMTX path  mic/<headset path name>
+  headset microphone -> VRHM Companion app (echo removed, Opus 20 ms, RTSP) -> MediaMTX path  mic/<headset path name>
+  or, as a fallback: headset microphone -> scrcpy (audio only, raw PCM in WAV) -> pipe bridge -> ffmpeg (low-delay Opus) -> MediaMTX path  mic/<headset path name>
 ```
 
 * Operator path: `ptt/op-<operator>` - lower case, accents dropped, only `a-z 0-9 -`, 32 characters at most, `operator` when empty (`ConvertTo-VoiceOperatorPath`).
@@ -38,6 +39,7 @@ Player voice
 | `duck_level` | 30 | Requested game volume in percent (0-100), sent as `duckLevel`. Only a request: the Companion app decides the real ducking depth. |
 | `operator_voice_in_stream` | false | Sent as `allowCapture`: whether the operator voice may be captured with the headset audio (cast, recordings). |
 | `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
+| `headset_mic_source` | `auto` | Who sends the headset microphone: `auto` (Companion app, scrcpy when it cannot), `companion` or `scrcpy`. |
 | `latch_mode` | false | Talk page: the button stays on after one press. |
 | `hotkey` | Space | Talk page: key held to talk. |
 | `transport` | tcp | RTSP transport used by the headset (`tcp` or `udp`). |
@@ -147,6 +149,19 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 
 `website/assets/voice_client.js` is the operator side of push to talk, shared by every page that talks. A press opens the microphone, a release closes it, so the browser indicator is on only during a talk. The connection to MediaMTX stays open between talks and carries silence, so a press only waits for the microphone. *Hold to test* shows the level without talking. Each page publishes to its own path `ptt/op-<name>-<page id>`; `GET /api/voice/state` gives `path` (`ptt/op-<name>`, what the Stream Deck compares) and `voicePath`.
 
+## Two ways to get the headset microphone
+
+1. **The VRHM Companion app** (1.8.0 or later) sends the microphone itself: `AudioRecord` with the voice call source (the headset removes its own sound), 16 kHz mono, Opus 24 kb/s in 20 ms packets, RTSP over TCP straight to MediaMTX. Measured on a Quest 3 from a voice in the room to the speakers of the listening PC: about 330 ms; Listen starts in about 0.5 s.
+2. **scrcpy** (`--audio-source=mic`) needs adb and nothing on the headset. Same measure: 395 to 470 ms; Listen starts in about 3.5 s.
+
+`PTT.headset_mic_source` (configuration page, or Voice menu `M` in the console): `auto` uses the app and lets scrcpy take over when the app is missing, older than 1.8, refuses, or gives no sound within 3.5 s; `companion` or `scrcpy` forces one. After a failure `auto` starts with scrcpy for 5 minutes. An app that dies during a Listen is noticed after about 4 s and the Talk page starts it again through scrcpy. The Listen button shows the way in use (`VRHM app` or `scrcpy`); its tooltip says why the app was not used.
+
+* A game may be in front: Android gives the microphone to the app because its accessibility service is on (the auto-approve service). The service also takes the `microphone` foreground type during the capture. The capture is not marked private, so the voice chat of a game keeps its microphone.
+* Android gives zeros, not an error, to an app without the right to record: the app reports `silenced` (and no sound `heard`) and the server falls back.
+* The permission `RECORD_AUDIO` is granted over adb when the app is installed, and at the first Listen of a headset updated another way.
+* The microphone is on only while somebody listens. A stop that does not reach the headset is repeated in the answer to its telemetry (`micOn` / `micOff`), and the app stops by itself 20 s after it lost the server.
+* A Listen sends all the time. Sending only speech (`speechOnly`) makes a browser take the silences for network delay: its buffer grew to 0.4 - 0.9 s.
+
 ## Listen to a group or to everyone
 
 *Listen to ALL headsets* and the *Listen to <group>* button of each block start every headset that can be heard, in one request, and play them mixed with one level meter per headset. Offline headsets and headsets with push to talk off are left out and named. A second press stops them all. The captures start together (`Start-VoiceListenMany`), so several headsets take about the time of one. Console: Voice menu, `6`, then a headset id, `g<group id>` or `A`. Routes: `GET /api/voice/listen-target`, `POST /api/voice/listen` with `headsetIds`.
@@ -200,6 +215,8 @@ All requests carry the fleet token in the `X-VRHM-Token` header like the other C
 * `GET /voice/status` -> `{ ok, sessions:[{ path, state, packets, lost, underruns, lastPacketAgoMs, levelDb, ... }] }`. `levelDb` (Companion 1.5.1, versionCode 18) is the output peak in dBFS over the last 200 ms window (-90 for silence, null when no audio for 1 s); an older Companion has no `levelDb` and a playing session then counts as heard. A Companion without the voice routes answers HTTP 404: the start reports *update the VRHM Companion app on this headset* instead of `HTTP 404`.
 
 The request does not carry the server address: the Companion uses the address of the server it reports to.
+
+`POST /voice/mic/start` `{path, rtspPort, speechOnly}` sends the microphone to `rtsp://<VRHM server>:<rtspPort>/<path>` (409 with the reason when it cannot), `POST /voice/mic/stop` ends it. `GET /voice/status` has `mic`: `{active, permission, path, connected, packets, dropped, levelDb, speaking, heard, silenced, captureDelayMs, encoderDelayMs, error}`. Companion 1.8.0+.
 
 ## Limits
 

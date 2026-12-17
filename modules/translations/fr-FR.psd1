@@ -1460,6 +1460,8 @@
         NotAllowed          = 'Votre profil ne permet pas cette action.'
         OutOfScope          = "{0} est limite au groupe '{1}'."
         CliPttSwitch        = 'Activer ou couper le talkie-walkie sur un casque'
+        CliMicSource        = 'Source du micro des casques : {0}'
+        CliMicSourceSet     = 'Source du micro des casques : {0}. Effet a la prochaine ecoute.'
         CliPttSwitchLater   = 'enregistre, le casque le recevra quand il repondra ({0})'
         Talk = @{
             PttSettings         = 'Reglages PTT'
@@ -1576,6 +1578,8 @@
             ListenTap           = 'Touchez pour lire'
             ListenFailed        = 'Impossible d''ecouter {0} : {1}'
             ListenLost          = 'Le son de {0} s''est arrete.'
+            MicPathApp          = 'Son envoye par l''application VRHM du casque'
+            MicPathScrcpy       = 'Son capture par scrcpy (delai plus long)'
             TalkFailed          = 'Echec de l''envoi de la voix : {0}'
             TalkPartial         = 'Non joint : {0}'
             MicDeviceLabel      = 'Micro utilise'

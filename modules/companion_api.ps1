@@ -988,7 +988,7 @@ function Install-VrhmCompanion {
 
     .DESCRIPTION
     Steps, each reported in Steps (a failed one does not hide the others): install -r -d, grant
-    WRITE_SECURE_SETTINGS + POST_NOTIFICATIONS, enable the ApproveService accessibility (append,
+    WRITE_SECURE_SETTINGS + POST_NOTIFICATIONS + RECORD_AUDIO, enable the ApproveService accessibility (append,
     never overwriting), provision the HTTP token (settoken), push this PC's adb key fingerprint to
     the auto-approve allowlist (trust_add), set the boot mode (setmode/setport), optionally enable
     auto-approve (approve_on), start the app, and for CLASSIC mode open tcpip now.
@@ -1115,7 +1115,7 @@ function Install-VrhmCompanion {
     }
 
     # b. permissions
-    foreach ($perm in 'WRITE_SECURE_SETTINGS', 'POST_NOTIFICATIONS') {
+    foreach ($perm in 'WRITE_SECURE_SETTINGS', 'POST_NOTIFICATIONS', 'RECORD_AUDIO') {
         try {
             $r = Invoke-AdbCmd -Device $Device -Command "pm grant $pkg android.permission.$perm" -ShellScript -adb $adb
             & $addStep "grant $perm" ($r -ne $false) $(if ($r -ne $false) { 'granted' } else { 'pm grant failed' })

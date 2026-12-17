@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -28,7 +29,8 @@ class CompanionService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        instance = this
+        setForegroundTypes(microphone = false)
 
         // No permanent partial wake lock any more: the keep-awake switch (default ON) decides.
         KeepAwake.onServiceStart(applicationContext)
@@ -170,6 +172,19 @@ class CompanionService : Service() {
         }
     }
 
+    /**
+     * The microphone type is added only while the microphone is sent: Android 14 refuses it at a start in the
+     * background or without the permission. Refused = the capture still runs through the accessibility service.
+     */
+    private fun setForegroundTypes(microphone: Boolean) {
+        val base = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        if (microphone && android.os.Build.VERSION.SDK_INT >= 30) try {
+            startForeground(NOTIFICATION_ID, buildNotification(), base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            return
+        } catch (e: Exception) { android.util.Log.w("VrhmService", "microphone service type refused: ${e.message}") }
+        startForeground(NOTIFICATION_ID, buildNotification(), base)
+    }
+
     class Comp(val name: String) {
         @Volatile var probe: () -> Boolean = { false }
         @Volatile var lastError: String? = null
@@ -188,6 +203,8 @@ class CompanionService : Service() {
     }
 
     override fun onDestroy() {
+        com.vrheadsetmanager.companion.voice.MicPublisher.stop("service ended")
+        instance = null
         stopping = true
         supHandler.removeCallbacksAndMessages(null)
         clearComponents()
@@ -224,6 +241,13 @@ class CompanionService : Service() {
     }
 
     companion object {
+        @Volatile private var instance: CompanionService? = null
+
+        /** Called by the microphone sender when it starts and stops. Never throws. */
+        fun microphoneInUse(on: Boolean) {
+            try { instance?.setForegroundTypes(on) } catch (e: Exception) { android.util.Log.w("VrhmService", "service type: ${e.message}") }
+        }
+
         const val CHANNEL_ID = "vrhm_companion"
         const val NOTIFICATION_ID = 1
         const val HTTP_PORT = 8765

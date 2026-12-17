@@ -514,7 +514,7 @@ function Invoke-RouteVoiceState {
                         headsetIds = @($_.HeadsetIds); startedAt = $_.StartedAt; elapsedSec = $_.ElapsedSec }
         })
         $listens = @(@($s.Listens) | ForEach-Object {
-            [ordered]@{ headsetId = $_.HeadsetId; name = $_.Name; state = $_.State; micPath = $_.MicPath; scrcpyPid = $_.ScrcpyPid; ffmpegPid = $_.FfmpegPid
+            [ordered]@{ headsetId = $_.HeadsetId; name = $_.Name; state = $_.State; micPath = $_.MicPath; source = $_.Source; fallback = $_.Fallback; scrcpyPid = $_.ScrcpyPid; ffmpegPid = $_.FfmpegPid
                         startedAt = $_.StartedAt; recordFile = $_.RecordFile }
         })
         $pushes = @(@($s.Pushes) | ForEach-Object {
@@ -523,7 +523,7 @@ function Invoke-RouteVoiceState {
         Send-JsonResponse -Response $response -Body @{
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
             registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId -or $script:VoicePresence.ContainsKey($_.Device) } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; path = $_.Path; connected = $script:VoicePresence.ContainsKey($_.Device); active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName; role = $_.Role } })
-            operators = $ops; listens = $listens; pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
+            operators = $ops; listens = $listens; lostListens = @($s.Lost); pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
         } -Depth 6
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}

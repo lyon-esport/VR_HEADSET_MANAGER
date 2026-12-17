@@ -679,6 +679,8 @@ function Invoke-RouteCompaniontelemetry {
             $voiceWish = Sync-HeadsetVoiceWish -HeadsetId $hid
             if ($null -ne $voiceWish) { $cfg['voiceEnabled'] = [bool]$voiceWish }
         }
+        # The app sends its microphone although nobody listens any more (a stop did not reach it).
+        if ($json.PSObject.Properties['micOn'] -and [bool]$json.micOn -and -not (Test-VoiceMicWanted -HeadsetId $hid)) { $cfg['micOff'] = $true }
         Send-JsonResponse -Response $response -Body $cfg
     } catch [System.IO.InvalidDataException] {
         # Read-RequestBody already answered (413 body too large); nothing to send.

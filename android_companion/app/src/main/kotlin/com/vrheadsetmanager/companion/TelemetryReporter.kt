@@ -170,6 +170,7 @@ class TelemetryReporter(private val ctx: Context) {
             body.addProperty("seq", seq + 1)
             body.addProperty("full", full)
             if (periodic) body.addProperty("periodic", true)
+            if (com.vrheadsetmanager.companion.voice.MicPublisher.isOn) body.addProperty("micOn", true)
             var changed = full
             val sent = LinkedHashMap<String, Any>()
             val age = JsonObject()
@@ -302,6 +303,8 @@ class TelemetryReporter(private val ctx: Context) {
                 // Sent only while the PC holds a push-to-talk switch change this headset has not taken yet.
                 j.get("voiceEnabled")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
                     ?.let { com.vrheadsetmanager.companion.voice.VoiceManager.setEnabled(ctx, it) }
+                // Nobody on the PC listens any more, although the stop did not reach this headset.
+                if (j.get("micOff")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) com.vrheadsetmanager.companion.voice.MicPublisher.stop("not wanted any more")
                 if (j.get("requestFull")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) needFull = true
                 serverAppsSig = j.get("appsSig")?.takeIf { it.isJsonPrimitive }?.asString
                 j.get("tokenEpoch")?.takeIf { it.isJsonPrimitive }?.asInt?.let { storeEpoch(it) }

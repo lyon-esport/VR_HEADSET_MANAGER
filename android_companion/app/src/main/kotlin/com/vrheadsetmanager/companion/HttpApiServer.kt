@@ -7,6 +7,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.vrheadsetmanager.companion.voice.PlayOutcome
+import com.vrheadsetmanager.companion.voice.MicPublisher
 import com.vrheadsetmanager.companion.voice.VoiceManager
 import com.vrheadsetmanager.companion.voice.VoicePaths
 import com.vrheadsetmanager.companion.voice.VoicePlayRequest
@@ -79,6 +80,8 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
             "/voice/play"   -> serveVoicePlay(session)
             "/voice/stop"   -> serveVoiceStop(session)
             "/voice/enabled" -> serveVoiceEnabled(session)
+            "/voice/mic/start" -> serveMicStart(session)
+            "/voice/mic/stop" -> jsonOk(mapOf("stopped" to MicPublisher.stop()))
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
         }
     }
@@ -230,10 +233,24 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         return jsonOk(mapOf("enabled" to on))
     }
 
+    /** Body: path (mic/<headset>), rtspPort, speechOnly (default true). 409 with the reason when it cannot start. */
+    private fun serveMicStart(session: IHTTPSession): Response {
+        val path: String?; val port: Int; val speechOnly: Boolean
+        try {
+            val b = bodyObj(session)
+            path = b.get("path")?.asString; port = b.get("rtspPort")?.asInt ?: VoicePlayRequest.DEFAULT_RTSP_PORT
+            speechOnly = b.get("speechOnly")?.asBoolean ?: true
+        } catch (e: Exception) { return jsonError(400, "bad body") }
+        if (path == null || !VoicePaths.isValid(path) || port !in 1..65535) return jsonError(400, "valid path and rtspPort required")
+        MicPublisher.start(context, path, port, speechOnly)?.let { return jsonError(409, it) }
+        return jsonOk(mapOf("mic" to MicPublisher.status(context)))
+    }
+
     private fun serveVoiceStatus(): Response {
         val m = LinkedHashMap<String, Any?>(VoiceManager.status())
         m["version"] = BuildConfig.VERSION_NAME
         m["enabled"] = VoiceManager.isEnabled(context)
+        m["mic"] = MicPublisher.status(context)
         return jsonOk(m)
     }
 

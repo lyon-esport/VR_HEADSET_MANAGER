@@ -101,6 +101,8 @@
     ListenTap: 'Tap to play',
     ListenFailed: 'Could not listen to {0}: {1}',
     ListenLost: 'The audio of {0} stopped.',
+    MicPathApp: 'Sound sent by the VRHM app of the headset',
+    MicPathScrcpy: 'Sound captured by scrcpy (longer delay)',
     TalkFailed: 'Talk failed: {0}',
     TalkPartial: 'Not reached: {0}',
     Disabled: 'Push to talk is disabled in the configuration.',
@@ -1052,7 +1054,7 @@
       '<div class="tile-actions">' +
         '<button type="button" class="ptt mini" data-target-type="headset" data-target-id="' + h.id + '" aria-pressed="false">' + esc(t('PttHeadset')) + '</button>' +
         '<button type="button" class="listen" data-listen="' + h.id + '" aria-pressed="false" aria-label="' + esc(t('Listen')) + ': ' + nm + '">' +
-          '<span data-ltext>' + esc(t('Listen')) + '</span><span class="meter" aria-hidden="true"><i data-meter="' + h.id + '"></i></span>' +
+          '<span data-ltext>' + esc(t('Listen')) + '</span><span class="mic-path" data-micpath></span><span class="meter" aria-hidden="true"><i data-meter="' + h.id + '"></i></span>' +
         '</button>' +
       '</div>' +
     '</div>';
@@ -1181,6 +1183,13 @@
       lbs[li].setAttribute('aria-pressed', pressed);
       var tx = lbs[li].querySelector('[data-ltext]');
       if (tx && tx.textContent !== txt) tx.textContent = txt;
+      // which way the sound takes: the headset app, or scrcpy (and why not the app)
+      var mp = lbs[li].querySelector('[data-micpath]'), way = srv && srv.state === 'active' ? srv.source : '';
+      var mtxt = way === 'companion' ? 'VRHM app' : (way || '');
+      if (mp && mp.textContent !== mtxt) {
+        mp.textContent = mtxt;
+        lbs[li].title = way ? t(way === 'companion' ? 'MicPathApp' : 'MicPathScrcpy') + (srv.fallback ? ': ' + srv.fallback : '') : '';
+      }
     }
     var lts = document.querySelectorAll('[data-listen-target]');
     for (var lt = 0; lt < lts.length; lt++) {
@@ -1247,6 +1256,8 @@
         var l = listens[k];
         if (!l.want || l.pendingStart) return;
         if (serverListenFor(parseInt(k, 10))) { l.missing = 0; return; }
+        // The headset app died: start again, the server then takes scrcpy.
+        if ((r.data.lostListens || []).indexOf(parseInt(k, 10)) >= 0) { listenStopLocal(parseInt(k, 10)); toggleListen(parseInt(k, 10)); return; }
         l.missing = (l.missing || 0) + 1;
         if (l.missing >= 3) {
           var h = headsetById(parseInt(k, 10));

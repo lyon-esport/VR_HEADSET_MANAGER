@@ -62,6 +62,7 @@ class CmdReceiver : BroadcastReceiver() {
                 if (path.isNullOrBlank() || path == "*") Log.i(TAG, "voice_stop: stopped ${VoiceManager.stopAll()} session(s)")
                 else Log.i(TAG, "voice_stop $path: " + if (VoiceManager.stop(path)) "stopped" else "no such session")
             }
+            "mic_test" -> micTest(ctx, intent.getIntExtra("source", 7), intent.getIntExtra("sec", 5))
             "a11y_on" -> { enableSelfA11y(ctx) }
             "start" -> {
                 // Revive after a force-stop: the broadcast (-f 0x20) restarted the process, this starts the service.
@@ -70,6 +71,22 @@ class CmdReceiver : BroadcastReceiver() {
             }
             else -> Log.i(TAG, "unknown cmd $cmd")
         }
+    }
+
+    /** Opens the microphone for some seconds and logs, once a second, its level and whether Android silences it. */
+    private fun micTest(ctx: Context, source: Int, sec: Int) {
+        var blocks = 0; var peak = -90f
+        lateinit var mic: com.vrheadsetmanager.companion.voice.MicCapture
+        mic = com.vrheadsetmanager.companion.voice.MicCapture(ctx, source) { _, _ -> blocks++; if (mic.levelDb > peak) peak = mic.levelDb }
+        mic.start()
+        Thread({
+            repeat(sec.coerceIn(1, 60)) {
+                Thread.sleep(1000)
+                Log.i(TAG, "mic_test source $source: $blocks blocks, peak ${peak.toInt()} dB, silenced ${mic.silenced}, error ${mic.error}")
+                peak = -90f
+            }
+            mic.stop()
+        }, "vrhm-mic-test").start()
     }
 
     private fun voicePlay(ctx: Context, intent: Intent) {

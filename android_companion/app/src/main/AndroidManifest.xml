@@ -9,9 +9,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- Headset microphone for the conference and the operator-near detection; granted over adb at install. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Special permissions - granted once via ADB:
          adb shell pm grant com.vrheadsetmanager.companion android.permission.WRITE_SECURE_SETTINGS -->
@@ -61,7 +65,7 @@
         <service
             android:name=".CompanionService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|microphone" />
 
         <service
             android:name=".ApproveService"

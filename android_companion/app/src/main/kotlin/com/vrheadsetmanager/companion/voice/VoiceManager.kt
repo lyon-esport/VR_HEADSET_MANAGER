@@ -93,7 +93,7 @@ object VoiceManager {
     fun setEnabled(context: Context, enabled: Boolean) {
         val changed = isEnabled(context) != enabled
         prefs(context).edit().putBoolean(PREF_VOICE_ENABLED, enabled).apply()
-        if (!enabled) stopAll()
+        if (!enabled) { stopAll(); MicPublisher.stop("push to talk off") }
         if (changed) Log.i(TAG, "push to talk " + if (enabled) "on" else "off")
         TelemetryCollector.voiceEnabledChanged(enabled)
     }

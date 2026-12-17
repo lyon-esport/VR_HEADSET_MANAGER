@@ -1213,6 +1213,8 @@
           desc: 'Allow the operator voice to be captured with the headset audio (cast, recordings). Off by default: the voice stays private to the player.' },
         { path: 'PTT.record_player_answers', label: 'Record player answers', type: 'boolean',
           desc: 'While listening to a headset microphone, also save it to an audio file (.mka) in the headset recordings folder.' },
+        { path: 'PTT.headset_mic_source', label: 'Headset microphone source', type: 'select', options: ['auto','companion','scrcpy'],
+          desc: 'How the player voice reaches the PC. auto: the VRHM Companion app sends it (shorter delay), and scrcpy takes over when the app is missing, too old or gets no sound. companion or scrcpy: only that one.' },
         { path: 'PTT.latch_mode', label: 'Latch mode', type: 'boolean',
           desc: 'The talk button stays on after one press and is released by a second press, instead of holding it.' },
         { path: 'PTT.hotkey', label: 'Talk hotkey', type: 'text',

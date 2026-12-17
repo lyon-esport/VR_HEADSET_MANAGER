@@ -80,6 +80,13 @@ foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'min_voice_volume_pct',
     Remove-Variable -Name ("PTT_{0}" -f $v) -Scope Global -ErrorAction SilentlyContinue
 }
 
+# ------------------------------------------------------------------ headset microphone source
+foreach ($c in @(
+        @('auto', '1.8.0', 99999, 'companion'), @('auto', '1.7.1', 99999, 'scrcpy'), @('auto', '', 99999, 'scrcpy'), @('auto', '1.8.0-beta', 99999, 'companion'),
+        @('auto', '1.10', 99999, 'companion'), @('auto', '1.8.0', 10, 'scrcpy'), @('companion', '', 10, 'companion'), @('scrcpy', '1.8.0', 99999, 'scrcpy'))) {
+    Assert-Case ("mic source {0} / app '{1}' / failed {2} s ago -> {3}" -f $c) ((Resolve-VoiceMicSource -Setting $c[0] -AppVersion $c[1] -FailedAgoSec $c[2]) -eq $c[3])
+}
+
 # ------------------------------------------------------------------ stop during a start
 Reset-Fakes
 $realPost = ${function:Send-VoiceCompanion}
