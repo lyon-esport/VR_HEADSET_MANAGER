@@ -151,11 +151,15 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 
 *Listen to ALL headsets* and the *Listen to <group>* button of each block start every headset that can be heard, in one request, and play them mixed with one level meter per headset. Offline headsets and headsets with push to talk off are left out and named. A second press stops them all. The captures start together (`Start-VoiceListenMany`), so several headsets take about the time of one. Console: Voice menu, `6`, then a headset id, `g<group id>` or `A`. Routes: `GET /api/voice/listen-target`, `POST /api/voice/listen` with `headsetIds`.
 
-## Operator scopes
+## Operators: global or one group
 
-An operator is global by default: they talk to and hear everyone. The *Operators* list at the bottom of the Talk page (or the Voice menu of the console, `O`) limits an operator to one group. That operator then sees only their group, "all" means their group, and the server refuses a talk or a listen outside it, also from the capture pages and the Stream Deck. A limited operator cannot change scopes. The scope belongs to the browser of the operator, not to the name: a new name keeps it. It is an organisation aid, not access control: there are no accounts, so another browser starts as a global operator. Deleting the group makes its operators global again. An operator not seen for 30 days is forgotten.
+An operator is always in exactly one place: the *Global* section (talks to and hears everyone, a group or one headset) or one group (that group only). Both show the connected operators as chips; drag a chip to another place, or press Left / Right on it. Console: Voice menu, `O`. An operator in a group sees the talk and listen buttons of that group only, "all" means that group, and the server refuses a talk or a listen outside it, also from the capture pages and the Stream Deck. A new operator starts in Global. The place belongs to the browser, not to the name: a new name keeps it. Deleting the group puts its operators back in Global.
 
-Scopes are stored with the operator names in the app_kv row `voice_operators` (`scope` = group id, 0 = global). Every rule goes through `Resolve-VoiceScopedTarget`. Operators hearing each other is not built.
+*Connected* = a Talk page of that browser polled `GET /api/voice/state` (header `X-VRHM-Device`) in the last 75 s; closing the page removes it at once. An operator not seen for 30 days is forgotten.
+
+Places, names and profiles are stored in the app_kv row `voice_operators` (`devices.<id> = {name, at, scope, role}`, `scope` = group id, 0 = Global). Every place rule goes through `Resolve-VoiceScopedTarget`.
+
+**Profiles.** Each operator has a profile (`role`: `operator` by default, or `admin`). `$script:VoiceRoles` lists what each may do and `Test-VoicePermission` is the only check (web routes call it through `Test-VoiceRoutePermission`, 403 when refused). Every profile may do everything for now. A device id is not authentication: a real limit needs the login planned for later.
 
 ## Push to talk on the captures
 

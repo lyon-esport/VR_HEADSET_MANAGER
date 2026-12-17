@@ -32,6 +32,8 @@
     var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var to = ac ? setTimeout(function () { ac.abort(); }, timeoutMs || 10000) : 0;
     var init = { method: method, headers: {}, cache: 'no-store' };
+    var dev = lsGet('vrhm-talk-device');
+    if (dev) init.headers['X-VRHM-Device'] = dev;   // who asks: presence and permissions (Test-VoicePermission)
     if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
     if (ac) init.signal = ac.signal;
     return fetch(url, init).then(function (r) {

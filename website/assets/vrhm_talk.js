@@ -65,11 +65,11 @@
     ListenSkipOff: 'push to talk off',
     ListenSkipOffline: 'offline',
     OperatorsTitle: 'Operators',
-    ScopeSelfConfirm: 'Limit yourself to {0}? Only another operator, or the console of the server, can undo it.',
+    OperatorDrag: 'Drag it to the global section or to a group (or press Left / Right)',
+    OperatorsNone: 'No operator here: drag one.',
+    GlobalTitle: 'Global',
     ScopeEveryone: 'Everyone',
     ScopeYou: 'you',
-    ScopeAway: 'away',
-    ScopeLabel: 'Talks to and hears',
     ScopeChanged: 'You now talk to and hear: {0}',
     PttAll: 'Talk to ALL headsets',
     PttAllOn: 'TALKING to ALL headsets',
@@ -107,7 +107,7 @@
     ServerError: 'Server error.',
     Saved: 'Saved.',
     ErrGeneric: 'The request failed.',
-    Help: 'Hold a talk button (or the {0} key) to talk, release to stop. In latch mode press once to start and again to stop. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. The {0} key talks to the last target you used and is ignored while you type.',
+    Help: 'Hold a talk button (or the {0} key) to talk, release to stop. In latch mode press once to start and again to stop. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. The {0} key talks to the last target you used and is ignored while you type. Drag an operator to the global section or to a group: an operator in a group talks to that group only.',
     RemoteReleased: 'Remote talk released automatically (no key release received).',
     RemoteDuplicate: 'Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.',
     OnlineYes: 'online',
@@ -437,6 +437,7 @@
   window.addEventListener('pagehide', function () {
     voice.close();
     talk = null;
+    try { fetch('/api/voice/state?leave=1', { keepalive: true, headers: { 'X-VRHM-Device': myDevice() } }).catch(function () {}); } catch (e) {}
     Object.keys(listens).forEach(function (k) { VC.deleteSession(listens[k].location); });
   });
 
@@ -813,9 +814,10 @@
   }
 
   // ---- operators: who talks to whom --------------------------------------------------------------
-  // The server limits an operator to one group (its scope) on every talk and listen start; this page then shows
-  // that group only. A global operator sets the scope of anyone, itself included, in the Operators list.
-  var scopeId = 0, scopeSeen = false;
+  // An operator is in exactly one place: the global section (talks to and hears everyone) or one group. The server
+  // applies it on every talk and listen start. Each place shows the connected operators as chips; dragging a chip
+  // (or Left / Right on it) moves that operator. From a group, the other places only show their operators.
+  var scopeId = 0, scopeSeen = false, registry = [];
   function myDevice() { return lsGet('vrhm-talk-device') || ''; }
   function inScope(hid) {
     if (!scopeId) return true;
@@ -825,6 +827,7 @@
   function scopeName() { var g = groupById(scopeId); return g ? g.name : t('ScopeEveryone'); }
   function applyRegistry(list) {
     var me = null;
+    registry = list;
     list.forEach(function (o) { if (o.device === myDevice()) me = o; });
     var next = me ? (me.scopeId || 0) : 0;
     if (next !== scopeId) {
@@ -833,35 +836,52 @@
         if (talk) stopTalk();
         Object.keys(listens).forEach(function (k) { if (!inScope(parseInt(k, 10))) listenStopLocal(parseInt(k, 10)); });
         listenTargets = {};
-        selected = { type: 'all', id: 0 };
       }
+      selected = scopeId ? { type: 'group', id: scopeId } : { type: 'all', id: 0 };
       renderAll(true);
       if (scopeSeen || scopeId) toast(t('ScopeChanged', scopeName()));
     }
     scopeSeen = true;
-    renderOperators(list);
+    renderOperators();
   }
-  function renderOperators(list) {
-    var box = $('operators');
-    if (box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;   // a list is open
-    var html = list.map(function (o) {
-      var mine = o.device === myDevice();
-      return '<div class="oprow' + (o.active ? '' : ' away') + '"><span class="opn">' + esc(o.name) + (mine ? ' (' + esc(t('ScopeYou')) + ')' : (o.active ? '' : ' (' + esc(t('ScopeAway')) + ')')) + '</span>' +
-        '<select data-opscope="' + esc(o.device) + '"' + (scopeId ? ' disabled' : '') + ' aria-label="' + esc(t('ScopeLabel') + ': ' + o.name) + '">' +
-        '<option value="0">' + esc(t('ScopeEveryone')) + '</option>' +
-        groups.map(function (g) { return '<option value="' + g.id + '"' + (g.id === o.scopeId ? ' selected' : '') + '>' + esc(g.name) + '</option>'; }).join('') +
-        '</select></div>';
-    }).join('');
-    if (box.getAttribute('data-html') !== html) { box.innerHTML = html; box.setAttribute('data-html', html); }
+  var ICON_OPERATOR = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>';
+  function renderOperators() {
+    if (drag) return;                                  // a chip is held: drawn again when it is released
+    var boxes = document.querySelectorAll('[data-ops]'), talking = {};
+    (serverState.operators || []).forEach(function (o) { talking[o.path] = true; });
+    for (var i = 0; i < boxes.length; i++) {
+      var gid = parseInt(boxes[i].getAttribute('data-ops'), 10);
+      var here = registry.filter(function (o) { return (o.scopeId || 0) === gid && (o.connected || o.device === myDevice() || talking[o.path]); })
+        .sort(function (x, y) { return x.name.localeCompare(y.name, undefined, { numeric: true, sensitivity: 'base' }); });
+      var html = here.length ? here.map(function (o) {
+        var mine = o.device === myDevice(), label = o.name + (mine ? ' (' + t('ScopeYou') + ')' : '');
+        return '<button type="button" class="opchip' + (mine ? ' me' : '') + (talking[o.path] ? ' air' : '') + '" data-opgrip="' + esc(o.device) + '" data-gid="' + gid + '" title="' + esc(t('OperatorDrag')) + '">' +
+          ICON_OPERATOR + '<span>' + esc(label) + '</span></button>';
+      }).join('') : '<span class="none">' + esc(t('OperatorsNone')) + '</span>';
+      if (boxes[i].getAttribute('data-html') === html) continue;
+      var held = document.activeElement && boxes[i].contains(document.activeElement) ? document.activeElement.getAttribute('data-opgrip') : '';
+      boxes[i].innerHTML = html;
+      boxes[i].setAttribute('data-html', html);
+      if (held) focusOperator(held);
+    }
   }
-  function setOperatorScope(device, gid) {
-    if (gid && device === myDevice() && !window.confirm(t('ScopeSelfConfirm', (groupById(gid) || {}).name || '?'))) { $('operators').removeAttribute('data-html'); return; }
+  function focusOperator(device) { var el = document.querySelector('[data-opgrip="' + device + '"]'); if (el) el.focus(); }
+  function moveOperator(device, gid, keepFocus) {
+    var o = registry.filter(function (x) { return x.device === device; })[0];
+    if (!o || (o.scopeId || 0) === gid) return;
     api('POST', '/api/voice/operator/scope', { by: myDevice(), device: device, groupId: gid }, 8000).then(function (r) {
       reportApi(r);
-      $('operators').removeAttribute('data-html');
       return pollState();
-    }).catch(function () { toast(t('ErrGeneric'), true); });
+    }).then(function () { if (keepFocus) focusOperator(device); }).catch(function () { toast(t('ErrGeneric'), true); });
   }
+  document.addEventListener('keydown', function (e) {
+    var chip = e.target.closest && e.target.closest('[data-opgrip]');
+    if (!chip || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    var places = [0].concat(groups.map(function (g) { return g.id; }));
+    var at = places.indexOf(parseInt(chip.getAttribute('data-gid'), 10)) + (e.key === 'ArrowLeft' ? -1 : 1);
+    if (at >= 0 && at < places.length) moveOperator(chip.getAttribute('data-opgrip'), places[at], true);
+  });
 
   function serverListenFor(hid) {
     var a = serverState.listens || [];
@@ -1038,6 +1058,10 @@
     '</div>';
   }
 
+  function opsHtml(gid) {
+    return '<div class="ops"><span class="ops-label">' + esc(t('OperatorsTitle')) + '</span><div class="ops-list" data-ops="' + gid + '"></div></div>';
+  }
+
   function renderAll(force) {
     if (!force && uiBusy()) { pendingRender = true; return; }
     pendingRender = false;
@@ -1048,11 +1072,10 @@
     document.body.classList.toggle('scoped', scoped);   // hides what a limited operator cannot use
     var html = '';
     groups.forEach(function (g) {
-      if (scoped && g.id !== scopeId) return;
       var members = g.headsetIds.map(headsetById).filter(Boolean)
         .sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
       var gn = esc(g.name);
-      html += '<section class="block" data-drop="group" data-gid="' + g.id + '" style="--gcolor:' + esc(g.color) + '" aria-label="' + gn + '">' +
+      html += '<section class="block' + (scoped && g.id !== scopeId ? ' other' : '') + '" data-drop="group" data-gid="' + g.id + '" style="--gcolor:' + esc(g.color) + '" aria-label="' + gn + '">' +
         '<div class="block-head">' +
           '<input type="color" value="' + esc(g.color) + '" data-recolor="' + g.id + '" aria-label="' + esc(t('Recolor')) + ': ' + gn + '" title="' + esc(t('Recolor')) + '">' +
           (editingGroup === g.id
@@ -1060,6 +1083,7 @@
             : '<button type="button" class="gname" data-rename="' + g.id + '" title="' + esc(t('Rename')) + '">' + gn + '</button>') +
           '<button type="button" class="icon-btn del" data-delgroup="' + g.id + '" aria-label="' + esc(t('DeleteGroup')) + ': ' + gn + '" title="' + esc(t('DeleteGroup')) + '">&#10005;</button>' +
         '</div>' +
+        opsHtml(g.id) +
         '<button type="button" class="ptt" data-target-type="group" data-target-id="' + g.id + '" aria-pressed="false"' + (members.length ? '' : ' disabled title="' + esc(t('PttEmptyGroup')) + '"') + '>' + esc(t('PttGroup', g.name)) + '</button>' +
         '<button type="button" class="listen listen-target" data-listen-target="group" data-listen-id="' + g.id + '" aria-pressed="false"' + (members.length ? '' : ' disabled') + '><span data-ltext>' + esc(t('ListenGroup', g.name)) + '</span></button>' +
         '<div class="tiles">' + (members.length ? members.map(function (h) { return tileHtml(h, g.id, g.color); }).join('') : '<div class="empty">' + esc(t('BlockEmpty')) + '</div>') + '</div>' +
@@ -1070,6 +1094,7 @@
     var pool = headsets.filter(function (h) { return !assigned[h.id]; });
     $('pool-tiles').innerHTML = pool.length ? pool.map(function (h) { return tileHtml(h, 0, ''); }).join('')
       : '<div class="empty">' + esc(headsets.length ? t('PoolEmpty') : t('NoHeadsets')) + '</div>';
+    renderOperators();
     updateDynamic();
   }
 
@@ -1112,7 +1137,7 @@
       b.classList.toggle('selected', key === selKey);
       b.setAttribute('aria-pressed', mine ? 'true' : 'false');
       var label;
-      if (tg.type === 'all') label = scopeId ? t(mine ? 'PttGroupOn' : 'PttGroup', scopeName()) : t(mine ? 'PttAllOn' : 'PttAll');
+      if (tg.type === 'all') label = t(mine ? 'PttAllOn' : 'PttAll');
       else if (tg.type === 'group') { var gg = groupById(tg.id); label = gg ? t(mine ? 'PttGroupOn' : 'PttGroup', gg.name) : '?'; }
       else label = t(mine ? 'PttHeadsetOn' : (serverState.off[tg.id] ? 'PttOff' : 'PttHeadset'));
       var why = targetOff(tg);
@@ -1162,7 +1187,7 @@
       var ltg = { type: lts[lt].getAttribute('data-listen-target'), id: parseInt(lts[lt].getAttribute('data-listen-id'), 10) || 0 };
       var lkey = targetKey(ltg), lst = listenTargets[lkey], lnum = listenedIn(ltg).length;
       if (lst === true && !lnum) { delete listenTargets[lkey]; lst = false; }
-      var ltxt = lst === 'busy' ? t('ListenStarting') : (lst ? t('ListenTargetOn', lnum) : (ltg.type === 'all' ? (scopeId ? t('ListenGroup', scopeName()) : t('ListenAll')) : t('ListenGroup', (groupById(ltg.id) || {}).name || '?')));
+      var ltxt = lst === 'busy' ? t('ListenStarting') : (lst ? t('ListenTargetOn', lnum) : (ltg.type === 'all' ? t('ListenAll') : t('ListenGroup', (groupById(ltg.id) || {}).name || '?')));
       lts[lt].classList.toggle('on', lst === true);
       lts[lt].classList.toggle('busy', lst === 'busy');
       lts[lt].setAttribute('aria-pressed', lst ? 'true' : 'false');
@@ -1243,7 +1268,9 @@
 
   function dropElAt(x, y) {
     var el = document.elementFromPoint(x, y);
-    return el && el.closest ? el.closest('[data-drop]') : null;
+    var zone = el && el.closest ? el.closest('[data-drop]') : null;
+    if (!zone || zone.getAttribute('data-drop') === (drag && drag.device ? 'pool' : 'global')) return null;   // headsets never go to the global section, operators never to the pool
+    return zone;
   }
   function setDropHighlight(el) {
     var cur = document.querySelectorAll('.drop-over');
@@ -1259,14 +1286,20 @@
     if (drag.grip) { drag.grip.classList.remove('copy-armed'); try { drag.grip.releasePointerCapture(drag.pid); } catch (e) {} }
     setDropHighlight(null);
     drag = null;
-    if (pendingRender) renderAll();
+    if (pendingRender) renderAll(); else renderOperators();
   }
   function cancelDrag() { endDrag(); }
 
   document.addEventListener('pointerdown', function (e) {
-    var grip = e.target.closest && e.target.closest('[data-grip]');
+    var grip = e.target.closest && e.target.closest('[data-grip], [data-opgrip]');
     if (!grip || drag) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    var device = grip.getAttribute('data-opgrip');
+    if (device) {
+      drag = { device: device, x: e.clientX, y: e.clientY, lastY: e.clientY, pid: e.pointerId, active: false, copy: false, tile: grip, grip: grip, name: grip.textContent, timer: 0, ghost: null };
+      try { grip.setPointerCapture(e.pointerId); } catch (x) {}
+      return;
+    }
     var tile = grip.closest('.tile');
     var h = headsetById(parseInt(tile.getAttribute('data-hid'), 10));
     drag = { id: parseInt(tile.getAttribute('data-hid'), 10), from: parseInt(tile.getAttribute('data-gid'), 10) || 0,
@@ -1306,7 +1339,7 @@
     drag.ghost.style.top = (e.clientY + 12) + 'px';
     var over = dropElAt(e.clientX, e.clientY);
     setDropHighlight(over);
-    var copyNow = drag.copy || e.ctrlKey || e.metaKey;
+    var copyNow = !drag.device && (drag.copy || e.ctrlKey || e.metaKey);
     drag.ghost.classList.toggle('copy', !!(copyNow && over && over.getAttribute('data-drop') === 'group'));
   });
 
@@ -1314,10 +1347,11 @@
     if (!drag || e.pointerId !== drag.pid) return;
     var d = drag;
     if (!d.active) { endDrag(); return; }
-    var over = dropElAt(e.clientX, e.clientY);
+    var over = dropElAt(e.clientX, e.clientY);   // before endDrag: it depends on what is dragged
     var copy = d.copy || e.ctrlKey || e.metaKey;
     endDrag();
     if (!over) return;
+    if (d.device) { moveOperator(d.device, parseInt(over.getAttribute('data-gid'), 10) || 0); return; }
     var kind = over.getAttribute('data-drop');
     if (kind === 'pool') dropHeadset(d.id, d.from, { kind: 'pool' }, false);
     else dropHeadset(d.id, d.from, { kind: 'group', gid: parseInt(over.getAttribute('data-gid'), 10) }, copy);
@@ -1481,10 +1515,6 @@
     $('mic-device').addEventListener('change', onMicDeviceChange);
     fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
-    $('operators').addEventListener('change', function (e) {
-      var dev = e.target.getAttribute('data-opscope');
-      if (dev) { e.target.blur(); setOperatorScope(dev, parseInt(e.target.value, 10) || 0); }
-    });
     $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) === '1';
     $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
     $('chk-latch').addEventListener('change', function () {

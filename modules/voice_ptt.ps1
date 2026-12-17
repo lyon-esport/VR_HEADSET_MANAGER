@@ -196,6 +196,40 @@ function ConvertTo-VoiceTalkPath {
     return $path
 }
 
+# Profiles of the operators and what each may do ('*' = everything). Every profile may do everything for now:
+# limiting one is a matter of listing its actions here. Actions: operators.move, groups.edit, headsets.switch,
+# talk, listen. Stopping a voice is never refused.
+$script:VoiceRoleDefault = 'operator'
+$script:VoiceRoles = @{ admin = @('*'); operator = @('*') }
+
+# The one permission check of the voice functions. -DeviceId = the device that asks; '' (console, Stream Deck)
+# is the server itself and may do everything. An unknown device has the default profile. Never throws.
+# NOT authentication: a device id is only a random number of the browser.
+# Example: Test-VoicePermission -DeviceId 'k3x9ab12cd' -Action 'operators.move'
+function Test-VoicePermission {
+    param([string]$DeviceId = '', [Parameter(Mandatory)][string]$Action)
+    if (-not $DeviceId) { return $true }
+    $role = $script:VoiceRoleDefault
+    $known = @(Get-VoiceOperators) | Where-Object { $_.Device -ceq $DeviceId } | Select-Object -First 1
+    if ($known) { $role = $known.Role }
+    $may = @($script:VoiceRoles[$role])
+    return ($may -contains '*' -or $may -contains $Action)
+}
+
+# The device entries of the app_kv document 'voice_operators' as a hashtable id -> @{ name; at; scope; role }.
+function ConvertFrom-VoiceOperatorDoc {
+    param($Doc)
+    $devices = @{}
+    if ($Doc -and $Doc.PSObject.Properties['devices'] -and $Doc.devices) {
+        foreach ($p in $Doc.devices.PSObject.Properties) {
+            $role = [string]$p.Value.role
+            if (-not $script:VoiceRoles.ContainsKey($role)) { $role = $script:VoiceRoleDefault }
+            $devices[$p.Name] = @{ name = [string]$p.Value.name; at = [long]$p.Value.at; scope = [int]$p.Value.scope; role = $role }
+        }
+    }
+    return $devices
+}
+
 # Gives a device its operator name and keeps it reserved (app_kv 'voice_operators', 30 days after the
 # last sign of life). -Name '' draws a random name no other device has (never -Not, the one to replace);
 # when all are taken, the one unused for the longest time. A typed name is always accepted: InUse tells
@@ -209,13 +243,8 @@ function Register-VoiceOperatorName {
         $regDevice = $DeviceId; $regName = $Name.Trim(); $regNot = $Not; $regBox = $box
         Invoke-DbTransaction -Script {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            $devices = @{}
-            $raw = Get-DbKeyValue -Key $script:VoiceOperatorsKey
-            if ($raw -and $raw.PSObject.Properties['devices'] -and $raw.devices) {
-                foreach ($p in $raw.devices.PSObject.Properties) {
-                    if (($now - [long]$p.Value.at) -le ($script:VoiceOperatorKeepDays * 86400)) { $devices[$p.Name] = @{ name = [string]$p.Value.name; at = [long]$p.Value.at; scope = [int]$p.Value.scope } }
-                }
-            }
+            $devices = ConvertFrom-VoiceOperatorDoc -Doc (Get-DbKeyValue -Key $script:VoiceOperatorsKey)
+            foreach ($k in @($devices.Keys)) { if (($now - $devices[$k].at) -gt ($script:VoiceOperatorKeepDays * 86400)) { $devices.Remove($k) } }
             $others = @{}   # operator path -> last time another device showed it
             foreach ($k in $devices.Keys) {
                 if ($k -eq $regDevice) { continue }
@@ -238,8 +267,8 @@ function Register-VoiceOperatorName {
             $regBox.InUse = $others.ContainsKey($pickPath) -and (($now - $others[$pickPath]) -lt $script:VoiceOperatorActiveSec)
             $mine = $devices[$regDevice]
             if (-not $mine -or $mine.name -cne $pick -or ($now - $mine.at) -ge $script:VoiceOperatorRefreshSec) {
-                # The scope belongs to the device: a new name does not lift it.
-                $devices[$regDevice] = @{ name = $pick; at = $now; scope = $(if ($mine) { [int]$mine.scope } else { 0 }) }
+                # The place and the profile belong to the device: a new name changes neither.
+                $devices[$regDevice] = @{ name = $pick; at = $now; scope = $(if ($mine) { $mine.scope } else { 0 }); role = $(if ($mine) { $mine.role } else { $script:VoiceRoleDefault }) }
                 Set-DbKeyValue -Key $script:VoiceOperatorsKey -Value @{ devices = $devices } -Depth 5
             }
         } | Out-Null
@@ -251,16 +280,15 @@ function Register-VoiceOperatorName {
 }
 
 # Operators known to the server (one entry per device that opened a Talk or capture page in the last
-# 30 days), most recent first: @{ Device; Name; Path; At; Active; ScopeId; ScopeName }. Active = seen in
-# the last 15 minutes. ScopeId = the voice group the operator is limited to, 0 = global (talks to and
+# 30 days), most recent first: @{ Device; Name; Path; At; Active; ScopeId; ScopeName; Role }. Active = seen in
+# the last 15 minutes. ScopeId = the voice group the operator is in, 0 = global (talks to and
 # hears everyone); a deleted group counts as global. Wrap in @(). Never throws.
 # Example: @(Get-VoiceOperators) | Format-Table Name, Active, ScopeName
 function Get-VoiceOperators {
     try {
-        $raw = Get-DbKeyValue -Key $script:VoiceOperatorsKey
-        if (-not $raw -or -not $raw.PSObject.Properties['devices'] -or -not $raw.devices) { return @() }
+        $devices = ConvertFrom-VoiceOperatorDoc -Doc (Get-DbKeyValue -Key $script:VoiceOperatorsKey)
         $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        $entries = @($raw.devices.PSObject.Properties | Where-Object { ($now - [long]$_.Value.at) -le ($script:VoiceOperatorKeepDays * 86400) })
+        $entries = @($devices.GetEnumerator() | Where-Object { ($now - $_.Value.at) -le ($script:VoiceOperatorKeepDays * 86400) })
         $names = @{}
         if (@($entries | Where-Object { [int]$_.Value.scope -gt 0 }).Count) { foreach ($g in @(Get-VoiceGroups)) { $names[[int]$g.Id] = [string]$g.Name } }
         return @($entries | Sort-Object { -[long]$_.Value.at } | ForEach-Object {
@@ -269,7 +297,7 @@ function Get-VoiceOperators {
             [PSCustomObject]@{
                 Device = $_.Name; Name = [string]$_.Value.name; Path = (ConvertTo-VoiceOperatorPath -Operator ([string]$_.Value.name))
                 At = [long]$_.Value.at; Active = (($now - [long]$_.Value.at) -lt $script:VoiceOperatorActiveSec)
-                ScopeId = $scope; ScopeName = $(if ($scope) { $names[$scope] } else { '' })
+                ScopeId = $scope; ScopeName = $(if ($scope) { $names[$scope] } else { '' }); Role = $_.Value.role
             }
         })
     } catch {
@@ -278,9 +306,9 @@ function Get-VoiceOperators {
     }
 }
 
-# Limits an operator (a device of Get-VoiceOperators) to one voice group, or makes it global again with
-# -GroupId 0. -ByDevice = the device that asks (web page): one that is limited itself is refused; the
-# console passes none. Returns @{ Ok; Error }. Never throws.
+# Puts an operator (a device of Get-VoiceOperators) in one voice group, or back in the global section with
+# -GroupId 0: an operator is always in exactly one place. -ByDevice = the device that asks (web page), checked
+# with Test-VoicePermission; the console passes none. Returns @{ Ok; Error }. Never throws.
 # Example: Set-VoiceOperatorScope -DeviceId 'k3x9ab12cd' -GroupId 2
 function Set-VoiceOperatorScope {
     param([Parameter(Mandatory)][string]$DeviceId, [Parameter(Mandatory)][int]$GroupId, [string]$ByDevice = '')
@@ -288,8 +316,8 @@ function Set-VoiceOperatorScope {
         $all = @(Get-VoiceOperators)
         $target = $all | Where-Object { $_.Device -ceq $DeviceId } | Select-Object -First 1
         if (-not $target) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'OperatorUnknown' -Fallback 'Unknown operator.') } }
-        if ($ByDevice -and @($all | Where-Object { $_.Device -ceq $ByDevice -and $_.ScopeId -gt 0 }).Count) {
-            return @{ Ok = $false; Error = (Get-VoiceText -Key 'ScopeDenied' -Fallback 'You are limited to one group: only a global operator can change this.') }
+        if (-not (Test-VoicePermission -DeviceId $ByDevice -Action 'operators.move')) {
+            return @{ Ok = $false; Error = (Get-VoiceText -Key 'NotAllowed' -Fallback 'Your profile does not allow this.') }
         }
         $group = $null
         if ($GroupId -gt 0) {
@@ -298,9 +326,7 @@ function Set-VoiceOperatorScope {
         }
         $scopeDevice = $DeviceId; $scopeGroup = [Math]::Max(0, $GroupId)
         Invoke-DbTransaction -Script {
-            $raw = Get-DbKeyValue -Key $script:VoiceOperatorsKey
-            $devices = @{}
-            foreach ($p in $raw.devices.PSObject.Properties) { $devices[$p.Name] = @{ name = [string]$p.Value.name; at = [long]$p.Value.at; scope = [int]$p.Value.scope } }
+            $devices = ConvertFrom-VoiceOperatorDoc -Doc (Get-DbKeyValue -Key $script:VoiceOperatorsKey)
             if ($devices.ContainsKey($scopeDevice)) { $devices[$scopeDevice].scope = $scopeGroup }
             Set-DbKeyValue -Key $script:VoiceOperatorsKey -Value @{ devices = $devices } -Depth 5
         } | Out-Null

@@ -28,6 +28,28 @@ function Read-VoiceRouteJson {
     return $json
 }
 
+# Id of the browser that asks: header X-VRHM-Device (sent by voice_client.js on every call), '' when absent.
+function Get-VoiceRouteDevice {
+    param([Parameter(Mandatory = $true)] $Request)
+    $d = ([string]$Request.Headers['X-VRHM-Device']).Trim()
+    if ($d -match '^[A-Za-z0-9]{8,40}\z') { return $d }
+    return ''
+}
+
+# Answers 403 and returns $false when the profile of the asking device does not allow -Action.
+function Test-VoiceRoutePermission {
+    param([Parameter(Mandatory = $true)] $Request, [Parameter(Mandatory = $true)] $Response, [Parameter(Mandatory = $true)][string]$Action)
+    if (Test-VoicePermission -DeviceId (Get-VoiceRouteDevice -Request $Request) -Action $Action) { return $true }
+    Send-JsonResponse -Response $Response -Body @{ ok = $false; error = (Get-VoiceText -Key 'NotAllowed' -Fallback 'Your profile does not allow this.') } -StatusCode 403
+    return $false
+}
+
+# Talk pages open now: device id -> last state poll (unix seconds). Process memory of the web server: the
+# state route runs on the accept loop only. A page polls every 1 to 5 s; a browser may slow a hidden tab
+# down to once a minute, hence the limit.
+$script:VoicePresence = @{}
+$script:VoicePresenceSec = 75
+
 # Operator name from a body or query value: trimmed, empty when none (the module then uses its default); $null when too long.
 # Example: Get-VoiceRouteOperator -Value $json.operator
 function Get-VoiceRouteOperator {
@@ -84,6 +106,7 @@ function Invoke-RouteVoiceGroupsPost {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
         $props = $json.PSObject.Properties
         $id = 0
         if ($props['id'] -and $null -ne $json.id) {
@@ -135,6 +158,7 @@ function Invoke-RouteVoiceGroupsDelete {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
         $id = 0
         [void][int]::TryParse([string]$json.id, [ref]$id)
         if ($id -le 0) {
@@ -162,6 +186,7 @@ function Invoke-RouteVoiceGroupsMembers {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
         $gid = 0
         [void][int]::TryParse([string]$json.groupId, [ref]$gid)
         $ids = New-Object System.Collections.Generic.List[int]
@@ -196,6 +221,7 @@ function Invoke-RouteVoiceGroupsMember {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
         $gid = 0; $hid = 0
         [void][int]::TryParse([string]$json.groupId, [ref]$gid)
         [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
@@ -228,6 +254,7 @@ function Invoke-RouteVoicePttStart {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'talk')) { return }
         $op = Get-VoiceRouteOperator -Value $json.operator
         $type = if ($json.target) { ([string]$json.target.type).Trim().ToLowerInvariant() } else { '' }
         $tid = 0
@@ -260,6 +287,7 @@ function Invoke-RouteVoiceEnabled {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'headsets.switch')) { return }
         $hid = 0
         [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
         if ($hid -le 0 -or $null -eq $json.PSObject.Properties['enabled'] -or $json.enabled -isnot [bool]) {
@@ -428,6 +456,7 @@ function Invoke-RouteVoiceListen {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'listen')) { return }
         # {headsetId, on} for one headset, {headsetIds: [..], on} for several (answer: results per id)
         $many = ($null -ne $json.PSObject.Properties['headsetIds'])
         $ids = @(@($(if ($many) { $json.headsetIds } else { $json.headsetId })) | ForEach-Object { $n = 0; if ([int]::TryParse([string]$_, [ref]$n) -and $n -gt 0) { $n } })
@@ -474,6 +503,10 @@ function Invoke-RouteVoiceState {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
     try {
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $device = Get-VoiceRouteDevice -Request $Context.Request
+        if ($device) { if ($Context.Request.QueryString['leave'] -eq '1') { $script:VoicePresence.Remove($device) } else { $script:VoicePresence[$device] = $now } }
+        foreach ($k in @($script:VoicePresence.Keys)) { if (($now - $script:VoicePresence[$k]) -gt $script:VoicePresenceSec) { $script:VoicePresence.Remove($k) } }
         $s = Get-VoiceState
         $ops = @(@($s.Operators) | ForEach-Object {
             # path = the operator (what a Stream Deck key compares), voicePath = the page that talks
@@ -489,7 +522,7 @@ function Invoke-RouteVoiceState {
         })
         Send-JsonResponse -Response $response -Body @{
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
-            registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName } })
+            registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId -or $script:VoicePresence.ContainsKey($_.Device) } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; path = $_.Path; connected = $script:VoicePresence.ContainsKey($_.Device); active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName; role = $_.Role } })
             operators = $ops; listens = $listens; pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
         } -Depth 6
     } catch {
@@ -555,8 +588,8 @@ function Invoke-RouteVoiceOperator {
     return
 }
 
-# API: POST /api/voice/operator/scope {by, device, groupId} -> {ok, error}. Limits the operator of a device to
-# one voice group, 0 = global. by = the device that asks: refused (403) when it is limited itself.
+# API: POST /api/voice/operator/scope {by, device, groupId} -> {ok, error}. Puts the operator of a device in
+# one voice group, 0 = the global section. by = the device that asks (403 when its profile does not allow it).
 function Invoke-RouteVoiceOperatorScope {
     param([Parameter(Mandatory = $true)] $Context)
     $request  = $Context.Request
@@ -564,6 +597,7 @@ function Invoke-RouteVoiceOperatorScope {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'operators.move')) { return }
         $gid = -1
         $by = [string]$json.by; $device = [string]$json.device
         if ($by -notmatch '^[A-Za-z0-9]{8,40}\z' -or $device -notmatch '^[A-Za-z0-9]{8,40}\z' -or -not [int]::TryParse([string]$json.groupId, [ref]$gid) -or $gid -lt 0) {
