@@ -270,6 +270,8 @@
       var ctx = ensureAudioCtx();
       if (!ctx) return;
       openOutput().catch(function () {});          // loads the loop guard ahead of the first press
+      // Already allowed on an earlier visit: the first talk then calls the headsets at once, like the next ones.
+      try { navigator.permissions.query({ name: 'microphone' }).then(function (p) { if (p.state === 'granted') mic.granted = true; }).catch(function () {}); } catch (e) {}
       if (ctx.state === 'running') { vc.connect(); return; }
       var once = function () { if (ctx.state === 'running') { ctx.removeEventListener('statechange', once); vc.connect(); } };
       ctx.addEventListener('statechange', once);

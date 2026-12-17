@@ -1454,6 +1454,7 @@
         CliPttSwitch        = 'Push to talk on/off for a headset'
         CliPttSwitchLater   = 'saved, the headset gets it when it answers ({0})'
         Talk = @{
+            PttSettings         = 'PTT settings'
             OperatorDice        = 'Another random name'
             PttOff              = 'Talk off'
             PttOffTitle         = 'Push to talk is off on this headset. Open its menu to turn it on.'

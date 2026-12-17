@@ -201,6 +201,10 @@ function Invoke-CompanionPostMany {
     .PARAMETER Requests
     @{ Key; IP; Path; Body; Method } items. Key is returned unchanged (e.g. the headset id).
     Method is 'POST' (default) or 'GET' (no body sent, e.g. GET /voice/status).
+    .PARAMETER WaitKeys
+    Keys worth waiting for (headsets known to be online). Once all of them are done, the others get
+    -GraceMs in total to answer instead of the whole -TimeoutMs, so an offline headset no longer holds
+    up the online ones. Empty = wait for everybody.
     .EXAMPLE
     Invoke-CompanionPostMany -TimeoutMs 1500 -Requests @(@{ Key = 3; IP = '192.168.1.243'; Path = '/voice/stop'; Body = @{ path = 'ptt/op-manu' } })
     #>
@@ -208,7 +212,9 @@ function Invoke-CompanionPostMany {
         [Parameter(Mandatory)][AllowEmptyCollection()][array]$Requests,
         [string]$Token = '',
         [int]$CompanionPort = 8765,
-        [int]$TimeoutMs = 1500
+        [int]$TimeoutMs = 1500,
+        [string[]]$WaitKeys = @(),
+        [int]$GraceMs = 120
     )
     $results = New-Object System.Collections.Generic.List[object]
     if ($Requests.Count -eq 0) { return @() }
@@ -249,10 +255,13 @@ function Invoke-CompanionPostMany {
         # Poll until every task finished or the timeout is over, noting when each one answered.
         while ($true) {
             $open = 0
+            $openWanted = 0
             foreach ($e in $pending) {
                 if ($e.Done) { continue }
-                if ($e.Task.IsCompleted) { $e.Done = $true; $e.Ms = $sw.ElapsedMilliseconds } else { $open++ }
+                if ($e.Task.IsCompleted) { $e.Done = $true; $e.Ms = $sw.ElapsedMilliseconds }
+                else { $open++; if ($WaitKeys -contains [string]$e.Key) { $openWanted++ } }
             }
+            if ($WaitKeys.Count -gt 0 -and $openWanted -eq 0 -and $sw.ElapsedMilliseconds -ge $GraceMs) { break }
             if ($open -eq 0 -or $sw.ElapsedMilliseconds -ge ($TimeoutMs + 300)) { break }
             Start-Sleep -Milliseconds 5
         }

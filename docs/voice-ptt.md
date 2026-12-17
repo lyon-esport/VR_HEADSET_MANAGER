@@ -146,6 +146,10 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 
 `website/assets/voice_client.js` is the operator side of push to talk, shared by every page that talks. A press opens the microphone, a release closes it, so the browser indicator is on only during a talk. The connection to MediaMTX stays open between talks and carries silence, so a press only waits for the microphone. *Hold to test* shows the level without talking. Each page publishes to its own path `ptt/op-<name>-<page id>`; `GET /api/voice/state` gives `path` (`ptt/op-<name>`, what the Stream Deck compares) and `voicePath`.
 
+## Offline headsets in a target
+
+The server calls every headset of a target at the same time and waits for those that reported in the last seconds (and, on a stop, for those that accepted the talk). The others get 120 ms to answer instead of the whole `companion_timeout_ms`, so a talk to a group or to all headsets starts and stops as fast as a talk to one headset, also when some are switched off. A single headset always gets the whole timeout.
+
 ## Operator name
 
 A browser without an operator name gets a random one from the server (*Zeus*, *The Architect*...) that no other device has, and keeps it. The dice button draws another; a typed name replaces it, with a warning when another device is using it now. Names are kept per device in `app_kv` `voice_operators` (`POST /api/voice/operator {device, name, not}`), 30 days after the device was last seen.

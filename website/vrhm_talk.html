@@ -57,7 +57,7 @@
     .banner strong { display: block; margin-bottom: 2px; }
 
     /* ---- control panel ---- */
-    .panel { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
+    .panel { position: relative; background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
     .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .field > label, .field > .lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text2); }
     .field input[type=text] { background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; min-width: 200px; min-height: 44px; }
@@ -120,6 +120,9 @@
     .block-head input.gname-edit { flex: 1; min-width: 0; background: var(--bg3); border: 1px solid var(--accent); border-radius: 6px; padding: 6px 8px; min-height: 36px; font-weight: 800; }
     .block-head input[type=color] { width: 36px; height: 36px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
     .icon-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg3); padding: 0 6px; }
+    .panel-cfg { position: absolute; top: 8px; right: 8px; color: var(--text2); text-decoration: none; }
+    @media (max-width: 700px) { .panel { padding-top: 52px; } }
+    .panel-cfg:hover { color: var(--text); }
     .icon-btn:hover { border-color: var(--accent); }
     .icon-btn.del:hover { border-color: var(--danger); color: var(--danger); }
     .tiles { display: flex; flex-direction: column; gap: 8px; min-height: 44px; }
@@ -233,6 +236,7 @@
     </div>
 
     <section class="panel" aria-labelledby="op-label">
+      <a class="icon-btn panel-cfg" href="/vrhm_config.html#ptt" data-t-title="PttSettings" aria-label="PTT settings" title="PTT settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-2.8-1.17l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3.09 14H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.17-2.8l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 2.8 1.17l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></a>
       <div class="field">
         <label for="op-name" id="op-label" data-t="OperatorLabel">Operator name</label>
         <div class="op-row">

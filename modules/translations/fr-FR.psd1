@@ -1454,6 +1454,7 @@
         CliPttSwitch        = 'Activer ou couper le talkie-walkie sur un casque'
         CliPttSwitchLater   = 'enregistre, le casque le recevra quand il repondra ({0})'
         Talk = @{
+            PttSettings         = 'Reglages PTT'
             OperatorDice        = 'Un autre nom au hasard'
             PttOff              = 'Coupe'
             PttOffTitle         = 'Le talkie-walkie est coupe sur ce casque. Ouvrez son menu pour l''activer.'

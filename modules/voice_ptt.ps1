@@ -863,17 +863,24 @@ function Get-VoiceStartError {
 }
 
 # Parallel POST of one body to the Companion of each row (default port of the companion calls,
-# companion_timeout_ms timeout). Internal.
+# companion_timeout_ms timeout). Headsets that reported recently (Get-CompanionTelemetry) and those in
+# -ReachedIds (they accepted the talk) are waited for; the others only get a short grace, so an
+# offline headset of a group does not delay the talk of the others. Internal.
 # Example: Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = 'ptt/op-manu' }
 function Send-VoiceCompanion {
     param(
         [Parameter(Mandatory)][AllowEmptyCollection()][array]$Rows,
         [Parameter(Mandatory)][string]$Path,
-        [hashtable]$Body = @{}
+        [hashtable]$Body = @{},
+        [int[]]$ReachedIds = @()
     )
     if (@($Rows).Count -eq 0) { return @() }
+    $wait = @()
+    if (@($Rows).Count -gt 1) {
+        $wait = @(@($Rows) | Where-Object { $ReachedIds -contains [int]$_.Id -or (Get-CompanionTelemetry -HeadsetId ([int]$_.Id)) } | ForEach-Object { [string]$_.Id })
+    }
     $requests = @(@($Rows) | ForEach-Object { @{ Key = $_.Id; IP = $_.Ip; Path = $Path; Body = $Body } })
-    return @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))
+    return @(Invoke-CompanionPostMany -Requests $requests -WaitKeys $wait -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))
 }
 
 
@@ -1079,7 +1086,7 @@ function Start-VoicePtt {
         if ($reached.Count -gt 0) {
             $entry = @{
                 operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
-                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); startedAt = (Get-VoiceNowText)
+                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText)
             }
             # A stop of this operator that arrived during the start (page closed right after a tap) wins too.
             $fence = @{ Fenced = $false; Stopped = $false }
@@ -1160,7 +1167,8 @@ function Stop-VoicePtt {
         if ($PSBoundParameters.ContainsKey('TargetType')) { $ids += @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId | ForEach-Object { [int]$_.Id }) }
         $ids = @($ids | Select-Object -Unique)
         $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
-        $raw = @(Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path })
+        $reachedIds = @(@($entry['reachedIds']) | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
+        $raw = @(Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path } -ReachedIds $reachedIds)
         $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
         $failedIds = @(Get-VoiceStopRetryIds -Raw $raw)
         $voicePath = $path; $voiceFailed = $failedIds

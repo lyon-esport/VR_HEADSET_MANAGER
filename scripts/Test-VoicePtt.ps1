@@ -59,7 +59,8 @@ $script:failIds = @()
 $script:failStatus = 0   # Status of a failing fake answer: 0 = no answer (timeout), else an HTTP code
 $script:onPlay = $null
 function Invoke-CompanionPostMany {
-    param([array]$Requests, [string]$Token = '', [int]$CompanionPort = 8765, [int]$TimeoutMs = 1500)
+    param([array]$Requests, [string]$Token = '', [int]$CompanionPort = 8765, [int]$TimeoutMs = 1500, [string[]]$WaitKeys = @(), [int]$GraceMs = 120)
+    $script:lastWait = @($WaitKeys | Sort-Object)
     $out = @()
     if ($script:onPlay -and @($Requests | Where-Object { $_.Path -eq '/voice/play' }).Count -gt 0) { & $script:onPlay }
     foreach ($r in $Requests) {
@@ -69,7 +70,10 @@ function Invoke-CompanionPostMany {
     }
     return $out
 }
-function Reset-Fakes { $script:calls.Clear(); $script:failIds = @(); $script:kv = @{}; $script:onPlay = $null }
+$script:lastWait = @()
+$script:freshIds = @()    # headsets whose Companion reported recently
+function Get-CompanionTelemetry { param([int]$HeadsetId, [int]$MaxAgeSec = 0) if ($script:freshIds -contains $HeadsetId) { return @{ at = 'now' } } return $null }
+function Reset-Fakes { $script:freshIds = @(); $script:calls.Clear(); $script:failIds = @(); $script:kv = @{}; $script:onPlay = $null }
 
 $global:mediamtxRtspPort = 8554
 foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'min_voice_volume_pct', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
@@ -91,6 +95,21 @@ Set-Item -Path function:Send-VoiceCompanion -Value $realPost
 $r = Start-VoicePtt -Operator 'manu' -TargetType all
 Assert-Case 'stop during a start: the next start works' ($r.Ok -and @((Get-VoiceState).Operators).Count -eq 1)
 [void](Stop-VoicePtt -Operator 'manu')
+
+# ------------------------------------------------------------------ offline headsets do not delay the others
+Reset-Fakes
+$allIds = @(Resolve-VoiceTarget -Type all | ForEach-Object { [int]$_.Id })
+$script:freshIds = @($allIds[0]); $script:failIds = @($allIds | Select-Object -Skip 1)
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+Assert-Case 'fan-out: a talk to all waits for the headsets that reported recently only' (($script:lastWait -join ',') -eq [string]$allIds[0])
+$script:freshIds = @()
+[void](Stop-VoicePtt -Operator 'manu' -TargetType all)
+Assert-Case 'fan-out: the stop waits for a headset that accepted the talk, even without a recent report' (($script:lastWait -join ',') -eq [string]$allIds[0])
+$script:freshIds = @()
+[void](Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId $allIds[0])
+Assert-Case 'fan-out: one headset alone always gets the whole timeout' ($script:lastWait.Count -eq 0)
+[void](Stop-VoicePtt -Operator 'manu')
+Reset-Fakes
 
 # ------------------------------------------------------------------ per-headset switch
 function Remove-DbKeyValue { param([string]$Key) $script:kv.Remove($Key) }

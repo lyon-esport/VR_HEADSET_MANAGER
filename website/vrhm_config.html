@@ -38,7 +38,7 @@
     #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
 
     /* Accordion */
-    .acc { border:1px solid var(--card-border); border-radius:10px; margin-bottom:7px; overflow:hidden; }
+    .acc { scroll-margin-top:56px; border:1px solid var(--card-border); border-radius:10px; margin-bottom:7px; overflow:hidden; }
     .acc-hdr { width:100%; display:flex; align-items:center; gap:10px; padding:13px 18px; background:var(--card-bg); border:none; color:var(--text); cursor:pointer; font-size:13px; font-weight:600; text-align:left; transition:background .15s; }
     .acc-hdr:hover { background:#1c1c1c; }
     [data-theme=light] .acc-hdr:hover { background:#f3f4f6; }
@@ -714,6 +714,17 @@
     }
 
     // ── Accordion ────────────────────────────────────────────────────────────
+    // vrhm_config.html#ptt opens the section acc-ptt and scrolls to it (any acc-<name> works).
+    var _hashOpened = false;
+    function openHashSection() {
+      var name = location.hash.replace(/^#(acc-)?/, '');
+      var acc = /^[a-z0-9-]+$/i.test(name) ? document.getElementById('acc-' + name) : null;
+      if (!acc || !acc.classList.contains('acc')) return;
+      if (!acc.classList.contains('open')) accToggle(acc.id);
+      setTimeout(function() { acc.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 350);
+    }
+    window.addEventListener('hashchange', openHashSection);
+
     function accToggle(id) {
       var acc  = document.getElementById(id);
       var body = acc.querySelector('.acc-body');
@@ -1424,6 +1435,7 @@
         _isLocal = !!(serverInfo.localIPs && serverInfo.localIPs.indexOf(host) !== -1);
         renderAllSections();
         initAccordionHeights();
+        if (!_hashOpened) { _hashOpened = true; openHashSection(); }
         loadGpuList();
       }).catch(function() {
         showToast('Failed to load configuration', 3000);

@@ -27,6 +27,7 @@
     OperatorPath: 'Voice path',
     OperatorPlaceholder: 'Your name',
     OperatorDice: 'Another random name',
+    PttSettings: 'PTT settings',
     OperatorInvalid: 'Enter a name (letters or digits).',
     OperatorNoLetters: 'This name has no usable letter or digit: the voice path will be "operator".',
     MicLabel: 'Microphone',
