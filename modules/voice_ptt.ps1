@@ -52,6 +52,14 @@ $script:VoiceDeliveryTimeoutMs   = 800             # GET /voice/status of each t
 $script:VoiceDeliveryFreshMs     = 1000            # a packet older than this: the headset is not receiving the voice
 $script:VoiceHeardLevelDb        = -45             # Companion output peak (dBFS) above which the voice counts as heard
 $script:VoiceDeliveryRetrySec    = 5               # a headset that did not answer is asked again only after this (keeps the poll short)
+$script:VoiceOperatorsKey        = 'voice_operators'    # app_kv key of the operator names in use (one per device)
+$script:VoiceOperatorKeepDays    = 30              # a device not seen for this long frees its name
+$script:VoiceOperatorActiveSec   = 900             # a device seen within this time is really using its name (a page refreshes it every 5 min)
+$script:VoiceOperatorRefreshSec  = 120             # the same name of the same device is written again at most this often
+$script:VoiceOperatorNames       = @('God', 'Zeus', 'Odin', 'Thor', 'Athena', 'Apollo', 'Hermes', 'Poseidon', 'Anubis', 'Merlin', 'Gandalf',
+    'The Master', 'The Architect', 'The Oracle', 'The Narrator', 'The Wizard', 'The Boss', 'The Chosen One', 'The Puppet Master', 'The Voice',
+    'Big Boss', 'Game Master', 'Dungeon Master', 'Grand Master', 'Supreme Leader', 'Overlord', 'Captain', 'Commander', 'Admiral',
+    'Mission Control', 'Ground Control', 'Control Tower', 'Voice From Above', 'Guardian Angel', 'Deus Ex Machina', 'Final Boss', 'Morpheus')
 $script:VoiceDeliveryDown        = @{}             # headset id -> time before which it is not asked again (this process)
 
 # Defaults of the PTT.* settings, used when a process never ran Get-Config (the loader already
@@ -175,6 +183,70 @@ function ConvertTo-VoiceOperatorPath {
     if ($s.Length -gt $script:VoiceOperatorSafeMaxLen) { $s = $s.Substring(0, $script:VoiceOperatorSafeMaxLen).Trim('-') }
     if (-not $s) { $s = $script:VoiceOperatorDefault }
     return ($script:VoiceOperatorPathPrefix + $s)
+}
+
+# The mediamtx path one page publishes the voice of an operator to: the operator path plus the id of
+# the page (4 to 12 letters or digits), so two pages of one operator never share a path. Without a
+# valid id (console, test tone, older page) it is the operator path itself. Pure.
+# Example: ConvertTo-VoiceTalkPath -Operator 'Manu' -VoiceId 'k3x9ab'   # -> ptt/op-manu-k3x9ab
+function ConvertTo-VoiceTalkPath {
+    param([string]$Operator = '', [string]$VoiceId = '')
+    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    if ($VoiceId -match '^[a-z0-9]{4,12}\z') { $path += '-' + $VoiceId }
+    return $path
+}
+
+# Gives a device its operator name and keeps it reserved (app_kv 'voice_operators', 30 days after the
+# last sign of life). -Name '' draws a random name no other device has (never -Not, the one to replace);
+# when all are taken, the one unused for the longest time. A typed name is always accepted: InUse tells
+# that another device is using it now. A name drawn by an older version ('Zeus 42') loses its number.
+# Returns @{ Ok; Name; InUse; Error }.
+# Example: (Register-VoiceOperatorName -DeviceId 'k3x9ab12cd34').Name
+function Register-VoiceOperatorName {
+    param([Parameter(Mandatory)][string]$DeviceId, [string]$Name = '', [string]$Not = '')
+    try {
+        $box = @{ Name = ''; InUse = $false }
+        $regDevice = $DeviceId; $regName = $Name.Trim(); $regNot = $Not; $regBox = $box
+        Invoke-DbTransaction -Script {
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $devices = @{}
+            $raw = Get-DbKeyValue -Key $script:VoiceOperatorsKey
+            if ($raw -and $raw.PSObject.Properties['devices'] -and $raw.devices) {
+                foreach ($p in $raw.devices.PSObject.Properties) {
+                    if (($now - [long]$p.Value.at) -le ($script:VoiceOperatorKeepDays * 86400)) { $devices[$p.Name] = @{ name = [string]$p.Value.name; at = [long]$p.Value.at } }
+                }
+            }
+            $others = @{}   # operator path -> last time another device showed it
+            foreach ($k in $devices.Keys) {
+                if ($k -eq $regDevice) { continue }
+                $op = ConvertTo-VoiceOperatorPath -Operator $devices[$k].name
+                if (-not $others.ContainsKey($op) -or $others[$op] -lt $devices[$k].at) { $others[$op] = [long]$devices[$k].at }
+            }
+            $pick = $regName
+            if ($pick -match '^(.+) \d\d\z' -and $script:VoiceOperatorNames -contains $Matches[1]) {
+                $pick = $Matches[1]
+                if ($others.ContainsKey((ConvertTo-VoiceOperatorPath -Operator $pick))) { $pick = '' }
+            }
+            if (-not $pick) {
+                $pool = @($script:VoiceOperatorNames | Where-Object { $_ -ne $regNot })
+                $free = @($pool | Where-Object { -not $others.ContainsKey((ConvertTo-VoiceOperatorPath -Operator $_)) })
+                $pick = if ($free.Count) { [string](Get-Random -InputObject $free) }
+                        else { [string]($pool | Sort-Object { $others[(ConvertTo-VoiceOperatorPath -Operator $_)] } | Select-Object -First 1) }
+            }
+            $pickPath = ConvertTo-VoiceOperatorPath -Operator $pick
+            $regBox.Name = $pick
+            $regBox.InUse = $others.ContainsKey($pickPath) -and (($now - $others[$pickPath]) -lt $script:VoiceOperatorActiveSec)
+            $mine = $devices[$regDevice]
+            if (-not $mine -or $mine.name -cne $pick -or ($now - $mine.at) -ge $script:VoiceOperatorRefreshSec) {
+                $devices[$regDevice] = @{ name = $pick; at = $now }
+                Set-DbKeyValue -Key $script:VoiceOperatorsKey -Value @{ devices = $devices } -Depth 5
+            }
+        } | Out-Null
+        return @{ Ok = $true; Name = [string]$box.Name; InUse = [bool]$box.InUse; Error = '' }
+    } catch {
+        Write-Log ("Register-VoiceOperatorName failed: {0}" -f $_.Exception.Message) -Level WARNING
+        return @{ Ok = $false; Name = $Name; InUse = $false; Error = [string]$_.Exception.Message }
+    }
 }
 
 # The mediamtx path prefix of every headset microphone ('mic/'). Example: Get-VoiceMicPathPrefix
@@ -945,15 +1017,17 @@ function Format-VoiceDeliveryText {
 # @{ Ok; Disabled; Path; Error; Results = @(@{ headsetId; name; ok; error; ms }); Skipped = names of
 # the headsets left out because their push to talk is off }; Ok when at least one headset answered. Switching target without a stop first stops the headsets that
 # are no longer targeted. If an emergency stop (Stop-VoiceAll) happened while the requests were
-# in flight, the headsets reached are stopped again and nothing is recorded.
+# in flight, the headsets reached are stopped again and nothing is recorded. -VoiceId = the page that
+# talks (ConvertTo-VoiceTalkPath).
 # Example: Start-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
 function Start-VoicePtt {
     param(
         [string]$Operator = $script:VoiceOperatorDefault,
         [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
-        [int]$TargetId = 0
+        [int]$TargetId = 0,
+        [string]$VoiceId = ''
     )
-    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
     $startTicks = [datetime]::UtcNow.Ticks
     if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
         return @{ Ok = $false; Disabled = $true; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
@@ -1047,19 +1121,23 @@ function Get-VoiceStopRetryIds {
     return @(@($Raw) | Where-Object { $_ -and -not [bool]$_.Ok -and [int]$_.Status -gt 0 -and [int]$_.Status -ne 404 } | ForEach-Object { [int]$_.Key })
 }
 
-# Ends the talk session of an operator: POST /voice/stop to the headsets its last start reached,# in parallel. A headset that answered with an error stays recorded so a second stop retries it;
+# Ends the talk session of an operator: POST /voice/stop to the headsets its last start reached,
+# in parallel. A headset that answered with an error stays recorded so a second stop retries it;
 # one that did not answer at all (offline, timeout) or has no voice feature (HTTP 404) cannot be
 # playing and is dropped, so a talk aimed at offline headsets never lingers in the state. With no
 # recorded session it STILL sends the stop (the state may be lost): to -TargetType/-TargetId when
-# given, else to every headset with an address. Returns @{ Ok; Stopped; Results }.
+# given, else to every headset with an address. -VoiceId as in Start-VoicePtt; -Note is added to the log
+# line (what the page measured during the talk). Returns @{ Ok; Stopped; Results }.
 # Example: Stop-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
 function Stop-VoicePtt {
     param(
         [string]$Operator = $script:VoiceOperatorDefault,
         [ValidateSet('headset', 'group', 'all')][string]$TargetType,
-        [int]$TargetId = 0
+        [int]$TargetId = 0,
+        [string]$VoiceId = '',
+        [string]$Note = ''
     )
-    $path = ConvertTo-VoiceOperatorPath -Operator $Operator
+    $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
     try {
         [void](Invoke-VoiceStateMaintenance)
         # Seen by a start of this operator that is still running (kept one minute).
@@ -1091,7 +1169,7 @@ function Stop-VoicePtt {
             if ($voiceFailed.Count -eq 0) { [void]$s.operators.Remove($voicePath) }
             elseif ($s.operators[$voicePath]) { $s.operators[$voicePath].headsetIds = $voiceFailed }
         }
-        Write-Log ("Voice: talk '{0}' stopped ({1} stopped, {2} failed)" -f $Operator, ($results.Count - $failedIds.Count), $failedIds.Count) -Level INFO
+        Write-Log ("Voice: talk '{0}' stopped ({1} stopped, {2} failed){3}" -f $Operator, ($results.Count - $failedIds.Count), $failedIds.Count, $(if ($Note) { ' - ' + $Note })) -Level INFO
         return @{ Ok = ($failedIds.Count -eq 0); Stopped = ($results.Count - $failedIds.Count); Results = $results }
     } catch {
         Write-Log ("Stop-VoicePtt failed: {0}" -f $_.Exception.Message) -Level ERROR

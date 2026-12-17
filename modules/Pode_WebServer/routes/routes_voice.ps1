@@ -38,6 +38,15 @@ function Get-VoiceRouteOperator {
     return $op
 }
 
+# Id of the page that talks, from a body or query value: 4 to 12 letters or digits, else '' (the operator
+# then has one path for all pages). Example: Get-VoiceRouteVoiceId -Value $json.voiceId
+function Get-VoiceRouteVoiceId {
+    param($Value)
+    $v = ([string]$Value).Trim()
+    if ($v -match '^[a-z0-9]{4,12}\z') { return $v }
+    return ''
+}
+
 # One group as the JSON shape of the API (camelCase). Example: ConvertTo-VoiceGroupJson -Group $g
 function ConvertTo-VoiceGroupJson {
     param($Group)
@@ -207,7 +216,7 @@ function Invoke-RouteVoiceGroupsMember {
     return
 }
 
-# API: POST /api/voice/ptt/start  body {operator, target:{type:'headset'|'group'|'all', id}}.
+# API: POST /api/voice/ptt/start  body {operator, voiceId?, target:{type:'headset'|'group'|'all', id}}.
 # Tells every target headset Companion to play the operator path (parallel). 409 when push to
 # talk is disabled, 400 on bad input. Answers {ok, path, error, results:[{headsetId,name,ok,error,ms}],
 # skipped:[name]} (skipped = left out, push to talk off on that headset).
@@ -227,7 +236,7 @@ function Invoke-RouteVoicePttStart {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (max 64 characters) and target {type: headset|group|all, id} required' } -StatusCode 400
             return
         }
-        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid
+        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId)
         if ($r.Disabled) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
             return
@@ -273,7 +282,8 @@ function Invoke-RouteVoiceEnabled {
     return
 }
 
-# API: POST /api/voice/ptt/stop  body {operator, target?:{type,id}}. With no recorded session the stop is still sent to the target (all headsets when none given). Idempotent. Answers {ok, stopped, results}. Priority lane.
+# API: POST /api/voice/ptt/stop  body {operator, voiceId?, target?:{type,id}, micMs?, loopDb?} (micMs = time the
+# microphone took to open, loopDb = loudest audio loop seen; both only go to the log). With no recorded session the stop is still sent to the target (all headsets when none given). Idempotent. Answers {ok, stopped, results}. Priority lane.
 function Invoke-RouteVoicePttStop {
     param([Parameter(Mandatory = $true)] $Context)
     $request  = $Context.Request
@@ -286,7 +296,10 @@ function Invoke-RouteVoicePttStop {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator too long (max 64 characters)' } -StatusCode 400
             return
         }
-        $sp = @{ Operator = $op }
+        $note = @()
+        if ([string]$json.micMs -match '^\d{1,6}\z') { $note += "microphone open after $($json.micMs) ms" }
+        if ([string]$json.loopDb -match '^-?\d{1,3}\z') { $note += "audio loop $($json.loopDb) dB held" }
+        $sp = @{ Operator = $op; VoiceId = (Get-VoiceRouteVoiceId -Value $json.voiceId); Note = ($note -join ', ') }
         if ($json.PSObject.Properties['target'] -and $json.target) {
             $ttype = ([string]$json.target.type).Trim().ToLowerInvariant()
             $tid = 0
@@ -449,7 +462,8 @@ function Invoke-RouteVoiceState {
     try {
         $s = Get-VoiceState
         $ops = @(@($s.Operators) | ForEach-Object {
-            [ordered]@{ operator = $_.Operator; path = $_.Path; targetType = $_.TargetType; targetId = $_.TargetId; targetName = $_.TargetName
+            # path = the operator (what a Stream Deck key compares), voicePath = the page that talks
+            [ordered]@{ operator = $_.Operator; path = (ConvertTo-VoiceOperatorPath -Operator $_.Operator); voicePath = $_.Path; targetType = $_.TargetType; targetId = $_.TargetId; targetName = $_.TargetName
                         headsetIds = @($_.HeadsetIds); startedAt = $_.StartedAt; elapsedSec = $_.ElapsedSec }
         })
         $listens = @(@($s.Listens) | ForEach-Object {
@@ -471,7 +485,7 @@ function Invoke-RouteVoiceState {
     return
 }
 
-# API: GET /api/voice/delivery?operator=<name> -> {ok, active, path, headsets:[{headsetId, name,
+# API: GET /api/voice/delivery?operator=<name>[&voiceId=<id>] -> {ok, active, path, headsets:[{headsetId, name,
 # status:'heard'|'silent'|'waiting'|'error'|'idle'|'novoice'|'unreachable', state, packets, lost,
 # underruns, levelDb, lastPacketAgoMs, error}], summary:{heard, silent, waiting, failed, total}}.
 # Polled by the Talk page (~every 500 ms) while the operator talks, to show which headsets really
@@ -486,11 +500,38 @@ function Invoke-RouteVoiceDelivery {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator too long (max 64 characters)' } -StatusCode 400
             return
         }
-        $d = Get-VoiceDelivery -Operator $op
+        $d = Get-VoiceDelivery -Path (ConvertTo-VoiceTalkPath -Operator $op -VoiceId (Get-VoiceRouteVoiceId -Value $request.QueryString['voiceId']))
         Send-JsonResponse -Response $response -Body @{
             ok = [bool]$d.Ok; active = [bool]$d.Active; path = [string]$d.Path
             headsets = @($d.Headsets); summary = $d.Summary
         } -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/operator  body {device, name?, not?}. Registers the operator name of a device
+# (device = its random id, 8 to 40 letters or digits). An empty name draws one nobody else has, other than
+# 'not'. Answers {ok, name, inUse, error}: inUse = another device is using that name now. 400 on bad input.
+function Invoke-RouteVoiceOperator {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $op = Get-VoiceRouteOperator -Value $json.name
+        $device = ([string]$json.device).Trim()
+        if ($null -eq $op -or $device -notmatch '^[A-Za-z0-9]{8,40}\z') {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'device (8 to 40 letters or digits) and name (max 64 characters) required' } -StatusCode 400
+            return
+        }
+        $r = Register-VoiceOperatorName -DeviceId $device -Name $op -Not ([string]$json.not)
+        $code = if ($r.Ok) { 200 } else { 500 }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; name = [string]$r.Name; inUse = [bool]$r.InUse; error = [string]$r.Error } -StatusCode $code
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

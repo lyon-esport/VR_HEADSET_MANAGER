@@ -922,6 +922,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/stop-all',                    'Invoke-RouteVoiceStopAll')
     ,@('POST',  '/api/voice/enabled',                     'Invoke-RouteVoiceEnabled')        # push to talk on / off for one headset
     ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
+    ,@('POST',  '/api/voice/operator',                    'Invoke-RouteVoiceOperator')       # operator name of a device (unique random name)
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
     ,@('GET',   '/api/voice/delivery',                    'Invoke-RouteVoiceDelivery')
     ,@('GET',   '/api/voice/config',                      'Invoke-RouteVoiceConfig')

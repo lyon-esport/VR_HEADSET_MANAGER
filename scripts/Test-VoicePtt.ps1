@@ -307,6 +307,35 @@ $claim2 = @{ state = 'starting'; ownerPid = 999999; startedAt = (Get-VoiceNowTex
 Assert-Case 'claim: a claim of a dead owner is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim2))
 $claim3 = @{ state = 'starting'; ownerPid = $me.Id; startedAt = ([datetime]::UtcNow.AddSeconds(-($script:VoiceListenClaimSec + 5)).ToString('yyyy-MM-ddTHH:mm:ssZ')) }
 Assert-Case 'claim: an old claim is stale' (-not (Test-VoiceListenEntryAlive -Entry $claim3))
+# ------------------------------------------------------------------ one path per page, unique operator names
+Reset-Fakes
+Assert-Case 'talk path: the page id is added to the operator path' ((ConvertTo-VoiceTalkPath -Operator 'Manu D.' -VoiceId 'k3x9ab') -eq 'ptt/op-manu-d-k3x9ab')
+Assert-Case 'talk path: no or a bad page id gives the operator path' ((ConvertTo-VoiceTalkPath -Operator 'Manu') -eq 'ptt/op-manu' -and (ConvertTo-VoiceTalkPath -Operator 'Manu' -VoiceId '../x') -eq 'ptt/op-manu')
+$n1 = Register-VoiceOperatorName -DeviceId 'device0001'
+Assert-Case 'names: a device without a name gets one of the list, without a number' ($n1.Ok -and $script:VoiceOperatorNames -contains $n1.Name -and -not $n1.InUse)
+$again = Register-VoiceOperatorName -DeviceId 'device0001' -Name $n1.Name
+Assert-Case 'names: a device keeps its own name' ($again.Name -eq $n1.Name -and -not $again.InUse)
+$all = @($n1.Name); 2..$script:VoiceOperatorNames.Count | ForEach-Object { $all += (Register-VoiceOperatorName -DeviceId ('device{0:D4}' -f $_)).Name }
+Assert-Case 'names: no name is given twice while one is free' (@($all | Sort-Object -Unique).Count -eq $script:VoiceOperatorNames.Count)
+$over = Register-VoiceOperatorName -DeviceId 'device9999'
+Assert-Case 'names: when all are taken one is shared, and it says so' ($script:VoiceOperatorNames -contains $over.Name -and $over.InUse)
+$typed = Register-VoiceOperatorName -DeviceId 'device9998' -Name $n1.Name
+Assert-Case 'names: a typed name is accepted, with a warning when another device uses it' ($typed.Name -eq $n1.Name -and $typed.InUse)
+Reset-Fakes
+Assert-Case 'names: the number of an old drawn name goes away' ((Register-VoiceOperatorName -DeviceId 'device0001' -Name 'Voice From Above 26').Name -eq 'Voice From Above')
+$clash = Register-VoiceOperatorName -DeviceId 'device0002' -Name 'Voice From Above 31'
+Assert-Case 'names: two old names with the same base do not end up equal' ($clash.Name -ne 'Voice From Above' -and $script:VoiceOperatorNames -contains $clash.Name)
+Assert-Case 'names: a typed name with a number is left alone' ((Register-VoiceOperatorName -DeviceId 'device0003' -Name 'Table 12').Name -eq 'Table 12')
+Assert-Case 'names: the dice never gives the same name back' (@(1..20 | ForEach-Object { (Register-VoiceOperatorName -DeviceId 'device0004' -Not 'Zeus').Name } | Where-Object { $_ -eq 'Zeus' }).Count -eq 0)
+
+# ------------------------------------------------------------------ loop guard (needs node, skipped without it)
+$node = Get-Command node -ErrorAction SilentlyContinue
+if ($node) {
+    $guardOut = & $node.Source (Join-Path $root 'scripts\Test-VoiceGuard.js') (Join-Path $root 'website\assets\voice_guard.js')
+    foreach ($line in @($guardOut)) { if ($line -match '^(OK|KO) (.+)$') { Assert-Case ('loop guard: ' + $Matches[2]) ($Matches[1] -eq 'OK') } }
+    Assert-Case 'loop guard: the simulation ran' (@($guardOut | Where-Object { $_ -match '^(OK|KO) ' }).Count -ge 5)
+}
+
 # ------------------------------------------------------------------ Talk page texts
 $savedMsg = $global:msg
 $global:msg = $null
@@ -324,10 +353,12 @@ Assert-Case 'talk texts: serialises as a JSON object even when empty' ($tjson -m
 # ------------------------------------------------------------------ Talk page files (static)
 $talkHtmlPath = Join-Path $root 'website\vrhm_talk.html'
 $talkJsPath   = Join-Path $root 'website\assets\vrhm_talk.js'
+$voiceJsPath  = Join-Path $root 'website\assets\voice_client.js'
+$guardJsPath  = Join-Path $root 'website\assets\voice_guard.js'
 Assert-Case 'talk page: html, script and nav entry exist' ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsPath) -and ((Get-Content -LiteralPath (Join-Path $root 'website\assets\topbar.js') -Raw -Encoding UTF8) -match 'href="/vrhm_talk\.html"'))
 if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsPath)) {
     $talkHtml = Get-Content -LiteralPath $talkHtmlPath -Raw -Encoding UTF8
-    $talkJs   = Get-Content -LiteralPath $talkJsPath -Raw -Encoding UTF8
+    $talkJs   = (Get-Content -LiteralPath $talkJsPath -Raw -Encoding UTF8) + (Get-Content -LiteralPath $voiceJsPath -Raw -Encoding UTF8)
     $enBlock  = [regex]::Match($talkJs, '(?s)var EN = \{(.*?)\n  \};').Groups[1].Value
     $enKeys   = @([regex]::Matches($enBlock, '(?m)^\s{4}(\w+):') | ForEach-Object { $_.Groups[1].Value })
     $used     = @([regex]::Matches($talkJs, "\bt\('(\w+)'") | ForEach-Object { $_.Groups[1].Value }) +
@@ -337,8 +368,10 @@ if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsP
     $missingKeys = @($used | Sort-Object -Unique | Where-Object { $enKeys -notcontains $_ })
     Assert-Case 'talk page: every text key used has an English default' ($enKeys.Count -gt 30 -and $missingKeys.Count -eq 0) ($missingKeys -join ',')
     Assert-Case 'talk page: no duplicate English key' (@($enKeys | Group-Object | Where-Object { $_.Count -gt 1 }).Count -eq 0)
-    $bytes = [System.IO.File]::ReadAllBytes($talkJsPath) + [System.IO.File]::ReadAllBytes($talkHtmlPath)
+    $bytes = [System.IO.File]::ReadAllBytes($talkJsPath) + [System.IO.File]::ReadAllBytes($voiceJsPath) + [System.IO.File]::ReadAllBytes($guardJsPath) + [System.IO.File]::ReadAllBytes($talkHtmlPath)
     Assert-Case 'talk page: ASCII only, no BOM' (@($bytes | Where-Object { $_ -gt 127 }).Count -eq 0)
+    Assert-Case 'talk page: the microphone is closed when a talk ends and never gets automatic gain' ($talkJs -match '(?s)function endLocal\(\).*?micClose\(\)' -and $talkJs.Contains('autoGainControl: false') -and $talkJs.Contains('stopStream(mic.stream)'))
+    Assert-Case 'talk page: the voice goes through the loop guard' ($talkJs.Contains("'voice-guard'") -and $talkHtml -match '(?s)voice_client\.js.*vrhm_talk\.js')
     Assert-Case 'talk page: no hardcoded port or CDN' ($talkJs -notmatch ':(8889|8554|8888)\b' -and ($talkJs + $talkHtml) -notmatch 'https?://(cdn|unpkg|cdnjs|fonts\.)')
     Assert-Case 'talk page: uses the Voice API routes it needs' (@('/api/voice/ptt/start', '/api/voice/ptt/stop', '/api/voice/stop-all', '/api/voice/listen', '/api/voice/state', '/api/voice/config', '/api/voice/groups', '/api/voice/groups/member', '/api/voice/groups/delete') | Where-Object { $talkJs.Contains("'$_") } | Measure-Object | ForEach-Object { $_.Count -eq 9 })
 }

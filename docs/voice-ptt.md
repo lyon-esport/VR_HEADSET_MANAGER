@@ -132,16 +132,23 @@ The headset owns the value and reports it (telemetry field `voiceEnabled`, Compa
 
 ## Audio loop (howl) protection
 
-With Listen on and loudspeakers on the operator side, the operator voice could go round: headset speaker, headset microphone, Listen, PC speakers, operator microphone. Four layers stop it:
+Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headset speaker. *Listen loop*: PC speakers, headset microphone, Listen, PC speakers (with an operator talking, both join into a longer one). The browser echo canceller only knows what the PC plays itself, so it cannot see the first one.
 
-1. The operator microphone is opened with echo cancellation, noise suppression and automatic gain; Listen plays through an `<audio>` element, which the browser echo canceller takes into account. The microphone track is off unless the operator talks.
-2. *Mute Listen while an operator talks* (on by default): every Listen of the page is silent during the talk and 1.2 s after it, the time for the end of the voice to come back. A headset another operator talks to is silent too (their state is read once a second).
-3. The headset itself removes its own speaker sound from its microphone: about 30 dB on a Quest 3 with the `mic` source (`mic-voice-communication` was measured too and is not better).
-4. When the box is unchecked, the page watches Listen during a talk: a steady narrow peak or a saturated sound for 0.6 s checks the box again and shows a warning. This needs the page to be visible.
+1. The microphone is open only while the operator talks, and **without automatic gain**. Automatic gain turns the microphone up in every pause: measured with a Quest 3 next to the PC, it is what made the voice loop squeal (-8 dBFS sustained; -70 dBFS without it). `website/assets/voice_guard.js` levels the voice instead.
+2. `voice_guard.js` (AudioWorklet) knows what it sent. It looks for it in what comes in, at any delay up to 3 s; when the sound comes back at the same delay three times in a row it lowers its gain so that it always comes back at least 10 dB weaker, and gives the gain back slowly (1.5 dB/s) once the loop is gone. A steady tone gets a notch. The page then shows *Audio loop: your microphone hears the headset...*. The stop line in the log tells how loud the loop was (`audio loop 3 dB held`).
+3. Every Listen of a page is mixed through a second guard, so the Listen loop is held too, also when nobody talks.
+4. *Mute Listen while an operator talks* (on by default): every Listen of the page is silent during the talk and 1.2 s after it. A headset another operator talks to is silent too (their state is read once a second).
+5. The headset removes its own speaker sound from its microphone: about 30 dB on a Quest 3 with the `mic` source (`mic-voice-communication` was measured too and is not better).
+
+`scripts/Test-VoiceGuard.js` simulates the loops (run by `Test-VoicePtt.ps1` when node is installed).
+
+## Microphone
+
+`website/assets/voice_client.js` is the operator side of push to talk, shared by every page that talks. A press opens the microphone, a release closes it, so the browser indicator is on only during a talk. The connection to MediaMTX stays open between talks and carries silence, so a press only waits for the microphone. *Hold to test* shows the level without talking. Each page publishes to its own path `ptt/op-<name>-<page id>`; `GET /api/voice/state` gives `path` (`ptt/op-<name>`, what the Stream Deck compares) and `voicePath`.
 
 ## Operator name
 
-A browser that never had an operator name draws a random one (*Zeus 42*, *The Architect 17*...) and keeps it. The dice button draws another; a name typed by the operator replaces it and is kept on that device.
+A browser without an operator name gets a random one from the server (*Zeus*, *The Architect*...) that no other device has, and keeps it. The dice button draws another; a typed name replaces it, with a warning when another device is using it now. Names are kept per device in `app_kv` `voice_operators` (`POST /api/voice/operator {device, name, not}`), 30 days after the device was last seen.
 
 ## Stream Deck
 
@@ -152,7 +159,7 @@ The Stream Deck plugin has a **Push to talk** key (see `docs\streamdeck.md`). Th
 * The Talk page whose operator name matches (same `ptt/op-<name>` normalisation) reads `GET /api/voice/remote-ptt?operator=&after=&pageId=` (nudge reads limited to 4 per second; without the push channel it polls every 1.5 s, every 1 s while a remote talk is held) and runs the same press / release code as its own buttons (`startTalk` / `stopTalk`, ordered requests, stop on failure). It stops **only the talk whose `holdId` matches** the `up`, so a second key, a settings edit or an operator rename during a hold cannot release or hijack another talk.
 * **Release rules** of a remote talk: the matching `up`; no heartbeat of its `holdId` for 5 s (`REMOTE_LEASE_MS`: a lost `up`, a plugin crash or an unplugged deck ends within seconds); the PTT maximum duration (`maxTalkSec`, 10 min); no successful read of the queue for 7 s (`REMOTE_LINK_LOST_MS`). The lease check runs from a Worker timer, so a hidden tab with throttled timers cannot delay it (without Worker support a talk is released when the tab has been hidden longer than the lease). A key down older than 5 s when read is ignored; the first read after a page load only replays commands from the last 2 s. A queue that cannot be read answers 500 (never an empty queue).
 * The plugin sends the `up` with the cfg and `holdId` the press started with and retries in the background (backoff up to 2 s, 30 s at most); a key that leaves the deck screen while held also sends it.
-* The Talk page must be open with the **microphone enabled** and the **operator name** typed (the field is locked while talking). It may be in a background tab or an unfocused window (focus loss and a hidden tab do not release a remote talk). A page not open, or without a microphone, never starts: the plugin checks `GET /api/voice/state` about 1 s after the key down and shows an alert key when the operator is not talking within 4.5 s.
+* The Talk page must be open under that **operator name**, with the microphone already allowed in the browser (the field is locked while talking). It may be in a background tab or an unfocused window (focus loss and a hidden tab do not release a remote talk). A page not open, or without a microphone, never starts: the plugin checks `GET /api/voice/state` about 1 s after the key down and shows an alert key when the operator is not talking within 4.5 s.
 * A local press on the page (button or hotkey) is never overridden by a remote key down.
 * **Two pages, one operator name:** each page sends a random `pageId` with every read; the server keeps the live pages (seen within 10 s) per operator path in the same `app_kv` value and returns them oldest first (`pages`). Only the first page (the owner) answers key downs; the others show the banner *Another Talk page uses this operator name*.
 ## Console

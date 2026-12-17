@@ -159,6 +159,9 @@
     .onair { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border); color: var(--text2); }
     .onair.on { background: var(--danger); border-color: var(--danger); color: #fff; animation: onair-pulse 1s ease-in-out infinite; }
     @keyframes onair-pulse { 50% { opacity: 0.6; } }
+    #btn-mic { touch-action: none; user-select: none; }
+    #btn-mic.on { border-color: var(--success); }
+    .mic-warn[hidden] { display: none; }
     .mic-warn { display: block; margin-top: 6px; color: var(--warn); font-size: 12px; font-weight: 700; }
     .heard-sum { display: block; margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--text2); }
     .heard-sum.ok { color: var(--success); }
@@ -241,8 +244,8 @@
       <div class="field">
         <span class="lbl" data-t="MicLabel">Microphone</span>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <button class="btn primary" id="btn-mic" type="button" data-t="MicEnable">Enable microphone</button>
-          <span class="pill" id="mic-pill" role="status" aria-live="polite"><span class="dot"></span><span id="mic-pill-text" data-t="MicOff">Microphone off</span></span>
+          <button class="btn" id="btn-mic" type="button" data-t="MicTest">Hold to test</button>
+          <span class="pill" id="mic-pill" role="status" aria-live="polite"><span class="dot"></span><span id="mic-pill-text" data-t="MicOff">Microphone off (opens when you talk)</span></span>
           <select id="mic-device" aria-label="Microphone device" data-t-title="MicDeviceLabel" title="Microphone device"><option value="" data-t="MicDeviceDefault">Default microphone</option></select>
         </div>
         <div class="micbar-row">
@@ -250,6 +253,7 @@
           <span class="micbar" id="mic-meter-wrap" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Microphone level" data-t-title="MicLevel" title="Microphone level"><i id="mic-meter"></i></span>
         </div>
         <span class="mic-warn" id="mic-silent" hidden role="alert" data-t="MicSilentWarn">No sound from your microphone: check that it is not muted and that the right device is selected.</span>
+        <span class="mic-warn" id="mic-loop" hidden role="alert" data-t="LoopWarn">Audio loop: your microphone hears the headset. Your voice is lowered to stop the squeal. Move the microphone away from the headset.</span>
         <span class="heard-sum" id="heard-sum" aria-live="polite"></span>
       </div>
       <div class="field">
@@ -283,6 +287,7 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+<script src="assets/voice_client.js"></script>
 <script src="assets/vrhm_talk.js"></script>
 </body>
 </html>
