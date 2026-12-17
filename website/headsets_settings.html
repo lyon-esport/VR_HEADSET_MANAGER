@@ -3199,6 +3199,9 @@
       Array.prototype.forEach.call(modal.querySelectorAll('.adv-tab-panel'), function(p) {
         p.classList.toggle('active', p.dataset.advPanel === name);
       });
+      // The Haptic devices tab updates live, so the dialog's Refresh button is not offered there.
+      var advRefreshBtn = document.getElementById('adv-refresh');
+      if (advRefreshBtn) advRefreshBtn.style.visibility = (name === 'haptics') ? 'hidden' : '';
       // The ADB helper apps read is done lazily, the first time the Connectivity tab is viewed.
       if (name === 'connectivity' && typeof advLoadAdbTools === 'function') advLoadAdbTools();
       if (name === 'connectivity' && typeof advLoadApprove === 'function') advLoadApprove();
@@ -3294,7 +3297,9 @@
         if (typeof v === 'string') return /^(running|started|on|true|ok)$/i.test(v.trim()) ? 'running' : 'stopped';
         return v ? 'running' : 'stopped';
       }
+      var lastPanel = null;   // last OHB panel read (status + devices with their OHB ids), patched live
       function render(j) {
+        lastPanel = j;
         var st = j.status || null;
         var html = '<div style="margin-bottom:6px">OHB ';
         if (st && st.appVersion) html += esc(st.appVersion) + ' - ';
@@ -3330,10 +3335,10 @@
         body.innerHTML = html;
         body._list = list;
       }
-      function load() {
+      function load(quiet) {
         if (!_advId) return;
         var g = gen;
-        body.innerHTML = muted('Reading from the headset...');
+        if (quiet !== true) body.innerHTML = muted('Reading from the headset...');
         fetch('/api/headset-haptics?id=' + encodeURIComponent(_advId))
           .then(function(r) { return r.json().catch(function() { return {}; }); })
           .then(function(j) {
@@ -3352,7 +3357,44 @@
             if (tab.classList.contains('active')) advShowTab('headset');
           });
       }
-      advResetHaptics = function() { gen++; busy = false; body.innerHTML = ''; body._list = null; tab.style.display = 'none'; };
+      advResetHaptics = function() { gen++; busy = false; lastPanel = null; body.innerHTML = ''; body._list = null; tab.style.display = 'none'; };
+
+      // Live updates while the tab is on screen: connection and battery come from the server's live
+      // status (fed by the companion push about every 5 s, or the ADB poll), pushed through LiveEvents
+      // ('headset_status'), with a 5 s timer as a fallback. Cheap (no ADB). A device OHB did not list at
+      // the last panel read triggers one quiet panel re-read over ADB, to learn its OHB id.
+      var liveBusy = false;
+      function onScreen() {
+        var m = document.getElementById('advsettings-modal');
+        return !!(lastPanel && _advId && tab.classList.contains('active') && m && m.getClientRects().length > 0);
+      }
+      function live() {
+        if (liveBusy || !onScreen()) return;
+        liveBusy = true;
+        var g = gen;
+        fetch('/api/headset-status?id=' + encodeURIComponent(_advId))
+          .then(function(r) { return r.json().catch(function() { return {}; }); })
+          .then(function(d) {
+            if (g !== gen || !lastPanel || !d || !Array.isArray(d.accessories)) return;
+            var known = {};
+            (lastPanel.devices || []).forEach(function(x) { known[x.id] = x; });
+            var unknown = d.accessories.some(function(a) { return a && a.id && !known[a.id]; });
+            if (unknown) { load(true); return; }
+            var changed = false;
+            d.accessories.forEach(function(a) {
+              var x = a && known[a.id];
+              if (!x) return;
+              var c = !!a.connected, b = (a.battery === undefined) ? null : a.battery;
+              if (x.connected !== c || x.battery !== b || (a.name && x.name !== a.name)) changed = true;
+              x.connected = c; x.battery = b; if (a.name) x.name = a.name;
+            });
+            if (changed && !busy) render(lastPanel);
+          })
+          .catch(function() {})
+          .then(function() { liveBusy = false; });
+      }
+      if (window.LiveEvents) LiveEvents.subscribe('headset_status', live);
+      setInterval(live, 5000);
       // Called silently when the dialog opens (decides whether the tab exists) and when the tab is shown (refresh).
       advLoadHaptics = load;
       body.addEventListener('click', function(e) {
