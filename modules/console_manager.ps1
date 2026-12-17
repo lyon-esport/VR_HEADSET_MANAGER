@@ -4546,6 +4546,7 @@ function Show-SubMenu-Voice {
             @{ Key = 'O'; Label = (Get-VoiceText -Key 'CliOperators' -Fallback 'Operators: everyone or one group') },
             @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
+            @{ Key = 'N'; Label = ((Get-VoiceText -Key 'CliNear' -Fallback 'Lower the voice in a headset near the operator: {0}') -f $(if (Get-VoiceSetting -Name 'near_voice_reduction') { 'ON' } else { 'OFF' })) },
             @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
         )
@@ -4710,6 +4711,11 @@ function Show-SubMenu-Voice {
                 $next = switch ([string](Get-VoiceSetting -Name 'headset_mic_source')) { 'auto' { 'companion' } 'companion' { 'scrcpy' } default { 'auto' } }
                 $r = Set-VoiceMicSource -Source $next
                 if ($r.Ok) { Write-UiMessage -Text ((Get-VoiceText -Key 'CliMicSourceSet' -Fallback 'Headset microphone source is now: {0}. It applies to the next listen.') -f $next) -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            'N' {
+                $r = Set-VoiceConfigValue -Name near_voice_reduction -Value (-not [bool](Get-VoiceSetting -Name 'near_voice_reduction'))
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }
             'P' {

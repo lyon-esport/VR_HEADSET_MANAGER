@@ -33,6 +33,8 @@ data class VoicePlayRequest(
     val maxSec: Int = DEFAULT_MAX_SEC,
     /** The voice is never quieter than this percentage of the volume range; 0 = follow the game volume. */
     val minVolumePct: Int = 0,
+    /** Announcement: the other voices are silent while this one plays. */
+    val exclusive: Boolean = false,
 ) {
     init {
         require(VoicePaths.isValid(path)) { "invalid path (allowed: letters, digits . _ / -, max 128, no '..')" }
@@ -66,6 +68,7 @@ data class VoicePlayRequest(
                 jitterMs = j.int("jitterMs"),
                 maxSec = j.int("maxSec") ?: d.maxSec,
                 minVolumePct = j.int("minVolumePct") ?: d.minVolumePct,
+                exclusive = j.bool("exclusive") ?: d.exclusive,
             )
         }
 

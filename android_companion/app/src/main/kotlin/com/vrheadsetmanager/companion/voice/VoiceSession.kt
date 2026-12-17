@@ -35,6 +35,12 @@ class VoiceSession(
         private set
     @Volatile var minVolumePct = request.minVolumePct
         private set
+    @Volatile var exclusive = request.exclusive
+        private set
+    /** Silent while an announcement plays. Set by [VoiceManager]. */
+    @Volatile var silenced = false
+    val reduction = VoiceReduction()
+    private var gainDb = 0f
     @Volatile private var maxSec = request.maxSec
 
     val isActive: Boolean get() = state != State.STOPPED && state != State.ERROR
@@ -90,6 +96,7 @@ class VoiceSession(
         needChime = request.chime // the operator pressed again: chime before the next voice
         duck = request.duck
         minVolumePct = request.minVolumePct
+        exclusive = request.exclusive
         maxSec = request.maxSec
         capStartedAt = SystemClock.elapsedRealtime() // a repeated play request extends the cap
         request.jitterMs?.let { applyJitter(it) }
@@ -110,7 +117,7 @@ class VoiceSession(
         val s = jitter.stats()
         Log.i(TAG, "[$path] stats transport=${transport.label} codec=${media?.label} pkts=${s.received} lost=${s.lost} " +
             "late=${s.late} dup=${s.duplicates} dropped=${s.overflowDropped} absorbed=${s.graceAbsorbed} drained=${s.drained} startTrim=${s.startTrim} resync=${s.resyncs} depth=${s.depthMs}ms " +
-            "dec=${"%.2f".format(decoderMs)}ms track=${queuedMs}ms underruns=$underruns")
+            "dec=${"%.2f".format(decoderMs)}ms track=${queuedMs}ms underruns=$underruns reduction=${reduction.at(SystemClock.elapsedRealtime()).toInt()}dB")
     }
 
     fun snapshot(): Map<String, Any?> {
@@ -147,6 +154,9 @@ class VoiceSession(
             "duck" to duck,
             "minVolumePct" to minVolumePct,
             "boostDb" to boostDb,
+            "reductionDb" to Math.round(reduction.at(SystemClock.elapsedRealtime())),
+            "exclusive" to exclusive,
+            "silenced" to silenced,
             "allowCapture" to allowCapture,
             "maxSec" to maxSec,
             "lastError" to lastError.ifEmpty { null },
@@ -185,6 +195,13 @@ class VoiceSession(
             windowPeak = 0
             windowStart = now
         }
+    }
+
+    /** The gain: minimum volume, sound loop, announcement; never a jump (6 dB a packet). */
+    private fun shape(data: ByteArray, length: Int) {
+        val wanted = if (silenced) SILENT_DB else boostDb + reduction.at(SystemClock.elapsedRealtime())
+        gainDb += (wanted - gainDb).coerceIn(-GAIN_STEP_DB, GAIN_STEP_DB)
+        if (silenced && gainDb <= SILENT_DB) java.util.Arrays.fill(data, 0, length, 0) else VoiceVolume.amplify(data, length, gainDb)
     }
 
     private fun applyJitter(targetMs: Int?) {
@@ -274,7 +291,7 @@ class VoiceSession(
             decoder.release()
             throw t
         }
-        val sink = PcmSink { data, length -> measureLevel(data, length); VoiceVolume.amplify(data, length, boostDb); output.write(data, length) }
+        val sink = PcmSink { data, length -> shape(data, length); measureLevel(data, length); output.write(data, length) }
 
         fun release() {
             decoder.release()
@@ -337,6 +354,8 @@ class VoiceSession(
 
     private companion object {
         const val TAG = "VRHMVoice"
+        const val SILENT_DB = -60f
+        const val GAIN_STEP_DB = 6f
         const val FRAME_MS_GUESS = 20
         const val MAX_SILENCE_FRAMES = 10
         const val TAKE_TIMEOUT_MS = 100L

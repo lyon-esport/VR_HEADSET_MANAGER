@@ -561,6 +561,33 @@ function Invoke-RouteVoiceDelivery {
     return
 }
 
+# API: POST /api/voice/reduce  body {operator, voiceId, headsetIds:[..], db, holdMs} -> {ok, sent:[..], error}. The voice of
+# this talk is played more quietly on these headsets only (the page heard its own voice come back). 400 on bad input.
+function Invoke-RouteVoiceReduce {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'talk')) { return }
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        $ids = @(); $db = 0.0; $hold = 0
+        try { $ids = @(@($json.headsetIds) | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ }); $db = [double]$json.db; $hold = [int]$json.holdMs } catch { $ids = @() }
+        if ($null -eq $op -or $ids.Count -eq 0 -or $ids.Count -gt 200 -or [double]::IsNaN($db)) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator, headsetIds and db required' } -StatusCode 400
+            return
+        }
+        $r = Set-VoiceReduction -Path (ConvertTo-VoiceTalkPath -Operator $op -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId)) -HeadsetIds $ids -GainDb $db -HoldMs $hold
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; sent = @($r.Sent); error = [string]$r.Error }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: POST /api/voice/operator  body {device, name?, not?}. Registers the operator name of a device
 # (device = its random id, 8 to 40 letters or digits). An empty name draws one nobody else has, other than
 # 'not'. Answers {ok, name, inUse, error}: inUse = another device is using that name now. 400 on bad input.

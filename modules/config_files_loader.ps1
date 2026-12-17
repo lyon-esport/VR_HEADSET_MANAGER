@@ -319,6 +319,8 @@ function Get-Config {
     $global:PTT_headset_mic_source = if ($pttMicSrc -in @('auto', 'companion', 'scrcpy')) { $pttMicSrc } else { 'auto' }
     $pttHotkey = if ($pttCfg -and $null -ne $pttCfg.hotkey) { ([string]$pttCfg.hotkey).Trim() } else { 'Space' }
     $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
+    # A headset next to the operator plays their voice more quietly (no echo, no howl).
+    $global:PTT_near_voice_reduction = if ($pttCfg -and $null -ne $pttCfg.near_voice_reduction) { [bool]$pttCfg.near_voice_reduction } else { $true }
     # The operator voice is never quieter than this on the headset (0 = it follows the game volume).
     $pttMinVol = if ($pttCfg -and $null -ne $pttCfg.min_voice_volume_pct) { try { [int]$pttCfg.min_voice_volume_pct } catch { 50 } } else { 50 }
     $global:PTT_min_voice_volume_pct = [Math]::Min(100, [Math]::Max(0, $pttMinVol))

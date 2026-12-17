@@ -68,6 +68,7 @@ object VoiceManager {
             ) {
                 existing.update(request)
                 applyVolumeLocked()
+                updateSessionsLocked()
                 return PlayOutcome.Started(existing.snapshot(), created = false)
             }
             existing?.stop()
@@ -99,6 +100,13 @@ object VoiceManager {
     }
 
     /** Stops one path; returns whether there was one. */
+    /** Plays one voice more quietly (a loop was heard), then gives its level back slowly. False: not playing. */
+    fun reduce(path: String, db: Float, holdMs: Long): Boolean = synchronized(lock) {
+        val session = sessions[path] ?: return false
+        session.reduction.set(db, holdMs, SystemClock.elapsedRealtime())
+        true
+    }
+
     fun stop(path: String): Boolean = synchronized(lock) {
         val session = sessions.remove(path) ?: return false
         session.stop()
@@ -133,10 +141,18 @@ object VoiceManager {
         }
     }
 
-    private fun onSessionChanged() = synchronized(lock) { updateFocusLocked() }
+    private fun onSessionChanged() = synchronized(lock) { updateFocusLocked(); updateSessionsLocked() }
+
+    /** An announcement silences the other voices while it plays. [lock] held. */
+    private fun updateSessionsLocked() {
+        val live = sessions.values.filter { it.isActive }
+        val announcement = live.any { it.exclusive && it.state == VoiceSession.State.PLAYING }
+        live.forEach { it.silenced = announcement && !it.exclusive }
+    }
 
     private fun afterRemovalLocked() {
         updateFocusLocked()
+        updateSessionsLocked()
         applyVolumeLocked()
         if (sessions.isEmpty()) stopTickerLocked()
     }
@@ -211,10 +227,17 @@ object VoiceManager {
     private fun updateFocusLocked() {
         val ctx = appContext ?: return
         val audio = ctx.getSystemService(AudioManager::class.java) ?: return
-        val wanted = sessions.values.any { it.duck && it.state == VoiceSession.State.PLAYING }
-        val held = focusRequest
+        val playing = sessions.values.filter { it.duck && it.state == VoiceSession.State.PLAYING }
+        val wanted = playing.isNotEmpty()
+        // An announcement asks the game to be silent, not only lower (the game decides what it does with it).
+        val gain = if (playing.any { it.exclusive }) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        var held = focusRequest
+        if (wanted && held != null && held.focusGain != gain) {
+            audio.abandonAudioFocusRequest(held)
+            focusRequest = null; held = null
+        }
         if (wanted && held == null) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            val request = AudioFocusRequest.Builder(gain)
                 .setAudioAttributes(VoiceAudio.attributes(allowCapture = false))
                 .setOnAudioFocusChangeListener(::onFocusChange)
                 .build()

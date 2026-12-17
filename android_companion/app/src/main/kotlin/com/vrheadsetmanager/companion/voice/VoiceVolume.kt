@@ -38,9 +38,9 @@ object VoiceVolume {
         return Plan(index, (db(wanted) - db(index)).coerceIn(0f, MAX_BOOST_DB))
     }
 
-    /** Amplifies 16-bit little-endian PCM in place; peaks are rounded off instead of clipped. */
+    /** Amplifies (or lowers, when negative) 16-bit little-endian PCM in place; peaks are rounded off instead of clipped. */
     fun amplify(data: ByteArray, length: Int, boostDb: Float) {
-        if (boostDb <= 0f) return
+        if (boostDb == 0f) return
         val gain = 10f.pow(boostDb / 20f) / 32768f
         var i = 0
         while (i + 1 < length) {

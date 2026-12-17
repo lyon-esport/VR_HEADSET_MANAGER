@@ -32,6 +32,7 @@ import fi.iki.elonen.NanoHTTPD
  *   POST /voice/stop   -> {"path":"..."}  - stop one path; path absent or "*" stops all
  *                          (403: push to talk is off on this headset)
  *   POST /voice/enabled -> {"enabled":true|false} - push to talk on / off for this headset; answers {"enabled":bool}
+ *   POST /voice/reduce  -> {"path":"ptt/...","db":-20,"holdMs":15000} - this voice quieter on this headset, then slowly back
  *   GET  /voice/status -> {"sessions":[...],"focus":"...","version":"...","enabled":bool}
  */
 class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
@@ -80,6 +81,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
             "/voice/play"   -> serveVoicePlay(session)
             "/voice/stop"   -> serveVoiceStop(session)
             "/voice/enabled" -> serveVoiceEnabled(session)
+            "/voice/reduce" -> serveVoiceReduce(session)
             "/voice/mic/start" -> serveMicStart(session)
             "/voice/mic/stop" -> jsonOk(mapOf("stopped" to MicPublisher.stop()))
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
@@ -231,6 +233,17 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         } catch (e: Exception) { null } ?: return jsonError(400, "enabled (true or false) required")
         VoiceManager.setEnabled(context, on)
         return jsonOk(mapOf("enabled" to on))
+    }
+
+    /** Body: path, db (0 or lower), holdMs. Lowers one voice on this headset only, then gives it back slowly. */
+    private fun serveVoiceReduce(session: IHTTPSession): Response {
+        val path: String; val db: Float; val hold: Long
+        try {
+            val b = bodyObj(session)
+            path = b.get("path").asString.trim(); db = b.get("db").asFloat; hold = b.get("holdMs")?.asLong ?: 15_000L
+        } catch (e: Exception) { return jsonError(400, "path and db required") }
+        if (!VoicePaths.isValid(path) || db.isNaN()) return jsonError(400, "invalid path or db")
+        return jsonOk(mapOf("playing" to VoiceManager.reduce(path, db, hold)))
     }
 
     /** Body: path (mic/<headset>), rtspPort, speechOnly (default true). 409 with the reason when it cannot start. */

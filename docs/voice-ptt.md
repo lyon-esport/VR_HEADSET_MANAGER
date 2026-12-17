@@ -39,6 +39,7 @@ Player voice
 | `duck_level` | 30 | Requested game volume in percent (0-100), sent as `duckLevel`. Only a request: the Companion app decides the real ducking depth. |
 | `operator_voice_in_stream` | false | Sent as `allowCapture`: whether the operator voice may be captured with the headset audio (cast, recordings). |
 | `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
+| `near_voice_reduction` | true | A headset close to the operator plays their voice more quietly, so it does not loop back (see Audio loop protection). |
 | `headset_mic_source` | `auto` | Who sends the headset microphone: `auto` (Companion app, scrcpy when it cannot), `companion` or `scrcpy`. |
 | `latch_mode` | false | Talk page: the button stays on after one press. |
 | `hotkey` | Space | Talk page: key held to talk. |
@@ -141,7 +142,8 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 3. **Echo cancelling.** The same file holds an echo canceller (one Kalman filter per frequency band, 130 ms of room, then a spectral gain for what the voice codec and the speaker changed). Once the delay is found it removes the returning voice: from the microphone (the reference is what the page sent before), and from each Listen (`external`: the reference is the operator's voice). It adds 10 ms. In the voice loop it only counts for 6 dB in the gain limit of point 2, because it learns from a signal that is also its own output.
 4. Every Listen of a page is mixed through a second guard, so the Listen loop is held too, also when nobody talks.
 5. Listen therefore stays on while the operator talks. If a loop is heard all the same, Listen is silent for the rest of that talk. *Mute Listen while an operator talks* (off by default) brings the old rule back: every Listen of the page is silent during the talk and 1.2 s after it. It also applies where the browser cannot run the canceller (plain HTTP page). A headset another operator talks to is silent too (their state is read once a second).
-6. The headset removes its own speaker sound from its microphone: about 30 dB on a Quest 3 with the `mic` source (`mic-voice-communication` was measured too and is not better).
+6. **Headset next to the operator** (`PTT.near_voice_reduction`, on by default; console Voice menu `N`). `website/assets/voice_near.js` uses what point 2 measures: when the voice comes back louder than -20 dB, the page finds the headset that sends it back and asks it (`POST /api/voice/reduce`, Companion 1.8.0+) to play this voice more quietly, below the minimum volume if needed. The other headsets keep their level. With several headsets, half of the suspects is lowered for about a second and the search goes on in the half that matters (6 steps for 40 headsets); a headset found before is recognized by its delay. The headset holds the lower level 15 s, then gives it back at 2 dB/s; the loop heard again lowers it again. The Talk page shows `Near you: -24 dB`. Needs the HTTPS page or localhost (AudioWorklet). Tried first and dropped: the headset recognizing the operator with its own microphone. While it plays a loud voice, the echo removal of a Quest 3 wipes out everything else.
+7. The headset removes its own speaker sound from its microphone: about 30 dB on a Quest 3 with the `mic` source (`mic-voice-communication` was measured too and is not better).
 
 `scripts/Test-VoiceGuard.js` simulates the loops (run by `Test-VoicePtt.ps1` when node is installed).
 
@@ -215,6 +217,8 @@ All requests carry the fleet token in the `X-VRHM-Token` header like the other C
 * `GET /voice/status` -> `{ ok, sessions:[{ path, state, packets, lost, underruns, lastPacketAgoMs, levelDb, ... }] }`. `levelDb` (Companion 1.5.1, versionCode 18) is the output peak in dBFS over the last 200 ms window (-90 for silence, null when no audio for 1 s); an older Companion has no `levelDb` and a playing session then counts as heard. A Companion without the voice routes answers HTTP 404: the start reports *update the VRHM Companion app on this headset* instead of `HTTP 404`.
 
 The request does not carry the server address: the Companion uses the address of the server it reports to.
+
+`POST /voice/reduce` `{path, db, holdMs}`: plays this voice `db` lower (0 to -40) for `holdMs` (at most 60 s), then gives it back at 2 dB/s; 0 = at once. Answers `{ok, playing}`. `GET /voice/status` has `reductionDb` per session. `/voice/play` also takes `exclusive` (the other voices are silent meanwhile). Companion 1.8.0+.
 
 `POST /voice/mic/start` `{path, rtspPort, speechOnly}` sends the microphone to `rtsp://<VRHM server>:<rtspPort>/<path>` (409 with the reason when it cannot), `POST /voice/mic/stop` ends it. `GET /voice/status` has `mic`: `{active, permission, path, connected, packets, dropped, levelDb, speaking, heard, silenced, captureDelayMs, encoderDelayMs, error}`. Companion 1.8.0+.
 

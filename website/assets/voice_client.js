@@ -7,7 +7,8 @@
  * - The WHIP connection to MediaMTX (path ptt/op-<name>-<page>) stays up between talks and carries silence,
  *   so a press only waits for the microphone. <page> is drawn per page: two pages never share a path, even
  *   with the same operator name.
- * - The voice goes through voice_guard.js (loop protection) before it is sent.
+ * - The voice goes through voice_guard.js (loop protection) before it is sent. When the operator hears their own
+ *   voice come back, voice_near.js finds the headset next to them and lowers the voice there only.
  * - start / stop requests are sent in order; a start answered after the release is stopped again.
  *
  * VoiceClient.create(hooks) -> client. hooks: t(key,...), toast(msg,isErr), cfg() (GET /api/voice/config answer),
@@ -175,6 +176,29 @@
     var out = null;                                // {dest, guard}: silent until a microphone is connected to it
     var meter = { analyser: null, buf: null, src: null, timer: 0, silentSince: 0 };
 
+    // ---- headset next to the operator -----------------------------------------------------------
+    var near = null, nearIds = [], nearLoading = null;
+    function loadNear() {
+      if (window.VRHMNear) return Promise.resolve();
+      if (!nearLoading) nearLoading = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = '/assets/voice_near.js'; s.onload = resolve; s.onerror = function () { nearLoading = null; reject(new Error('voice_near.js')); };
+        document.head.appendChild(s);
+      });
+      return nearLoading;
+    }
+    function nearReady(ids) {
+      nearIds.length = 0;
+      Array.prototype.push.apply(nearIds, ids);
+      if (near || (hooks.cfg().settings || {}).nearVoiceReduction === false) return;
+      loadNear().then(function () {
+        if (near) return;
+        near = window.VRHMNear.create({ ids: nearIds, send: function (list, level, hold) {
+          api('POST', '/api/voice/reduce', { operator: hooks.operator(), voiceId: vc.voiceId, headsetIds: list, db: level, holdMs: hold }, 3000).catch(function () {});
+        } });
+      }).catch(function () {});
+    }
+
     vc.path = function () { return operatorPath(hooks.operator()) + '-' + vc.voiceId; };
     // Adds work after the talk requests already sent (STOP ALL goes last).
     vc.queue = function (fn) { chain = chain.then(fn).catch(function () {}); return chain; };
@@ -197,6 +221,7 @@
       if (!ctx || !ctx.createMediaStreamDestination) return Promise.reject(new Error('no audio'));
       return createGuard({ maxLagMs: 3000, agc: true }, function (s) {
         vc.guard = s;
+        if (vc.talk && near) near.offer(s, Date.now());
         if (vc.talk && s.loopDb != null && s.active) vc.talk.loopDb = Math.max(s.loopDb, vc.talk.loopDb == null ? -99 : vc.talk.loopDb);
         call('onGuard', s);
       }).then(function (g) {
@@ -413,6 +438,7 @@
         var d = r.data || {};
         if (r.status === 409) { abort(mine, d.error || t('Disabled')); return; }
         if (!r.ok || !d.ok) { abort(mine, t('TalkFailed', d.error || t('ErrGeneric'))); return; }
+        nearReady((d.results || []).filter(function (x) { return x.ok; }).map(function (x) { return x.headsetId; }));
         var failed = (d.results || []).filter(function (x) { return !x.ok; });
         if (failed.length) call('toast', t('TalkPartial', failed.map(function (x) { return x.name || x.headsetId; }).join(', ')), true);
       }).catch(function () {

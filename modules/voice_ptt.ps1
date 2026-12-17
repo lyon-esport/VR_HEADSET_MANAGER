@@ -77,6 +77,7 @@ $script:VoiceSettingDefaults = @{
     record_player_answers    = $false
     latch_mode               = $false
     headset_mic_source       = 'auto'
+    near_voice_reduction     = $true
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -146,6 +147,7 @@ function Get-VoiceSettings {
         recordPlayerAnswers   = [bool](Get-VoiceSetting -Name 'record_player_answers')
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
         headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
+        nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
         transport             = [string](Get-VoiceSetting -Name 'transport')
         jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
@@ -1072,6 +1074,22 @@ function Send-VoiceCompanion {
 }
 
 
+# Lowers the voice of one talk on some of its headsets only, for -HoldMs; the headset then gives it back slowly
+# (2 dB/s). -GainDb 0 = at once. Only headsets of a running talk of -Path are asked. Used by the Talk page when it hears
+# its own voice come back (voice_near.js), and by hand from a script. Returns @{ Ok; Sent = ids; Error }.
+# Example: Set-VoiceReduction -Path 'ptt/op-manu-ab12cd' -HeadsetIds 10 -GainDb -20
+function Set-VoiceReduction {
+    param([Parameter(Mandatory)][string]$Path, [int[]]$HeadsetIds = @(), [double]$GainDb = -20, [int]$HoldMs = 15000)
+    $entry = (Get-VoiceStateData).operators[$Path]
+    if (-not $entry) { return @{ Ok = $false; Sent = @(); Error = 'this operator is not talking' } }
+    $mine = @(@($entry.headsetIds) | ForEach-Object { [int]$_ })
+    $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $HeadsetIds -contains [int]$_.Id -and $mine -contains [int]$_.Id })
+    if ($rows.Count -eq 0) { return @{ Ok = $false; Sent = @(); Error = 'no headset of this talk' } }
+    $raw = @(Send-VoiceCompanion -Rows $rows -Path '/voice/reduce' -Body @{ path = $Path; db = [Math]::Min(0, [Math]::Max(-40, $GainDb)); holdMs = [Math]::Min(60000, [Math]::Max(0, $HoldMs)) })
+    $sent = @($raw | Where-Object { [bool]$_.Ok } | ForEach-Object { [int]$_.Key })
+    return @{ Ok = ($sent.Count -gt 0); Sent = $sent; Error = $(if ($sent.Count) { '' } else { 'the headset did not answer (Companion 1.8.0 needed)' }) }
+}
+
 # ---- delivery feedback (is each headset really hearing the operator?) -------------------------
 
 # Pure. Delivery verdict of ONE headset from its Companion /voice/status session of the operator
@@ -1095,8 +1113,20 @@ function Get-VoiceDeliveryStatus {
     $level = $null
     if ($Session.PSObject -and $Session.PSObject.Properties['levelDb']) { $level = $Session.levelDb }
     elseif ($Session -is [hashtable] -and $Session.ContainsKey('levelDb')) { $level = $Session['levelDb'] }
-    if ($null -ne $level -and [double]$level -lt $script:VoiceHeardLevelDb) { return 'silent' }
+    # A voice lowered on purpose (talker next to the headset) is not silence: judge it as it came.
+    if ($null -ne $level -and ([double]$level - (Get-VoiceReductionDb -Session $Session)) -lt $script:VoiceHeardLevelDb) { return 'silent' }
     return 'heard'
+}
+
+# How much a headset lowers this voice because its talker is close, in dB (0 or lower; 0 with an older
+# Companion). Pure. Example: Get-VoiceReductionDb -Session $sess
+function Get-VoiceReductionDb {
+    param($Session)
+    $v = $null
+    if ($Session -is [hashtable]) { $v = $Session['reductionDb'] }
+    elseif ($Session -and $Session.PSObject.Properties['reductionDb']) { $v = $Session.reductionDb }
+    if ($null -eq $v) { return 0 }
+    return [Math]::Min(0, [int]$v)
 }
 
 # What each headset of an operator's talk session is receiving right now: one parallel
@@ -1159,6 +1189,7 @@ function Get-VoiceDelivery {
                 lost            = $(if ($sess) { [int64]$sess.lost } else { 0 })
                 underruns       = $(if ($sess) { [int64]$sess.underruns } else { 0 })
                 levelDb         = $level
+                reductionDb     = (Get-VoiceReductionDb -Session $sess)
                 lastPacketAgoMs = $(if ($sess) { $sess.lastPacketAgoMs } else { $null })
                 error           = $err
             })
@@ -1197,6 +1228,7 @@ function Format-VoiceDeliveryText {
     $head = (Get-VoiceText -Key 'DeliverySummary' -Fallback '{0}/{1} headsets hear you') -f [int]$s.heard, [int]$s.total
     $parts = @(@($Delivery.Headsets) | ForEach-Object {
         $w = $words[[string]$_.status]; if (-not $w) { $w = [string]$_.status }
+        if ([int]$_.reductionDb -lt 0) { $w += ' ' + ((Get-VoiceText -Key 'DeliveryReduced' -Fallback '(near you, {0} dB)') -f [int]$_.reductionDb) }
         '{0}: {1}' -f $_.name, $w
     })
     if ($parts.Count -eq 0) { return $head }
@@ -1988,10 +2020,10 @@ function Test-VoiceMicWanted {
     try { $e = (Get-VoiceStateData).listens[[string]$HeadsetId]; return [bool]($e -and ([string]$e['state'] -eq 'starting' -or [string]$e['source'] -eq 'companion')) } catch { return $true }
 }
 
-# Writes PTT.headset_mic_source (auto, companion or scrcpy) to config.json and applies it to this process.
-# Returns @{ Ok; Error }. Example: Set-VoiceMicSource -Source scrcpy
-function Set-VoiceMicSource {
-    param([Parameter(Mandatory)][ValidateSet('auto', 'companion', 'scrcpy')][string]$Source)
+# Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
+# Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
+function Set-VoiceConfigValue {
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000
@@ -1999,12 +2031,18 @@ function Set-VoiceMicSource {
         $cfg = Read-ConfigJson -ConfigFilePath $path -NonInteractive
         if (-not $cfg) { throw 'config.json cannot be read' }
         if (-not $cfg.PSObject.Properties['PTT']) { $cfg | Add-Member -NotePropertyName PTT -NotePropertyValue ([PSCustomObject]@{}) }
-        $cfg.PTT | Add-Member -NotePropertyName headset_mic_source -NotePropertyValue $Source -Force
+        $cfg.PTT | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
         Write-ConfigJson -Object $cfg -Path $path -Depth 20
         } finally { if ($lock) { Exit-VqaLock -Stream $lock } }
-        $global:PTT_headset_mic_source = $Source
+        Set-Variable -Scope Global -Name ('PTT_' + $Name) -Value $Value
         return @{ Ok = $true; Error = '' }
     } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# Who sends the headset microphone (auto, companion or scrcpy). Example: Set-VoiceMicSource -Source scrcpy
+function Set-VoiceMicSource {
+    param([Parameter(Mandatory)][ValidateSet('auto', 'companion', 'scrcpy')][string]$Source)
+    return (Set-VoiceConfigValue -Name headset_mic_source -Value $Source)
 }
 
 # Step 1b, the scrcpy way: starts the pipe bridge and the audio-only scrcpy. Returns the context, or @{ Done }.

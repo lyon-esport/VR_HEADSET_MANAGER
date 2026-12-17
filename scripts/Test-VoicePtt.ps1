@@ -202,7 +202,16 @@ Assert-Case 'switch off: sent to the Companion' ($script:calls.Count -eq 1 -and 
 Assert-Case 'switch off: listed' (@(Get-VoiceOffHeadsetIds).Count -eq 1 -and @(Get-VoiceOffHeadsetIds)[0] -eq 1)
 $script:calls.Clear()
 [void](Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 2)
+Assert-Case 'delivery: a voice lowered near the operator is still heard' ((Get-VoiceDeliveryStatus -Session @{ state = 'PLAYING'; lastPacketAgoMs = 10; levelDb = ($script:VoiceHeardLevelDb - 10); reductionDb = -20 }) -eq 'heard')
+Assert-Case 'delivery: without a reduction the same level is silence' ((Get-VoiceDeliveryStatus -Session @{ state = 'PLAYING'; lastPacketAgoMs = 10; levelDb = ($script:VoiceHeardLevelDb - 10) }) -eq 'silent')
 Assert-Case 'play: the minimum operator volume is sent (50 % by default)' (@($script:calls | Where-Object { $_.Path -eq '/voice/play' })[0].Body.minVolumePct -eq 50)
+$playPath = [string]@($script:calls | Where-Object { $_.Path -eq '/voice/play' })[0].Body.path
+$playId = [int]@((Get-VoiceStateData).operators[$playPath].headsetIds)[0]
+$near = Set-VoiceReduction -Path $playPath -HeadsetIds $playId, 9999 -GainDb -90 -HoldMs 999999
+$nearCalls = @($script:calls | Where-Object { $_.Path -eq '/voice/reduce' })
+Assert-Case 'reduce: only the headset of the talk is asked' ($near.Ok -and $nearCalls.Count -eq 1 -and @($near.Sent).Count -eq 1 -and [int]@($near.Sent)[0] -eq $playId)
+Assert-Case 'reduce: level and time are limited' ($nearCalls[0].Body.db -eq -40 -and $nearCalls[0].Body.holdMs -eq 60000 -and $nearCalls[0].Body.path -eq $playPath)
+Assert-Case 'reduce: refused when nobody talks on that path' (-not (Set-VoiceReduction -Path 'ptt/op-nobody' -HeadsetIds $playId -GainDb -20).Ok)
 [void](Stop-VoicePtt -Operator 'manu')
 $script:calls.Clear()
 $r = Start-VoicePtt -Operator 'manu' -TargetType headset -TargetId 1

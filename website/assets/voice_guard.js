@@ -16,7 +16,7 @@
  * second input (the voice of the operator, for a Listen) instead of the own output, and the level is not touched.
  *
  * Runs as the AudioWorklet processor 'voice-guard' (options: maxLagMs, agc, external, cancel) and posts {loopDb, echoDb, gainDb,
- * delayMs, notches, active} when the state changes. In Node the class is exported for the tests.
+ * delayMs, notches, active, checks, hits, hitDb} when the state changes. In Node the class is exported for the tests.
  * ASCII only.
  */
 (function (root) {
@@ -171,6 +171,7 @@
     this.frame = 0; this.pos = 0; this.sq = 0;
     this.gain = 1; this.cap = Infinity; this.agc = 1; this.limEnv = 0;
     this.loop = 0; this.lag = 0; this.lastLag = -999; this.sameLag = 0; this.seenAt = -1e9;
+    this.checks = 0; this.hits = 0; this.hitGain = 0;      // checks made while something was heard, those that found the loop, its last gain
     this.notches = [];
     this.fftBuf = new Float32Array(FFT_N); this.fftPos = 0; this.fftSince = 0;
     this.howl = { bin: -9, n: 0, level: 0, at: -1e9 };
@@ -267,6 +268,7 @@
 
   VoiceGuard.prototype.endCheck = function (j) {
     this.peak = j.peak;
+    if (j.power / WIN > 1e-5) this.checks++;
     if (j.peak < PEAK_MIN || !j.gain) { this.lastLag = -999; return; }
     var same = Math.abs(j.lag - this.lastLag) <= SAME_LAG;
     this.sameLag = same ? this.sameLag + 1 : 1;
@@ -274,6 +276,7 @@
     if (this.sameLag < CONFIRM && !(this.now() - this.seenAt < HOLD_S && Math.abs(j.lag - this.lag) <= SAME_LAG)) return;
     this.loop = (this.now() - this.seenAt < HOLD_S) ? Math.max(j.gain, this.loop * 0.97) : j.gain;
     this.lag = j.lag; this.seenAt = this.now();
+    this.hits++; this.hitGain = j.gain;
     if (this.ec) this.ec.setLag(this.lag * this.dec);
   };
 
@@ -314,7 +317,7 @@
   VoiceGuard.prototype.state = function () {
     var now = this.now(), seen = now - this.seenAt < HOLD_S, total = Math.min(1, this.cap) * this.howlCut;
     return { loopDb: seen ? Math.round(db(this.loop)) : null, echoDb: seen && this.ec ? Math.round(db(this.ec.remaining())) : 0, delayMs: seen ? Math.round(this.lag * 1000 / this.crate) : 0, gainDb: Math.round(db(this.gain)),
-             cutDb: Math.round(db(Math.max(total, MIN_GAIN))), notches: this.notches.length, active: total < 0.5 || now - this.howl.at < 2 };
+             cutDb: Math.round(db(Math.max(total, MIN_GAIN))), notches: this.notches.length, checks: this.checks, hits: this.hits, hitDb: Math.round(db(this.hitGain)), active: total < 0.5 || now - this.howl.at < 2 };
   };
 
   function ifft(re, im) {          // both halves of the real result, unscaled by FFT size on input

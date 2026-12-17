@@ -125,6 +125,8 @@
     HeardNo: 'Not receiving',
     HeardNoVoice: 'Companion too old',
     HeardSummary: '{0}/{1} headsets hear you',
+    HeardReduced: 'Near you: {0} dB',
+    HeardReducedTip: 'This headset is close to you. It plays your voice more quietly to prevent a sound loop.',
     PttOff: 'Talk off',
     PttOffTitle: 'Push to talk is off on this headset. Open its menu to turn it on.',
     PttOffGroup: 'Push to talk is off on every headset of this group.',
@@ -259,10 +261,12 @@
       var h = voice.delivery.byId[parseInt(els[i].getAttribute('data-heard'), 10)];
       if (!h) { if (!els[i].hidden) els[i].hidden = true; continue; }
       var info = VC.heardInfo(h.status, t);
+      var near = h.status === 'heard' && h.reductionDb < 0;
+      if (near) info = { cls: 'near', txt: t('HeardReduced', h.reductionDb) };
       var cls = 'heard ' + info.cls;
       if (els[i].className !== cls) els[i].className = cls;
       if (els[i].textContent !== info.txt) els[i].textContent = info.txt;
-      els[i].title = h.error || (h.levelDb != null ? (h.levelDb + ' dBFS') : '');
+      els[i].title = near ? t('HeardReducedTip') : h.error || (h.levelDb != null ? (h.levelDb + ' dBFS') : '');
       els[i].hidden = false;
     }
     var sum = $('heard-sum');

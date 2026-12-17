@@ -87,3 +87,33 @@ for (const [gain, delay] of [[0.5, 500], [2, 900], [0, 500]]) {
   if (gain) check('listen echo x' + gain + ', ' + delay + ' ms: cancelled', level(out, 4, 8.5) < level(sig, 4, 8.5) - 15, level(sig, 4, 8.5).toFixed(0) + ' dB -> ' + level(out, 4, 8.5).toFixed(0) + ' dB');
   check('listen echo x' + gain + ', ' + delay + ' ms: the player stays', same > (gain > 1 ? 0.7 : 0.9), 'likeness ' + same.toFixed(2));
 }
+
+// Headset next to the operator: several headsets play the voice, one of them comes back into the microphone. The search
+// (voice_near.js) must lower that one only, and the voice must not come back much afterwards.
+const Near = require(require('path').join(require('path').dirname(require('path').resolve(process.argv[2])), 'voice_near.js'));
+for (const [label, ids, back] of [
+  ['one headset', [10], { 10: 0.6 }], ['second of three', [3, 5, 10], { 5: 0.8 }], ['last of eight', [1, 2, 3, 4, 5, 6, 7, 8], { 8: 0.7 }],
+  ['one of forty', Array.from({ length: 40 }, (_, i) => i + 1), { 27: 0.7 }], ['two of six', [1, 2, 3, 4, 5, 6], { 2: 0.7, 5: 0.5 }], ['nobody near', [1, 2, 3, 4], {}]
+]) {
+  const S = 30, src = voice(S), N = src.length, G = new VoiceGuard(R, options), out = new Float32Array(N), inp = new Float32Array(128);
+  const red = {}, hold = {}, queue = [];
+  let now = 0, lows = {};
+  const near = Near.create({ ids: ids, send: (list, level, ms) => queue.push([now + 60, list, level, ms]) });      // 60 ms to the headset
+  const level = id => red[id] === undefined ? 0 : Math.min(0, now <= hold[id] ? red[id] : red[id] + (now - hold[id]) * 0.002);
+  const cur = {};
+  for (let i = 0; i + 128 <= N; i += 128) {
+    now = i / R * 1000;
+    while (queue.length && queue[0][0] <= now) { const [, list, l, ms] = queue.shift(); for (const id of list) { red[id] = l; hold[id] = now + ms; } }
+    for (let j = 0; j < 128; j++) inp[j] = src[i + j] + rnd() * 0.0003;
+    for (const id in back) {
+      const D = Math.round((340 + id * 3) * R / 1000), g = back[id] * Math.pow(10, level(id) / 20);
+      for (let j = 0; j < 128; j++) for (const [d, a] of room) { const k = i + j - D - d; if (k >= 0) inp[j] += out[k] * a / energy * g; }
+    }
+    G.process(inp, out.subarray(i, i + 128));
+    if (i % (128 * 75) === 0) near.offer(G.state(), now);
+    if (now > S * 500) for (const id of ids) lows[id] = (lows[id] || 0) + level(id) * 128 / (N / 2);
+  }
+  const guilty = Object.keys(back).map(Number), bad = ids.filter(id => guilty.indexOf(id) < 0 && lows[id] < -3);
+  const low = guilty.map(id => Math.round(lows[id]));
+  check('near headset, ' + label + ': only the right one is lowered', bad.length === 0 && low.every(x => x < -8), 'lowered by ' + (low.join(' and ') || 0) + ' dB, others ' + Math.round(Math.min(0, ...ids.filter(i => guilty.indexOf(i) < 0).map(i => lows[i]))) + ' dB');
+}
