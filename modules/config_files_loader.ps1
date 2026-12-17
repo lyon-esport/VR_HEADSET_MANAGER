@@ -321,6 +321,9 @@ function Get-Config {
     $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
     # A headset next to the operator plays their voice more quietly (no echo, no howl).
     $global:PTT_near_voice_reduction = if ($pttCfg -and $null -ne $pttCfg.near_voice_reduction) { [bool]$pttCfg.near_voice_reduction } else { $true }
+    # Players heard at the same time in a conference (the loudest ones).
+    $pttMaxSpk = if ($pttCfg -and $null -ne $pttCfg.conference_max_speakers) { try { [int]$pttCfg.conference_max_speakers } catch { 4 } } else { 4 }
+    $global:PTT_conference_max_speakers = [Math]::Min(8, [Math]::Max(1, $pttMaxSpk))
     # The operator voice is never quieter than this on the headset (0 = it follows the game volume).
     $pttMinVol = if ($pttCfg -and $null -ne $pttCfg.min_voice_volume_pct) { try { [int]$pttCfg.min_voice_volume_pct } catch { 50 } } else { 50 }
     $global:PTT_min_voice_volume_pct = [Math]::Min(100, [Math]::Max(0, $pttMinVol))

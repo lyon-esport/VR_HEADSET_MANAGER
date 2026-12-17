@@ -44,6 +44,7 @@ Player voice
 | `latch_mode` | false | Talk page: the button stays on after one press. |
 | `hotkey` | Space | Talk page: key held to talk. |
 | `transport` | tcp | RTSP transport used by the headset (`tcp` or `udp`). |
+| `conference_max_speakers` | 4 | How many voices a conference plays at the same time (1-8): the loudest ones. |
 | `jitter_ms` | 40 | Headset jitter buffer, clamped to 20-300. |
 | `companion_timeout_ms` | 1500 | Per-headset timeout of the talk start/stop requests, clamped to 300-5000. |
 | `https_enabled` | true | Also serve the Talk page over HTTPS, in parallel of the HTTP site (see *HTTPS for tablets and phones*). Followed within about 10 s, no restart. |
@@ -60,14 +61,15 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/groups/delete` | fast | `{id}` |
 | `POST /api/voice/groups/members` | fast | `{groupId, headsetIds[]}`: replace the member set. |
 | `POST /api/voice/groups/member` | fast | `{groupId, headsetId, action: 'add'\|'remove'}` (drag and drop). |
-| `POST /api/voice/ptt/start` | priority | `{operator, target:{type:'headset'\|'group'\|'all', id}}` -> `{ok, path, error, results:[{headsetId,name,ok,error,ms}]}`. 409 when disabled. |
+| `POST /api/voice/ptt/start` | priority | `{operator, target:{type:'headset'\|'group'\|'all', id, announce?}}` -> `{ok, path, error, results:[{headsetId,name,ok,error,ms}]}`. 409 when disabled. |
 | `POST /api/voice/ptt/stop` | priority | `{operator, target?:{type,id}}` (idempotent; with no recorded session the stop is still sent to the target, else to all headsets). |
 | `POST /api/voice/remote-ptt` | priority | `{operator, action:'down'\|'hold'\|'up', holdId, target:{type,id}}` (target required for `down`; holdId 8-64 letters, digits, dashes) -> `{ok, seq, path, error}`. Remote key (Stream Deck): queues the command for the Talk page of that operator, see *Stream Deck*. 409 when disabled (`down` only). |
 | `GET /api/voice/remote-ptt?operator=&after=&pageId=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}]}`: the queued remote commands of that operator and the live Talk pages (read by the Talk page); 500 when the queue cannot be read. |
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. |
 | `POST /api/voice/enabled` | slow | `{headsetId, enabled}`: push to talk on / off for one headset. Answers `{ok, enabled, applied, error}`; `applied` = the headset took it now, otherwise it is sent when the headset reports. |
-| `GET /api/voice/state` | fast | Active operators, listens, pushes. |
+| `POST /api/voice/conference` | slow | `{type:'group'\|'all', id, on, operator}` -> `{ok, error}`: switches a conference (see *Conference*). 403 for a section the operator is not placed in. |
+| `GET /api/voice/state` | fast | Active operators (`announce` = an announcement), listens, pushes, and `conferences:[{key, type, id, by, path, running, paused, waiting, headsets:[{id, name, state, speaking}]}]`. |
 | `GET /api/voice/delivery?operator=` | slow | While that operator talks: does each target headset hear it? -> `{ok, active, path, headsets:[{headsetId, name, status, state, packets, lost, underruns, levelDb, lastPacketAgoMs, error}], summary:{heard, silent, waiting, failed, total}}`. `status` is `heard` (playing, fresh packets, output level above -45 dBFS), `silent` (playing but near silence), `waiting` (not playing yet / no recent packet), `error`, `idle` (no session for the path), `novoice` (Companion without the voice feature, HTTP 404) or `unreachable`. One parallel `GET /voice/status` per headset, at most 800 ms; a headset that did not answer is not asked again for 5 s (`Get-VoiceDelivery`). |
 | `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`http://<host>:<webrtc port>`, or `https://<host>:<https port>/webrtc` for a page opened over HTTPS), `https` (`{enabled, running, port, lastError, caFingerprint}`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
 | `GET /api/voice/ca.crt[?inline=1]` | fast | The public certificate of the local authority, for a device to trust. `inline=1` (iOS) leaves the attachment header out. 404 when there is none. |
@@ -178,6 +180,43 @@ Places, names and profiles are stored in the app_kv row `voice_operators` (`devi
 
 **Profiles.** Each operator has a profile (`role`: `operator` by default, or `admin`). `$script:VoiceRoles` lists what each may do and `Test-VoicePermission` is the only check (web routes call it through `Test-VoiceRoutePermission`, 403 when refused). Every profile may do everything for now. A device id is not authentication: a real limit needs the login planned for later.
 
+## Conference
+
+The *Conference* switch of a group, or of the *Global* section, makes it a conference call: every player of the section hears the others, hands-free, and the operators placed there hear all of them. Operators still press Talk (or latch it); the players' voices go down meanwhile.
+
+How it works: client to server, never headset to headset.
+
+```
+headset microphone (only while its player speaks) -> mic/<headset> -> mixer process -> conf/<key>/h<id>  -> that headset (everybody but itself)
+                                                                                    -> conf/<key>/ops    -> Talk pages (everybody)
+```
+
+* **Speech only.** The Companion app sends its microphone from the first 20 ms block above the room noise until 0.4 s after the last one. Nothing is sent while nobody speaks, except one silent packet every 400 ms that keeps the connections open. What the echo removal leaves of the voices played by the headset (about -73 dB) does not count as speech.
+* **The mixer** (`modules\voice\voice_mixer.cs`, run by `voice_mixer_host.ps1` in one hidden process for all conferences) plays the loudest `conference_max_speakers` voices, each brought to the same level. Headsets that do not speak receive the same packets; only a speaking headset gets a mix of its own, without its own voice. The process starts with the first conference, ends with the last one, and comes back by itself (VRMonitor slow tick) after a crash.
+* **Formats.** Headsets: L16 16 kHz mono in 20 ms packets, 256 kbit/s while somebody speaks, no codec delay. Talk pages: G.722. Windows has no Opus encoder to call, hence no Opus here.
+* **Players in the same room.** Two microphones that carry the same voice are recognised (correlation of the last 0.5 s): the weaker one is left out, and these two headsets play each other 26 dB lower for 60 s, so a player is not heard twice and no loop builds up.
+* **Who is in.** The global conference wins over the ones of the groups (they show *Waits*). A headset in two groups joins the first one. Push to talk off = stays out. The Companion app must be 1.8.0 or later. A headset that does not answer is asked again every 10 s and joins when it comes back.
+* **Other sounds.** A Listen of a headset that joins a conference is stopped, and refused while it is in: its voice is in the conference. The voice of the other operators is not in what an operator hears.
+* **Talk page**: the row of the switch shows how many headsets are in, who speaks, and *Hear it* / *Hearing*; a speaking headset gets a green frame. An operator hears the conference of their own section without pressing anything. The tooltip of the text names the headsets that are not in, and why.
+* **Console**: Voice menu, `C` (state, and on / off), `V` (number of voices).
+* STOP ALL ends the conferences. They are off after an application start, and go on during a restart of the web server only.
+
+Measured on an i7-13650HX with simulated headsets (part of one CPU core; packets and bandwidth in both directions):
+
+| Headsets | Speaking | Mixer | MediaMTX | Packets/s | Mbit/s |
+|---|---|---|---|---|---|
+| 40 | 1 | 3.7 % | 8.9 % | 444 | 2.3 |
+| 40 | 7 | 11.9 % | 22.7 % | 2001 | 10.4 |
+| 80 | 13 | 22.5 % | 50.6 % | 4000 | 20.9 |
+
+Delay added by the PC: 23 to 25 ms (39 at most). The Wi-Fi was not part of this test.
+
+## Announcement
+
+The *ANNOUNCE* button (Global section, or the group the operator is placed in) is a talk, held or latched like the others, during which **only this operator is heard**: the conferences it reaches are silent, and the headsets play no other operator. It always has the tone at the start, a minimum volume of 80 %, and the exclusive sound focus of the headset. Every Talk page shows a red banner with the name of the operator. Conferences go on by themselves at the release.
+
+An operator placed in a group announces to that group only. The right to announce is the permission `announce` of the profiles. Console: Voice menu, `A` (PC microphone). Stream Deck: Push to talk key, *Talk to* = *Announcement*. API: `announce: true` in the target of `/api/voice/ptt/start` or `/api/voice/remote-ptt`.
+
 ## Push to talk on the captures
 
 `website/assets/ptt_button.js` puts a *Talk* button at the bottom of each tile of `video_monitor.html` and of the `<name>[video].html` page. It talks to that headset only, with the same operator name, microphone and latch setting as the Talk page of that browser. It is shown only while the talk can work (`ptt_ready`: push to talk and MediaMTX on, headset switch on, Companion 1.5 or later reporting) and never with `?nooverlay`, in OBS, or when both the status and the timer overlays are hidden. Amber: opening. Red *ON AIR*: the voice goes out; the dot is green when the headset plays it. On a plain HTTP page of another device the browser gives no microphone: the button then opens the Talk page, which leads to HTTPS.
@@ -218,9 +257,9 @@ All requests carry the fleet token in the `X-VRHM-Token` header like the other C
 
 The request does not carry the server address: the Companion uses the address of the server it reports to.
 
-`POST /voice/reduce` `{path, db, holdMs}`: plays this voice `db` lower (0 to -40) for `holdMs` (at most 60 s), then gives it back at 2 dB/s; 0 = at once. Answers `{ok, playing}`. `GET /voice/status` has `reductionDb` per session. `/voice/play` also takes `exclusive` (the other voices are silent meanwhile). Companion 1.8.0+.
+`POST /voice/reduce` `{path, db, holdMs}`: plays this voice `db` lower (0 to -40) for `holdMs` (at most 60 s), then gives it back at 2 dB/s; 0 = at once. Answers `{ok, playing}`. `GET /voice/status` has `reductionDb` per session. `/voice/play` also takes `exclusive` (the other voices are silent meanwhile) and `conference` (silences are expected: the game goes down only while somebody speaks, and another talk lowers this voice). Companion 1.8.0+.
 
-`POST /voice/mic/start` `{path, rtspPort, speechOnly}` sends the microphone to `rtsp://<VRHM server>:<rtspPort>/<path>` (409 with the reason when it cannot), `POST /voice/mic/stop` ends it. `GET /voice/status` has `mic`: `{active, permission, path, connected, packets, dropped, levelDb, speaking, heard, silenced, captureDelayMs, encoderDelayMs, error}`. Companion 1.8.0+.
+`POST /voice/mic/start` `{path, rtspPort, speechOnly, codec}` (`codec`: `opus`, or `l16` for a conference) sends the microphone to `rtsp://<VRHM server>:<rtspPort>/<path>` (409 with the reason when it cannot), `POST /voice/mic/stop` ends it. `GET /voice/status` has `mic`: `{active, permission, path, connected, packets, dropped, levelDb, speaking, heard, silenced, captureDelayMs, encoderDelayMs, error}`. Companion 1.8.0+.
 
 ## Limits
 

@@ -10,13 +10,22 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
- * Publishes one mono Opus stream to an RTSP server (ANNOUNCE, SETUP, RECORD; RTP interleaved on the TCP
+ * Publishes one mono stream ([Format]) to an RTSP server (ANNOUNCE, SETUP, RECORD; RTP interleaved on the TCP
  * connection). Free of Android classes. [send] never blocks: packets wait in a short queue, and the oldest are
  * dropped when the network is behind, so the sound never falls late. A lost connection is retried until
  * [GIVE_UP_MS] have passed without one, then [onGone] is called and the publisher ends.
  */
-class RtspPublisher(private val url: String, private val onGone: (String) -> Unit) {
-    private class Packet(val opus: ByteArray, val timestamp: Long, val marker: Boolean)
+class RtspPublisher(private val url: String, private val format: Format = Format.OPUS, private val onGone: (String) -> Unit) {
+    /** Opus is small and for browsers; L16 is uncompressed 16 kHz sound for the conference mixer (no codec delay). */
+    enum class Format(val clockRate: Int, sdp: String) {
+        OPUS(48_000, "a=rtpmap:96 opus/48000/2\r\na=fmtp:96 sprop-stereo=0\r\n"),
+        L16(16_000, "a=rtpmap:96 L16/16000/1\r\n");
+
+        val sdp = "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=VRHM microphone\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n" +
+            "m=audio 0 RTP/AVP 96\r\n${sdp}a=control:streamid=0\r\n"
+    }
+
+    private class Packet(val payload: ByteArray, val timestamp: Long, val marker: Boolean)
 
     private val queue = ArrayBlockingQueue<Packet>(QUEUE_PACKETS)
     @Volatile private var wanted = false
@@ -37,10 +46,10 @@ class RtspPublisher(private val url: String, private val onGone: (String) -> Uni
         thread?.interrupt()
     }
 
-    /** [timestamp]: position in 48 kHz samples; [marker]: first packet after a silence. */
-    fun send(opus: ByteArray, timestamp: Long, marker: Boolean) {
+    /** [timestamp]: position in samples of [Format.clockRate]; [marker]: first packet after a silence. */
+    fun send(payload: ByteArray, timestamp: Long, marker: Boolean) {
         if (!connected) return
-        val p = Packet(opus, timestamp, marker)
+        val p = Packet(payload, timestamp, marker)
         while (!queue.offer(p)) if (queue.poll() != null) dropped++
     }
 
@@ -88,7 +97,7 @@ class RtspPublisher(private val url: String, private val onGone: (String) -> Uni
                     }
                 }
             }
-            request("ANNOUNCE", url, body = SDP)
+            request("ANNOUNCE", url, body = format.sdp)
             val setup = request("SETUP", "$url/streamid=0", listOf("Transport: RTP/AVP/TCP;unicast;interleaved=0-1;mode=record"))
             session = setup.header("session")?.let { RtspHeaders.parseSession(it).id }
             val channel = RtspHeaders.parseInterleaved(setup.header("transport").orEmpty())?.first ?: 0
@@ -122,7 +131,7 @@ class RtspPublisher(private val url: String, private val onGone: (String) -> Uni
         while (wanted) {
             val p = queue.poll(SEND_TICK_MS, TimeUnit.MILLISECONDS)
             if (p == null) { if (socket?.isClosed != false) throw IOException("the server closed the connection"); continue }
-            out.write(frame(channel, sequence, p.timestamp, ssrc, p.marker, p.opus)); out.flush()
+            out.write(frame(channel, sequence, p.timestamp, ssrc, p.marker, p.payload)); out.flush()
             sequence = (sequence + 1) and 0xFFFF
             sent++
         }
@@ -136,8 +145,6 @@ class RtspPublisher(private val url: String, private val onGone: (String) -> Uni
         private const val SEND_TICK_MS = 500L
         const val GIVE_UP_MS = 20_000L
         const val PAYLOAD_TYPE = 96
-        const val SDP = "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=VRHM microphone\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n" +
-            "m=audio 0 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\na=fmtp:96 sprop-stereo=0\r\na=control:streamid=0\r\n"
 
         private fun nowMs() = System.nanoTime() / 1_000_000L
 

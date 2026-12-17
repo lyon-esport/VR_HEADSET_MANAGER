@@ -35,6 +35,8 @@ data class VoicePlayRequest(
     val minVolumePct: Int = 0,
     /** Announcement: the other voices are silent while this one plays. */
     val exclusive: Boolean = false,
+    /** Conference: lowers the game only while somebody speaks, and is lowered itself while an operator talks. */
+    val conference: Boolean = false,
 ) {
     init {
         require(VoicePaths.isValid(path)) { "invalid path (allowed: letters, digits . _ / -, max 128, no '..')" }
@@ -69,6 +71,7 @@ data class VoicePlayRequest(
                 maxSec = j.int("maxSec") ?: d.maxSec,
                 minVolumePct = j.int("minVolumePct") ?: d.minVolumePct,
                 exclusive = j.bool("exclusive") ?: d.exclusive,
+                conference = j.bool("conference") ?: d.conference,
             )
         }
 

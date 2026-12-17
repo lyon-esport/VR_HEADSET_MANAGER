@@ -5,7 +5,8 @@ package com.vrheadsetmanager.companion.voice
  *
  * The noise floor follows the quiet moments: down at once, up slowly. A block [OPEN_DB] above it opens the
  * gate immediately, so nothing is added to the delay; the gate closes [hangoverMs] after the last loud block,
- * which keeps word endings and short pauses.
+ * which keeps word endings and short pauses. Nothing under [ABSOLUTE_MIN_DB] is speech: the echo removal of the
+ * headset leaves about -73 dB of the voices it plays, above a floor it just pushed down to -90.
  */
 class SpeechGate(private val blockMs: Int, private val hangoverMs: Int = 400) {
     private var floor = Float.NaN
@@ -28,7 +29,7 @@ class SpeechGate(private val blockMs: Int, private val hangoverMs: Int = 400) {
     companion object {
         const val MIN_DB = -90f
         const val OPEN_DB = 9f
-        const val ABSOLUTE_MIN_DB = -78f
+        const val ABSOLUTE_MIN_DB = -66f
         const val RISE_DB_PER_SEC = 3f
         const val RISE_OPEN_DB_PER_SEC = 0.5f
     }

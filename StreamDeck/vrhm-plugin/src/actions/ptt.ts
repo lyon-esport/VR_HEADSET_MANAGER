@@ -18,7 +18,8 @@ import { KeyCtx, VrhmAction } from "../common";
 import { C, ICONS, face } from "../render";
 import { store, type VoiceOperator } from "../store";
 
-type TargetType = "all" | "group" | "headset";
+/** announce: everybody this operator may reach hears only this operator (conferences and other operators are silent). */
+type TargetType = "all" | "group" | "headset" | "announce";
 type Mode = "default" | "hold" | "latch";
 type Settings = { targetType?: TargetType; targetId?: string; operator?: string; mode?: Mode };
 type Target = { type: TargetType; id: number };
@@ -61,8 +62,8 @@ export class PttAction extends VrhmAction<Settings> {
 
 	// ---- settings -------------------------------------------------------------------------
 	private target(s: Settings): Target | undefined {
-		const type: TargetType = s.targetType === "group" || s.targetType === "headset" ? s.targetType : "all";
-		if (type === "all") return { type, id: 0 };
+		const type: TargetType = s.targetType === "group" || s.targetType === "headset" || s.targetType === "announce" ? s.targetType : "all";
+		if (type === "all" || type === "announce") return { type, id: 0 };
 		const id = parseInt(String(s.targetId ?? ""), 10);
 		return id > 0 ? { type, id } : undefined;
 	}
@@ -90,18 +91,20 @@ export class PttAction extends VrhmAction<Settings> {
 
 	// ---- state of the key -----------------------------------------------------------------
 	private label(t: Target): string {
+		if (t.type === "announce") return "ANNOUNCE";
 		if (t.type === "all") return "ALL";
 		if (t.type === "group") return store.voiceGroups.find((g) => g.id === t.id)?.name ?? `Group ${t.id}`;
 		return store.headsetById(t.id)?.Name ?? `#${t.id}`;
 	}
 
 	private sameTarget(o: VoiceOperator, t: Target): boolean {
+		if (t.type === "announce" || o.announce) return o.announce && t.type === "announce";
 		return o.targetType === t.type && (t.type === "all" || o.targetId === t.id);
 	}
 
 	/** Another operator talks to all, to this target or to at least one headset of it. */
 	private overlaps(o: VoiceOperator, t: Target): boolean {
-		if (t.type === "all" || o.targetType === "all" || this.sameTarget(o, t)) return true;
+		if (t.type === "all" || t.type === "announce" || o.targetType === "all" || this.sameTarget(o, t)) return true;
 		const ids = t.type === "headset" ? [t.id] : (store.voiceGroups.find((g) => g.id === t.id)?.headsetIds ?? []);
 		return o.headsetIds.some((h) => ids.includes(h));
 	}
@@ -151,10 +154,14 @@ export class PttAction extends VrhmAction<Settings> {
 	}
 
 	// ---- server calls ---------------------------------------------------------------------
+	private wire(t: Target) {
+		return t.type === "announce" ? { type: "all", id: 0, announce: true } : { type: t.type, id: t.id };
+	}
+
 	/** Key down / up requests of one key are sent one after the other, so the up never overtakes the down. */
 	private send(id: string, c: Cfg, act: "down" | "up", holdId: string) {
 		const prev = this.chains.get(id) ?? Promise.resolve();
-		const body = { operator: c.operator, action: act, holdId, target: { type: c.target.type, id: c.target.id } };
+		const body = { operator: c.operator, action: act, holdId, target: this.wire(c.target) };
 		const next = prev.then(() => post("/api/voice/remote-ptt", body, CALL_TIMEOUT_MS));
 		this.chains.set(
 			id,
@@ -185,7 +192,7 @@ export class PttAction extends VrhmAction<Settings> {
 		const holdId = l.holdId;
 		if (!c || !holdId) return;
 		l.beat = setInterval(() => {
-			void post("/api/voice/remote-ptt", { operator: c.operator, action: "hold", holdId, target: { type: c.target.type, id: c.target.id } }, CALL_TIMEOUT_MS);
+			void post("/api/voice/remote-ptt", { operator: c.operator, action: "hold", holdId, target: this.wire(c.target) }, CALL_TIMEOUT_MS);
 		}, BEAT_MS);
 	}
 

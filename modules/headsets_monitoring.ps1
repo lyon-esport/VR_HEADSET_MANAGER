@@ -2353,6 +2353,7 @@ function Start-VRMonitor {
                         if ($null -ne $pidMap) { $sharedState['_scrcpy_pids'] = $pidMap }
                     } catch { Write-Log ("VRMonitor: scrcpy PID map failed: " + $_.Exception.Message) -Level DEBUG }
                     try { Start-WebServer }        catch { Write-Log ("VRMonitor: web server watchdog failed: " + $_.Exception.Message) -Level WARNING }
+                    Start-VoiceConferenceHost      # only when a conference is on and its mixer is gone
 
                     # Computer monitoring runs in its own runspace (S3-2), which also honours the
                     # benchmark pause. Here: respawn it if it died, and apply what only this thread

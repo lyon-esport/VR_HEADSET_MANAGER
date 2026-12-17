@@ -32,6 +32,7 @@
                 "latch_mode":  false,
                 "headset_mic_source":  "auto",
                 "near_voice_reduction":  true,
+                "conference_max_speakers":  4,
                 "hotkey":  "Space",
                 "transport":  "tcp",
                 "jitter_ms":  40,

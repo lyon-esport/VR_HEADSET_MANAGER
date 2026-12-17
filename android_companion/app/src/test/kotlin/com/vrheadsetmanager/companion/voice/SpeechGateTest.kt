@@ -14,6 +14,11 @@ class SpeechGateTest {
         assertFalse(g.offer(-88f))
     }
 
+    @Test fun whatTheEchoRemovalLeavesIsNotSpeech() {
+        val g = SpeechGate(20)
+        repeat(200) { assertFalse(g.offer(if (it % 5 < 3) -72f else -90f)) }
+    }
+
     @Test fun steadyNoiseBecomesTheFloor() {
         val g = SpeechGate(20)
         repeat(50) { g.offer(-70f) }

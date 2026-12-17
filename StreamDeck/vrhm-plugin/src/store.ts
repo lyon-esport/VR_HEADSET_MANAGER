@@ -46,6 +46,7 @@ export type VoiceOperator = {
 	targetId: number;
 	targetName: string;
 	headsetIds: number[];
+	announce: boolean;
 	elapsedSec: number;
 };
 export type VoiceState = { enabled: boolean; operators: VoiceOperator[]; maxTalkSec: number };
@@ -208,10 +209,11 @@ class Store extends EventEmitter {
 			targetId: Number(o.targetId ?? 0),
 			targetName: String(o.targetName ?? ""),
 			headsetIds: Array.isArray(o.headsetIds) ? o.headsetIds.map(Number) : [],
+			announce: o.announce === true,
 			elapsedSec: Number(o.elapsedSec ?? 0),
 		}));
 		this.voice = { enabled: r.data.enabled !== false, operators: ops, maxTalkSec: Number(r.data.maxTalkSec ?? 600) };
-		this.voiceJson = JSON.stringify(ops.map((o) => [o.path, o.targetType, o.targetId, o.headsetIds])) + this.voice.enabled;
+		this.voiceJson = JSON.stringify(ops.map((o) => [o.path, o.targetType, o.targetId, o.headsetIds, o.announce])) + this.voice.enabled;
 		return this.voice;
 	}
 

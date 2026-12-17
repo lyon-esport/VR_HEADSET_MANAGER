@@ -64,7 +64,8 @@ object VoiceManager {
             appContext = context.applicationContext
             val existing = sessions[request.path]
             if (existing != null && existing.isActive &&
-                existing.url == url && existing.transport == request.transport && existing.allowCapture == request.allowCapture
+                existing.url == url && existing.transport == request.transport && existing.allowCapture == request.allowCapture &&
+                existing.conference == request.conference
             ) {
                 existing.update(request)
                 applyVolumeLocked()
@@ -143,11 +144,12 @@ object VoiceManager {
 
     private fun onSessionChanged() = synchronized(lock) { updateFocusLocked(); updateSessionsLocked() }
 
-    /** An announcement silences the other voices while it plays. [lock] held. */
+    /** An announcement silences the other voices while it plays, an operator lowers the conference. [lock] held. */
     private fun updateSessionsLocked() {
         val live = sessions.values.filter { it.isActive }
         val announcement = live.any { it.exclusive && it.state == VoiceSession.State.PLAYING }
-        live.forEach { it.silenced = announcement && !it.exclusive }
+        val operator = live.any { !it.conference && it.state == VoiceSession.State.PLAYING }
+        live.forEach { it.silenced = announcement && !it.exclusive; it.lowered = operator && it.conference }
     }
 
     private fun afterRemovalLocked() {
@@ -227,7 +229,7 @@ object VoiceManager {
     private fun updateFocusLocked() {
         val ctx = appContext ?: return
         val audio = ctx.getSystemService(AudioManager::class.java) ?: return
-        val playing = sessions.values.filter { it.duck && it.state == VoiceSession.State.PLAYING }
+        val playing = sessions.values.filter { it.wantsDuck }
         val wanted = playing.isNotEmpty()
         // An announcement asks the game to be silent, not only lower (the game decides what it does with it).
         val gain = if (playing.any { it.exclusive }) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK

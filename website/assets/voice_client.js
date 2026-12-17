@@ -157,7 +157,7 @@
       default: return { cls: 'bad', txt: t('HeardNo') };
     }
   }
-  function targetKey(tg) { return tg.type === 'all' ? 'all' : tg.type + ':' + tg.id; }
+  function targetKey(tg) { return tg.announce ? 'announce' : tg.type === 'all' ? 'all' : tg.type + ':' + tg.id; }
 
   function create(hooks) {
     var t = hooks.t;
@@ -456,7 +456,7 @@
       var key = targetKey(target);
       if (vc.talk && vc.talk.key === key) return true;
       ensureAudioCtx();
-      var mine = { key: key, target: { type: target.type, id: target.id || 0 }, source: source, pressedAt: Date.now(), sent: false };
+      var mine = { key: key, target: { type: target.type, id: target.id || 0, announce: !!target.announce }, source: source, pressedAt: Date.now(), sent: false };
       var switching = !!vc.talk;
       vc.talk = mine;
       clearTimeout(idleTimer);

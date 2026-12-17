@@ -257,4 +257,18 @@ class JitterBufferTest {
         assertSame(Output.Empty, b.take(1000))
         assertFalse(b.offer(TestRtp.packet(1), 0))
     }
+
+    @Test
+    fun aPauseOfTheSenderBuildsTheCushionAgain() {
+        val b = buffer()
+        fun at(seq: Int, frame: Long, now: Long) = b.offer(RtpPacket.parse(TestRtp.build(seq = seq, timestamp = frame * 960L))!!, now)
+        at(1, 0, 0); at(2, 1, 20)
+        assertEquals(listOf(1, 2), b.drainSeqs(20))
+        at(3, 50, 1000)                                // next words, one second later
+        assertSame(Output.Empty, b.poll(1010))
+        at(4, 51, 1020)
+        assertEquals(listOf(3, 4), b.drainSeqs(1020))
+        assertEquals(20.0, b.frameDurationMs, 0.001)   // the pause is not a frame
+        assertEquals(0L, b.stats().lost)
+    }
 }

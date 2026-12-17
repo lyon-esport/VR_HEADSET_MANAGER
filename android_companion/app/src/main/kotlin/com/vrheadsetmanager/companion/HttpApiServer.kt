@@ -8,6 +8,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.vrheadsetmanager.companion.voice.PlayOutcome
 import com.vrheadsetmanager.companion.voice.MicPublisher
+import com.vrheadsetmanager.companion.voice.RtspPublisher
 import com.vrheadsetmanager.companion.voice.VoiceManager
 import com.vrheadsetmanager.companion.voice.VoicePaths
 import com.vrheadsetmanager.companion.voice.VoicePlayRequest
@@ -28,7 +29,7 @@ import fi.iki.elonen.NanoHTTPD
  *   POST /settings     -> {"auto_adb_wifi":bool, "brightness":0-100, "keep_awake":bool}
  *   POST /wake         -> {"acquire":true|false}  - FULL_WAKE_LOCK for demo mode (max 30 min)
  *   POST /voice/play   -> {"path":"ptt/op-x","url"?,"rtspPort"?,"transport"?:"tcp|udp","chime"?,"duck"?,
- *                          "allowCapture"?,"jitterMs"?,"maxSec"?,"minVolumePct"?:0-100}  - play an RTSP voice path (409: no VRHM host known)
+ *                          "allowCapture"?,"jitterMs"?,"maxSec"?,"minVolumePct"?:0-100,"exclusive"?,"conference"?}  - play an RTSP voice path (409: no VRHM host known)
  *   POST /voice/stop   -> {"path":"..."}  - stop one path; path absent or "*" stops all
  *                          (403: push to talk is off on this headset)
  *   POST /voice/enabled -> {"enabled":true|false} - push to talk on / off for this headset; answers {"enabled":bool}
@@ -248,14 +249,15 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
 
     /** Body: path (mic/<headset>), rtspPort, speechOnly (default true). 409 with the reason when it cannot start. */
     private fun serveMicStart(session: IHTTPSession): Response {
-        val path: String?; val port: Int; val speechOnly: Boolean
+        val path: String?; val port: Int; val speechOnly: Boolean; val format: RtspPublisher.Format
         try {
             val b = bodyObj(session)
             path = b.get("path")?.asString; port = b.get("rtspPort")?.asInt ?: VoicePlayRequest.DEFAULT_RTSP_PORT
             speechOnly = b.get("speechOnly")?.asBoolean ?: true
+            format = RtspPublisher.Format.valueOf((b.get("codec")?.asString ?: "opus").uppercase())
         } catch (e: Exception) { return jsonError(400, "bad body") }
         if (path == null || !VoicePaths.isValid(path) || port !in 1..65535) return jsonError(400, "valid path and rtspPort required")
-        MicPublisher.start(context, path, port, speechOnly)?.let { return jsonError(409, it) }
+        MicPublisher.start(context, path, port, speechOnly, format)?.let { return jsonError(409, it) }
         return jsonOk(mapOf("mic" to MicPublisher.status(context)))
     }
 

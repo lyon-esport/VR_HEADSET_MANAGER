@@ -39,6 +39,13 @@ class VoiceSession(
         private set
     /** Silent while an announcement plays. Set by [VoiceManager]. */
     @Volatile var silenced = false
+    val conference = request.conference
+    /** A conference is lower while an operator talks. Set by [VoiceManager]. */
+    @Volatile var lowered = false
+    @Volatile private var soundAt = 0L
+    /** The game must be lowered: always for an operator, only while somebody speaks for a conference. */
+    val wantsDuck: Boolean
+        get() = duck && state == State.PLAYING && (!conference || SystemClock.elapsedRealtime() - soundAt < SPEECH_HOLD_MS)
     val reduction = VoiceReduction()
     private var gainDb = 0f
     @Volatile private var maxSec = request.maxSec
@@ -157,6 +164,8 @@ class VoiceSession(
             "reductionDb" to Math.round(reduction.at(SystemClock.elapsedRealtime())),
             "exclusive" to exclusive,
             "silenced" to silenced,
+            "conference" to conference,
+            "lowered" to lowered,
             "allowCapture" to allowCapture,
             "maxSec" to maxSec,
             "lastError" to lastError.ifEmpty { null },
@@ -176,8 +185,18 @@ class VoiceSession(
         return Math.round(maxOf(-90.0, db) * 10) / 10.0
     }
 
+    private fun hasSound(data: ByteArray, length: Int): Boolean {
+        for (i in 0 until length) if (data[i].toInt() != 0) return true
+        return false
+    }
+
     /** Tracks the peak of 16-bit little-endian PCM, published once per window (playout thread). */
     private fun measureLevel(data: ByteArray, length: Int) {
+        if (conference && hasSound(data, length)) {
+            val before = soundAt
+            soundAt = SystemClock.elapsedRealtime()
+            if (soundAt - before >= SPEECH_HOLD_MS) onStateChanged() // speech begins; the tick of VoiceManager sees its end
+        }
         var peak = windowPeak
         var i = 0
         while (i + 1 < length) {
@@ -199,7 +218,7 @@ class VoiceSession(
 
     /** The gain: minimum volume, sound loop, announcement; never a jump (6 dB a packet). */
     private fun shape(data: ByteArray, length: Int) {
-        val wanted = if (silenced) SILENT_DB else boostDb + reduction.at(SystemClock.elapsedRealtime())
+        val wanted = if (silenced) SILENT_DB else boostDb + reduction.at(SystemClock.elapsedRealtime()) + (if (lowered) LOWERED_DB else 0f)
         gainDb += (wanted - gainDb).coerceIn(-GAIN_STEP_DB, GAIN_STEP_DB)
         if (silenced && gainDb <= SILENT_DB) java.util.Arrays.fill(data, 0, length, 0) else VoiceVolume.amplify(data, length, gainDb)
     }
@@ -355,6 +374,8 @@ class VoiceSession(
     private companion object {
         const val TAG = "VRHMVoice"
         const val SILENT_DB = -60f
+        const val LOWERED_DB = -12f
+        const val SPEECH_HOLD_MS = 1_500L
         const val GAIN_STEP_DB = 6f
         const val FRAME_MS_GUESS = 20
         const val MAX_SILENCE_FRAMES = 10

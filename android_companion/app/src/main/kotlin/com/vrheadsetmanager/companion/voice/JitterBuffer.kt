@@ -141,7 +141,7 @@ class JitterBuffer(
             duplicates++
             return false
         }
-        learnFrameDuration(ext, p.timestamp)
+        if (learnFrameDuration(ext, p.timestamp) && queue.isEmpty()) started = false // after a pause: build the cushion again
         queue[ext] = Entry(p, nowMs)
         enforceMaxLocked(nowMs)
         drainLocked(nowMs)
@@ -281,17 +281,23 @@ class JitterBuffer(
         resyncs++
     }
 
-    private fun learnFrameDuration(ext: Long, timestamp: Long) {
+    /** Returns true when the sender paused before this packet (no packet lost, but the time jumped). */
+    private fun learnFrameDuration(ext: Long, timestamp: Long): Boolean {
+        var paused = false
         if (ext == lastExt + 1) {
             val step = (timestamp - lastTimestamp) and 0xFFFFFFFFL
-            if (step in 1..clockRate.toLong()) frameMs = step * 1000.0 / clockRate
+            if (step in 1..clockRate * MAX_FRAME_MS / 1000) frameMs = step * 1000.0 / clockRate
+            else paused = step in 1..0x7FFFFFFFL
         }
         lastExt = ext
         lastTimestamp = timestamp
+        return paused
     }
 
     companion object {
         const val DEFAULT_TARGET_MS = 40
+        /** A longer step between two packets is a pause of the sender, not a frame. */
+        const val MAX_FRAME_MS = 120L
         const val DEFAULT_MAX_MS = 120
 
         /** Start-up grace after the first packet, absorbing the RTSP PLAY burst. */

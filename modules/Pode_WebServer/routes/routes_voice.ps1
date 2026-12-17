@@ -254,7 +254,8 @@ function Invoke-RouteVoicePttStart {
     try {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
-        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'talk')) { return }
+        $announce = [bool]($json.target -and $json.target.announce)
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action $(if ($announce) { 'announce' } else { 'talk' }))) { return }
         $op = Get-VoiceRouteOperator -Value $json.operator
         $type = if ($json.target) { ([string]$json.target.type).Trim().ToLowerInvariant() } else { '' }
         $tid = 0
@@ -263,7 +264,7 @@ function Invoke-RouteVoicePttStart {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (max 64 characters) and target {type: headset|group|all, id} required' } -StatusCode 400
             return
         }
-        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId)
+        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId) -Announce:$announce
         if ($r.Disabled) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
             return
@@ -379,7 +380,7 @@ function Invoke-RouteVoiceRemotePttPost {
             return
         }
         if ($type -eq '') { $type = 'all' }
-        $r = Send-VoiceRemotePtt -Operator $op -Action $action -HoldId $holdId -TargetType $type -TargetId $tid
+        $r = Send-VoiceRemotePtt -Operator $op -Action $action -HoldId $holdId -TargetType $type -TargetId $tid -Announce:([bool]($json.PSObject.Properties['target'] -and $json.target.announce))
         if ($r.Disabled) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
             return
@@ -419,7 +420,7 @@ function Invoke-RouteVoiceRemotePttGet {
             return
         }
         $cmds = @(@($r.Commands) | ForEach-Object {
-            [ordered]@{ seq = [long]$_.Seq; action = [string]$_.Action; holdId = [string]$_.HoldId; target = [ordered]@{ type = [string]$_.TargetType; id = [int]$_.TargetId }; ageMs = [int]$_.AgeMs }
+            [ordered]@{ seq = [long]$_.Seq; action = [string]$_.Action; holdId = [string]$_.HoldId; target = [ordered]@{ type = [string]$_.TargetType; id = [int]$_.TargetId; announce = [bool]$_.Announce }; ageMs = [int]$_.AgeMs }
         })
         Send-JsonResponse -Response $response -Body @{ ok = $true; seq = [long]$r.Seq; path = [string]$r.Path; pages = @($r.Pages); commands = $cmds } -Depth 5
     } catch {
@@ -511,7 +512,7 @@ function Invoke-RouteVoiceState {
         $ops = @(@($s.Operators) | ForEach-Object {
             # path = the operator (what a Stream Deck key compares), voicePath = the page that talks
             [ordered]@{ operator = $_.Operator; path = (ConvertTo-VoiceOperatorPath -Operator $_.Operator); voicePath = $_.Path; targetType = $_.TargetType; targetId = $_.TargetId; targetName = $_.TargetName
-                        headsetIds = @($_.HeadsetIds); startedAt = $_.StartedAt; elapsedSec = $_.ElapsedSec }
+                        headsetIds = @($_.HeadsetIds); announce = [bool]$_.Announce; startedAt = $_.StartedAt; elapsedSec = $_.ElapsedSec }
         })
         $listens = @(@($s.Listens) | ForEach-Object {
             [ordered]@{ headsetId = $_.HeadsetId; name = $_.Name; state = $_.State; micPath = $_.MicPath; source = $_.Source; fallback = $_.Fallback; scrcpyPid = $_.ScrcpyPid; ffmpegPid = $_.FfmpegPid
@@ -524,6 +525,8 @@ function Invoke-RouteVoiceState {
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
             registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId -or $script:VoicePresence.ContainsKey($_.Device) } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; path = $_.Path; connected = $script:VoicePresence.ContainsKey($_.Device); active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName; role = $_.Role } })
             operators = $ops; listens = $listens; lostListens = @($s.Lost); pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
+            conferences = @(@(Get-VoiceConference) | ForEach-Object { [ordered]@{ key = $_.Key; type = $_.Type; id = $_.Id; by = $_.By; path = $_.Path; running = $_.Running; paused = $_.Paused; waiting = $_.Waiting
+                headsets = @($_.Headsets | ForEach-Object { [ordered]@{ id = $_.Id; name = $_.Name; state = $_.State; speaking = $_.Speaking } }) } })
         } -Depth 6
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
@@ -634,6 +637,40 @@ function Invoke-RouteVoiceOperatorScope {
         $r = Set-VoiceOperatorScope -DeviceId $device -GroupId $gid -ByDevice $by
         $code = if ($r.Ok) { 200 } else { 403 }
         Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $code
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/conference {type: group|all, id, on, operator} -> {ok, error}. Switches the conference of a
+# voice group or of everybody. Its state is in GET /api/voice/state (conferences).
+function Invoke-RouteVoiceConference {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'conference.switch')) { return }
+        $type = ([string]$json.type).Trim().ToLowerInvariant(); $id = 0
+        [void][int]::TryParse([string]$json.id, [ref]$id)
+        if ($type -notin @('group', 'all') -or ($type -eq 'group' -and $id -le 0) -or $json.on -isnot [bool]) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'type (group|all), id and on (true|false) required' } -StatusCode 400
+            return
+        }
+        $by = Get-VoiceRouteOperator -Value $json.operator
+        # An operator placed in a group switches that group only.
+        $scoped = Resolve-VoiceScopedTarget -Operator $by -TargetType $type -TargetId $id
+        if (-not $scoped.Ok -or $scoped.Type -ne $type) {
+            $where = if ($scoped.Error) { $scoped.Error } else { Get-VoiceText -Key 'NotAllowed' -Fallback 'Your profile does not allow this.' }
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = $where } -StatusCode 403
+            return
+        }
+        $r = Set-VoiceConference -Type $type -Id $id -On ([bool]$json.on) -By $(if ($by) { $by } else { '?' })
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $(if ($r.Ok) { 200 } else { 409 })
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

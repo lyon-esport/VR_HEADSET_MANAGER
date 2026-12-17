@@ -471,6 +471,7 @@ function Get-PublishedUsbSnapshot {
 # thinking about it keeps the pre-lane behaviour instead of queueing behind a download.
 $script:SlowRoutes = @{
     '/api/voice/listen'                  = $true   # starts scrcpy + ffmpeg (about 5 s to first audio)
+    '/api/voice/conference'              = $true   # starts a process
     '/api/voice/reduce'                  = $true   # companion HTTP to the headsets
     '/api/voice/enabled'                 = $true   # companion HTTP to the headset
     '/api/voice/delivery'                = $true   # GET /voice/status of each target headset (parallel, <= 800 ms)
@@ -925,6 +926,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
     ,@('POST',  '/api/voice/operator',                    'Invoke-RouteVoiceOperator')       # operator name of a device (unique random name)
     ,@('POST',  '/api/voice/operator/scope',              'Invoke-RouteVoiceOperatorScope')  # limits an operator to one group
+    ,@('POST',  '/api/voice/conference',                  'Invoke-RouteVoiceConference')     # players of a group (or all) hear each other
     ,@('GET',   '/api/voice/listen-target',               'Invoke-RouteVoiceListenTarget')
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
     ,@('POST',  '/api/voice/reduce',                      'Invoke-RouteVoiceReduce')         # voice quieter on the headset next to the operator

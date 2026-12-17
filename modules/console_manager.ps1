@@ -4542,7 +4542,10 @@ function Show-SubMenu-Voice {
             @{ Key = '6'; Label = (Get-VoiceText -Key 'CliListen' -Fallback 'Listen to a headset, a group or all (on/off)') },
             @{ Key = '7'; Label = (Get-VoiceText -Key 'CliTestTone' -Fallback 'Send a test tone') },
             @{ Key = '8'; Label = (Get-VoiceText -Key 'CliPcMic' -Fallback 'Talk from this PC microphone') },
+            @{ Key = 'A'; Label = (Get-VoiceText -Key 'CliAnnounce' -Fallback 'Announcement from this PC microphone (only you are heard)') },
             @{ Key = '9'; Label = (Get-VoiceText -Key 'CliState' -Fallback 'Show the state') },
+            @{ Key = 'C'; Label = (Get-VoiceText -Key 'CliConference' -Fallback 'Conference of a group or of everyone (on/off)') },
+            @{ Key = 'V'; Label = ((Get-VoiceText -Key 'CliMaxSpeakers' -Fallback 'Voices at the same time in a conference: {0}') -f (Get-VoiceSetting -Name 'conference_max_speakers')) },
             @{ Key = 'O'; Label = (Get-VoiceText -Key 'CliOperators' -Fallback 'Operators: everyone or one group') },
             @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
@@ -4639,7 +4642,7 @@ function Show-SubMenu-Voice {
                 Write-VoiceResults -Result $r
                 Wait-UiKey
             }
-            '8' {
+            { $_ -in @('8', 'A') } {
                 Write-Host ''
                 $devices = @(Get-VoicePcMicDevices)
                 if ($devices.Count -eq 0) { Write-UiMessage -Text (Get-VoiceText -Key 'CliNoDevices' -Fallback 'No audio capture device found (is ffmpeg installed?).') -Kind err; Wait-UiKey; continue }
@@ -4651,7 +4654,7 @@ function Show-SubMenu-Voice {
                 $push = Start-VoicePcMicPush -Device $devices[$num - 1]
                 if (-not $push.Ok) { Write-UiMessage -Text $push.Error -Kind err; Wait-UiKey; continue }
                 [void](Wait-VoicePathReady -Path $push.Path)
-                $r = Start-VoicePtt -Operator 'console' -TargetType $tg.Type -TargetId $tg.Id
+                $r = Start-VoicePtt -Operator 'console' -TargetType $tg.Type -TargetId $tg.Id -Announce:($choice -eq 'A')
                 Write-VoiceResults -Result $r
                 if ($r.Ok) {
                     Write-UiMessage -Text (Get-VoiceText -Key 'CliTalking' -Fallback 'You are talking. Press any key to stop.') -Kind info
@@ -4687,6 +4690,30 @@ function Show-SubMenu-Voice {
                 Write-Host ('  ' + (Get-VoiceText -Key 'CliStatePushes' -Fallback 'Operator audio on this PC:')) -ForegroundColor White
                 if (@($s.Pushes).Count -eq 0) { Write-Host '    -' -ForegroundColor DarkGray }
                 foreach ($u in @($s.Pushes)) { Write-Host ('    {0} {1} ({2})' -f $u.Operator, $u.Path, $u.Source) -ForegroundColor Cyan }
+                Wait-UiKey
+            }
+            'C' {
+                Write-Host ''
+                Show-VoiceGroupList
+                $wish = Get-VoiceConferenceWish
+                foreach ($cf in @(Get-VoiceConference)) {
+                    Write-Host ('  {0}: {1}' -f $(if ($cf.Type -eq 'all') { Get-VoiceText -Key 'CliScopeGlobal' -Fallback 'everyone' } else { 'g' + $cf.Id }), $c.On) -ForegroundColor Cyan
+                    foreach ($h in $cf.Headsets) { Write-Host ('      {0}: {1}{2}' -f $h.Name, $h.State, $(if ($h.Speaking) { ' *' } else { '' })) -ForegroundColor DarkGray }
+                }
+                $gid = -1
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptScope' -Fallback 'Group id, or 0 for everyone')))).Trim(), [ref]$gid) -or $gid -lt 0) { continue }
+                $type = if ($gid -eq 0) { 'all' } else { 'group' }
+                $on = -not $wish.ContainsKey((Get-VoiceConferenceKey -Type $type -Id $gid))
+                $r = Set-VoiceConference -Type $type -Id $gid -On $on -By 'console'
+                if ($r.Ok) { Write-UiMessage -Text ((Get-VoiceText -Key 'CliConferenceSet' -Fallback 'Conference: {0}') -f $(if ($on) { $c.On } else { $c.Off })) -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            'V' {
+                Write-Host ''
+                $num = 0
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptMaxSpeakers' -Fallback 'Number of voices (1 to 8)')))).Trim(), [ref]$num) -or $num -lt 1 -or $num -gt 8) { continue }
+                $r = Set-VoiceConfigValue -Name conference_max_speakers -Value $num
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }
             'O' {

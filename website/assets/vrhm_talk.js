@@ -101,6 +101,26 @@
     ListenTap: 'Tap to play',
     ListenFailed: 'Could not listen to {0}: {1}',
     ListenLost: 'The audio of {0} stopped.',
+    ListenInConference: 'In a conference: you hear this headset there.',
+    Conference: 'Conference',
+    ConferenceTip: 'Everybody here hears each other, hands-free. The microphone of a headset is sent while its player speaks.',
+    ConferenceStarting: 'Starting...',
+    ConferenceIn: '{0} of {1} headsets in',
+    ConferenceEmpty: 'No headset here.',
+    ConferenceTalking: 'Speaking: {0}',
+    ConferenceWaiting: 'Waits: the global conference is on.',
+    ConferencePaused: 'Paused by an announcement',
+    ConferenceHear: 'Hear it',
+    ConferenceHearing: 'Hearing',
+    ConferenceOffline: 'does not answer',
+    ConferenceOld: 'VRHM app too old (1.8.0 needed)',
+    ConferenceOffState: 'push to talk off',
+    ConferenceJoining: 'joining',
+    ConferenceError: 'microphone muted on the headset',
+    Announce: 'ANNOUNCE',
+    AnnounceOn: 'ANNOUNCING',
+    AnnounceTip: 'Only you are heard: conferences and the other operators are silent until you release.',
+    AnnounceBanner: 'ANNOUNCEMENT - {0} to {1}. Conferences and other operators are silent.',
     MicPathApp: 'Sound sent by the VRHM app of the headset',
     MicPathScrcpy: 'Sound captured by scrcpy (longer delay)',
     TalkFailed: 'Talk failed: {0}',
@@ -168,7 +188,7 @@
   var headsets = [];            // [{id, name}]
   var groups = [];              // [{id, name, color, sortOrder, headsetIds:[]}]
   var online = {};              // display name (underscored) -> true
-  var serverState = { operators: [], listens: [], enabled: true, off: {} };
+  var serverState = { operators: [], listens: [], conferences: [], enabled: true, off: {} };
   var netError = false;
   var selected = { type: 'all', id: 0 };   // last selected target (the hotkey talks to it)
   var talk = null;              // the talk of this page (voice.talk): {key, target, source}
@@ -330,7 +350,7 @@
     if (l.audio) l.audio.muted = l.viaBus || m;
   }
 
-  function selectTarget(tg) { selected = { type: tg.type, id: tg.id || 0 }; updateDynamic(); }
+  function selectTarget(tg) { if (tg.announce) return; selected = { type: tg.type, id: tg.id || 0 }; updateDynamic(); }
 
   function startTalk(target, source) {
     if (talk && talk.key === targetKey(target)) return;
@@ -357,6 +377,7 @@
 
   function targetOfButton(btn) {
     var type = btn.getAttribute('data-target-type') || btn.getAttribute('data-target');
+    if (btn.hasAttribute('data-announce')) return { type: 'all', id: 0, announce: true };
     if (type === 'all') return { type: 'all', id: 0 };
     return { type: type, id: parseInt(btn.getAttribute('data-target-id'), 10) || 0 };
   }
@@ -497,7 +518,7 @@
     var tg = cmd.target || {};
     if (tg.type !== 'all' && tg.type !== 'group' && tg.type !== 'headset') return;
     if (talk && talk.source !== 'remote') return;     // a local press wins
-    startTalk({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0) }, 'remote');
+    startTalk({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0), announce: !!tg.announce }, 'remote');
     if (remoteHeld()) {
       remote.holdId = cmd.holdId;
       remote.beatAt = Date.now();
@@ -819,6 +840,88 @@
     });
   }
 
+  // ---- conference: the players of a section hear each other ----------------------------------------
+  // The server mixes it (voice_conference.ps1); this page switches it, shows who speaks and plays what the operators
+  // hear (conf/<key>/ops) like a Listen, with the same echo and loop protection. key: 'all' or 'g<group id>'.
+  var confHear = {};          // key -> true | false once chosen here; absent = the default below
+  var confBusy = {}, confNudged = 0;
+  function listenedHeadsets() { return Object.keys(listens).filter(function (k) { return k > 0; }).map(Number); }
+  function conference(key) { return serverState.conferences.filter(function (c) { return c.key === key; })[0]; }
+  // The entry {id, state, speaking} of a headset in the conference it takes part in now.
+  function conferenceOf(hid) {
+    var hit = null;
+    serverState.conferences.forEach(function (c) { if (!c.waiting) c.headsets.forEach(function (h) { if (h.id === hid && ['ok', 'joining', 'error'].indexOf(h.state) >= 0) hit = h; }); });
+    return hit;
+  }
+  // By default an operator hears the conference of their own place and the one of everybody.
+  function wantsConference(c) { return !c.waiting && (confHear[c.key] !== undefined ? confHear[c.key] : (c.type === 'all' || c.id === scopeId)); }
+  function syncConferences() {
+    var now = {};
+    serverState.conferences.forEach(function (c) {
+      if (!c.running || !wantsConference(c)) return;
+      now[c.path] = true;
+      if (!listens[c.path]) listenAttach(c.path, c.path);
+    });
+    Object.keys(listens).forEach(function (k) { if (!(k > 0) && !now[k]) listenStopLocal(k); });
+  }
+  function switchConference(key) {
+    if (confBusy[key]) return;
+    var on = !conference(key);
+    VC.ensureAudioCtx();
+    confBusy[key] = true;
+    if (on) confHear[key] = true; else delete confHear[key];
+    updateDynamic();
+    api('POST', '/api/voice/conference', { type: key === 'all' ? 'all' : 'group', id: key === 'all' ? 0 : parseInt(key.slice(1), 10), on: on, operator: opName }, 10000).then(reportApi)
+      .catch(function () { toast(t('ErrGeneric'), true); }).then(pollState).catch(function () {}).then(function () { delete confBusy[key]; updateDynamic(); });
+  }
+  function hearConference(key) {
+    var c = conference(key), l = c && listens[c.path];
+    if (!c) return;
+    VC.ensureAudioCtx();
+    if (l && l.blocked && l.audio) { l.blocked = false; l.audio.play().catch(function () {}); updateDynamic(); return; }
+    confHear[key] = !wantsConference(c);
+    syncConferences();
+    updateDynamic();
+  }
+  // Somebody starts or stops speaking: the server writes it at once, read it at most twice a second.
+  function confNudge() {
+    if (!serverState.conferences.length || document.hidden || Date.now() - confNudged < 500) return;
+    confNudged = Date.now();
+    pollState().catch(function () {});
+  }
+  function confHtml(key) {
+    return '<div class="conf" data-conf="' + key + '"><button type="button" class="conf-switch" role="switch" aria-checked="false" data-conf-switch="' + key + '" title="' + esc(t('ConferenceTip')) + '"><i aria-hidden="true"></i>' + esc(t('Conference')) + '</button>' +
+      '<span class="conf-text"></span><button type="button" class="listen" data-conf-hear="' + key + '" aria-pressed="false" hidden><span data-ltext></span><span class="meter" aria-hidden="true"><i data-meter="conf/' + key + '/ops"></i></span></button></div>';
+  }
+  var CONF_STATES = { offline: 'ConferenceOffline', old: 'ConferenceOld', off: 'ConferenceOffState', joining: 'ConferenceJoining', error: 'ConferenceError' };
+  function renderConferences() {
+    var rows = document.querySelectorAll('[data-conf]');
+    for (var i = 0; i < rows.length; i++) {
+      var key = rows[i].getAttribute('data-conf'), c = conference(key), sw = rows[i].firstChild, tx = sw.nextSibling, hear = tx.nextSibling;
+      var txt = '', cls = 'conf-text', tip = '';
+      sw.setAttribute('aria-checked', c ? 'true' : 'false');
+      sw.disabled = !!confBusy[key];
+      if (c) {
+        var ok = c.headsets.filter(function (h) { return h.state === 'ok'; }).length;
+        var talking = c.headsets.filter(function (h) { return h.speaking; }).map(function (h) { return h.name; });
+        tip = c.headsets.filter(function (h) { return h.state !== 'ok'; }).map(function (h) { return h.name + ': ' + t(CONF_STATES[h.state] || 'ConferenceJoining'); }).join('\n');
+        if (c.waiting) { txt = t('ConferenceWaiting'); cls += ' warn'; }
+        else if (!c.running) txt = t('ConferenceStarting');
+        else if (c.paused) { txt = t('ConferencePaused'); cls += ' warn'; }
+        else if (talking.length) { txt = t('ConferenceTalking', talking.join(', ')); cls += ' talk'; }
+        else txt = c.headsets.length ? t('ConferenceIn', ok, c.headsets.length) : t('ConferenceEmpty');
+      }
+      if (tx.textContent !== txt) tx.textContent = txt;
+      tx.className = cls; tx.title = tip;
+      var l = c && listens[c.path];
+      hear.hidden = !c || !c.running || c.waiting;
+      hear.classList.toggle('on', !!l);
+      hear.setAttribute('aria-pressed', l ? 'true' : 'false');
+      var ht = !l ? t('ConferenceHear') : l.blocked ? t('ListenTap') : l.status === 'starting' ? t('ListenStarting') : t('ConferenceHearing');
+      if (hear.firstChild.textContent !== ht) hear.firstChild.textContent = ht;
+    }
+  }
+
   // ---- operators: who talks to whom --------------------------------------------------------------
   // An operator is in exactly one place: the global section (talks to and hears everyone) or one group. The server
   // applies it on every talk and listen start. Each place shows the connected operators as chips; dragging a chip
@@ -840,7 +943,7 @@
       scopeId = next;
       if (scopeId) {
         if (talk) stopTalk();
-        Object.keys(listens).forEach(function (k) { if (!inScope(parseInt(k, 10))) listenStopLocal(parseInt(k, 10)); });
+        listenedHeadsets().forEach(function (id) { if (!inScope(id)) listenStopLocal(id); });
         listenTargets = {};
       }
       selected = scopeId ? { type: 'group', id: scopeId } : { type: 'all', id: 0 };
@@ -1089,13 +1192,15 @@
             : '<button type="button" class="gname" data-rename="' + g.id + '" title="' + esc(t('Rename')) + '">' + gn + '</button>') +
           '<button type="button" class="icon-btn del" data-delgroup="' + g.id + '" aria-label="' + esc(t('DeleteGroup')) + ': ' + gn + '" title="' + esc(t('DeleteGroup')) + '">&#10005;</button>' +
         '</div>' +
-        opsHtml(g.id) +
+        opsHtml(g.id) + confHtml('g' + g.id) +
         '<button type="button" class="ptt" data-target-type="group" data-target-id="' + g.id + '" aria-pressed="false"' + (members.length ? '' : ' disabled title="' + esc(t('PttEmptyGroup')) + '"') + '>' + esc(t('PttGroup', g.name)) + '</button>' +
         '<button type="button" class="listen listen-target" data-listen-target="group" data-listen-id="' + g.id + '" aria-pressed="false"' + (members.length ? '' : ' disabled') + '><span data-ltext>' + esc(t('ListenGroup', g.name)) + '</span></button>' +
+        (scopeId === g.id ? '<button type="button" class="ptt announce" data-target="all" data-announce="1" aria-pressed="false">' + esc(t('Announce')) + '</button>' : '') +
         '<div class="tiles">' + (members.length ? members.map(function (h) { return tileHtml(h, g.id, g.color); }).join('') : '<div class="empty">' + esc(t('BlockEmpty')) + '</div>') + '</div>' +
       '</section>';
     });
     $('blocks').innerHTML = html;
+    if (!$('conf-all').firstChild || force) $('conf-all').innerHTML = confHtml('all');
 
     var pool = headsets.filter(function (h) { return !assigned[h.id]; });
     $('pool-tiles').innerHTML = pool.length ? pool.map(function (h) { return tileHtml(h, 0, ''); }).join('')
@@ -1131,7 +1236,8 @@
         for (var k = 0; k < ops.length; k++) {
           var o = ops[k];
           if (isMe(o)) continue;
-          if (tg.type === 'all') { if (o.targetType === 'all') remote = true; }
+          if (tg.announce) { if (o.announce) remote = true; }
+          else if (tg.type === 'all') { if (o.targetType === 'all' && !o.announce) remote = true; }
           else if (tg.type === 'group') {
             var g = groupById(tg.id);
             if ((o.targetType === 'group' && o.targetId === tg.id) || (g && g.headsetIds.length && g.headsetIds.every(function (id) { return (o.headsetIds || []).indexOf(id) >= 0; }))) remote = true;
@@ -1143,14 +1249,15 @@
       b.classList.toggle('selected', key === selKey);
       b.setAttribute('aria-pressed', mine ? 'true' : 'false');
       var label;
-      if (tg.type === 'all') label = t(mine ? 'PttAllOn' : 'PttAll');
+      if (tg.announce) label = t(mine ? 'AnnounceOn' : 'Announce');
+      else if (tg.type === 'all') label = t(mine ? 'PttAllOn' : 'PttAll');
       else if (tg.type === 'group') { var gg = groupById(tg.id); label = gg ? t(mine ? 'PttGroupOn' : 'PttGroup', gg.name) : '?'; }
       else label = t(mine ? 'PttHeadsetOn' : (serverState.off[tg.id] ? 'PttOff' : 'PttHeadset'));
       var why = targetOff(tg);
       var empty = tg.type === 'group' && !(groupById(tg.id) && groupById(tg.id).headsetIds.length);
       // Never disable the button of the running talk: its release must still be seen.
       b.disabled = !mine && (empty || !!why);
-      b.title = empty ? t('PttEmptyGroup') : why;
+      b.title = tg.announce ? t('AnnounceTip') : empty ? t('PttEmptyGroup') : why;
       if (b.textContent !== label) b.textContent = label;
     }
 
@@ -1162,6 +1269,8 @@
     for (var ti = 0; ti < tiles.length; ti++) {
       var hid = parseInt(tiles[ti].getAttribute('data-hid'), 10);
       tiles[ti].classList.toggle('talking-remote', !!talkingHeadsets[hid]);
+      var inConf = conferenceOf(hid);
+      tiles[ti].classList.toggle('speaking', !!(inConf && inConf.speaking));
       var dot = tiles[ti].querySelector('[data-odot]');
       if (dot) {
         var on = !!online[dot.getAttribute('data-odot')];
@@ -1184,6 +1293,8 @@
         else { cls += ' on'; txt = l.blocked ? t('ListenTap') : t('ListenOn'); }
       } else if (srv) { cls += ' remote'; txt = t('ListenRemote'); }
       lbs[li].className = cls;
+      var confNow = !!conferenceOf(id2);
+      if (lbs[li].disabled !== confNow) { lbs[li].disabled = confNow; lbs[li].title = confNow ? t('ListenInConference') : ''; }
       lbs[li].setAttribute('aria-pressed', pressed);
       var tx = lbs[li].querySelector('[data-ltext]');
       if (tx && tx.textContent !== txt) tx.textContent = txt;
@@ -1207,6 +1318,7 @@
       var ltx = lts[lt].querySelector('[data-ltext]');
       if (ltx.textContent !== ltxt) ltx.textContent = ltxt;
     }
+    renderConferences();
     renderStatus();
     renderDelivery();
   }
@@ -1240,6 +1352,9 @@
   }
 
   function updateBanners() {
+    var ann = (serverState.operators || []).filter(function (o) { return o.announce; })[0];
+    $('ban-announce').hidden = !ann;
+    if (ann) $('ban-announce').textContent = t('AnnounceBanner', ann.operator, ann.targetName || '?');
     $('ban-nomic').hidden = VC.micAvailable();
     var disabled = (serverState.enabled === false) || (cfg.settings && cfg.settings.enabled === false);
     $('ban-disabled').hidden = !disabled;
@@ -1253,25 +1368,27 @@
       netError = false;
       var off = {};
       (r.data.offHeadsetIds || []).forEach(function (id) { off[id] = true; });
-      serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [], off: off };
+      serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [], conferences: r.data.conferences || [], off: off };
       if (r.data.maxTalkSec > 0) maxTalkSec = r.data.maxTalkSec;
       // a local listen whose server side ended (headset gone, scrcpy died, other operator stopped it)
-      Object.keys(listens).forEach(function (k) {
+      listenedHeadsets().forEach(function (k) {
         var l = listens[k];
         if (!l.want || l.pendingStart) return;
-        if (serverListenFor(parseInt(k, 10))) { l.missing = 0; return; }
+        if (serverListenFor(k)) { l.missing = 0; return; }
+        if (conferenceOf(k)) { listenStopLocal(k); return; }      // heard in its conference now
         // The headset app died: start again, the server then takes scrcpy.
-        if ((r.data.lostListens || []).indexOf(parseInt(k, 10)) >= 0) { listenStopLocal(parseInt(k, 10)); toggleListen(parseInt(k, 10)); return; }
+        if ((r.data.lostListens || []).indexOf(k) >= 0) { listenStopLocal(k); toggleListen(k); return; }
         l.missing = (l.missing || 0) + 1;
         if (l.missing >= 3) {
-          var h = headsetById(parseInt(k, 10));
-          listenStopLocal(parseInt(k, 10));
+          var h = headsetById(k);
+          listenStopLocal(k);
           toast(t('ListenLost', h ? h.name : ('#' + k)), true);
         }
       });
       noteOtherTalks();
       updateBanners();
       applyRegistry(r.data.registry || []);
+      syncConferences();
       updateDynamic();
     }, function (err) { netError = true; renderStatus(); throw err; });
   }
@@ -1425,6 +1542,10 @@
     if (ren) { editingGroup = parseInt(ren.getAttribute('data-rename'), 10); pendingRender = false; renderAll(true); focusEdit(); return; }
     var del = el.closest('[data-delgroup]');
     if (del) { deleteGroup(parseInt(del.getAttribute('data-delgroup'), 10)); return; }
+    var cs = el.closest('[data-conf-switch]');
+    if (cs) { switchConference(cs.getAttribute('data-conf-switch')); return; }
+    var ch = el.closest('[data-conf-hear]');
+    if (ch) { hearConference(ch.getAttribute('data-conf-hear')); return; }
     var lt = el.closest('[data-listen-target]');
     if (lt) { toggleListenTarget({ type: lt.getAttribute('data-listen-target'), id: parseInt(lt.getAttribute('data-listen-id'), 10) || 0 }); return; }
     var lb = el.closest('[data-listen]');
@@ -1496,7 +1617,8 @@
   function stopAll() {
     voice.stopLocal();
     listenTargets = {};
-    Object.keys(listens).forEach(function (k) { listenStopLocal(parseInt(k, 10)); });
+    Object.keys(listens).forEach(listenStopLocal);
+    confHear = {};
     applyHalfDuplex();
     updateDynamic();
     // The emergency stop goes out at once, and once more through the talk chain: a start still in flight
@@ -1555,6 +1677,7 @@
       voice.prepare();
       setInterval(function () { if (!talk && document.activeElement !== $('op-name')) claimOperator(opName, ''); }, 300000);   // keeps the name reserved
       remoteStart();
+      if (window.LiveEvents) window.LiveEvents.subscribe('app_kv', confNudge);
       var poll = window.VRHM && window.VRHM.poll;
       if (poll) {
         poll(pollState, { intervalMs: 1000, hiddenIntervalMs: 5000, maxBackoffMs: 8000 });

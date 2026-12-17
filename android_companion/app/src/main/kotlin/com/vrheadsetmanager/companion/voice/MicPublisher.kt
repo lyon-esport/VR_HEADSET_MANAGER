@@ -17,7 +17,7 @@ object MicPublisher {
     private const val PRE_ROLL = 2
     private const val KEEPALIVE_BLOCKS = 20
 
-    private class Run(val path: String, val gated: Boolean) {
+    private class Run(val path: String, val gated: Boolean, val format: RtspPublisher.Format) {
         val startedAt = SystemClock.elapsedRealtime()
         val gate = SpeechGate(MicCapture.BLOCK_MS)
         lateinit var mic: MicCapture
@@ -47,6 +47,15 @@ object MicPublisher {
 
         private fun send(pcm: ShortArray, index: Long) {
             sinceSent = 0
+            if (format == RtspPublisher.Format.L16) {
+                // A keepalive is silence, so the mixer knows that nobody speaks.
+                val voice = gate.isOpen || !gated
+                val b = ByteArray(pcm.size * 2)
+                if (voice) for (i in pcm.indices) { b[i * 2] = (pcm[i].toInt() shr 8).toByte(); b[i * 2 + 1] = pcm[i].toByte() }
+                rtsp.send(b, index * pcm.size, silentBefore)
+                silentBefore = !voice
+                return
+            }
             val enc = encoder ?: OpusEncoder(MicCapture.RATE, BITRATE).also { encoder = it }
             enc.encode(pcm, index * MicCapture.BLOCK_MS * 1000L) { opus, us -> encoderDelayMs = index * MicCapture.BLOCK_MS - us / 1000; rtsp.send(opus, us * 48 / 1000, silentBefore); silentBefore = false }
         }
@@ -60,21 +69,21 @@ object MicPublisher {
 
     /** Starts sending to [path] of the server, or keeps the stream that already does. Returns null, or why not. */
     @Synchronized
-    fun start(ctx: Context, path: String, rtspPort: Int, gated: Boolean): String? {
+    fun start(ctx: Context, path: String, rtspPort: Int, gated: Boolean, format: RtspPublisher.Format = RtspPublisher.Format.OPUS): String? {
         if (!VoiceManager.isEnabled(ctx)) return "push to talk is off on this headset"
         if (!hasPermission(ctx)) return "microphone permission missing"
         val host = VoiceManager.reportHost(ctx) ?: return "no VRHM server host known"
-        run?.let { if (it.path == path && it.gated == gated && it.mic.isRunning) return null }
+        run?.let { if (it.path == path && it.gated == gated && it.format == format && it.mic.isRunning) return null }
         stop("replaced")
         com.vrheadsetmanager.companion.CompanionService.microphoneInUse(true)
-        val r = Run(path, gated)
+        val r = Run(path, gated, format)
         r.mic = MicCapture(ctx.applicationContext) { pcm, _ -> r.onBlock(pcm) }
-        r.rtsp = RtspPublisher(VoicePaths.buildUrl(host, rtspPort, path)) { why -> Thread { stop("server lost: $why", r) }.start() }
+        r.rtsp = RtspPublisher(VoicePaths.buildUrl(host, rtspPort, path), format) { why -> Thread { stop("server lost: $why", r) }.start() }
         run = r
         lastEnd = ""
         r.rtsp.start()
         r.mic.start()
-        Log.i(TAG, "microphone -> $path${if (gated) " (speech only)" else ""}")
+        Log.i(TAG, "microphone -> $path${if (gated) " (speech only)" else ""} ${format.name}")
         return null
     }
 
@@ -101,7 +110,7 @@ object MicPublisher {
     fun status(ctx: Context): Map<String, Any?> {
         val r = run ?: return mapOf("active" to false, "permission" to hasPermission(ctx), "lastEnd" to lastEnd)
         return linkedMapOf(
-            "active" to r.mic.isRunning, "permission" to true, "path" to r.path, "connected" to r.rtsp.connected,
+            "active" to r.mic.isRunning, "permission" to true, "path" to r.path, "codec" to r.format.name.lowercase(), "speechOnly" to r.gated, "connected" to r.rtsp.connected,
             "blocks" to r.blocks, "packets" to r.rtsp.sent, "dropped" to r.rtsp.dropped,
             "levelDb" to Math.round(r.mic.levelDb), "floorDb" to Math.round(r.gate.floorDb), "speaking" to r.gate.isOpen,
             // Nothing but zeros = Android gives no sound, whatever it says in "silenced".

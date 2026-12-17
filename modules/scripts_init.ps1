@@ -265,6 +265,10 @@ if (Get-Command Initialize-Database -ErrorAction SilentlyContinue) {
             try { Set-DbKeyValue -Key 'usb_devices' -Value '[]' }
             catch { Write-Log ("Could not clear the published USB device set: " + $_.Exception.Message) -Level WARNING }
 
+            # A conference opens the microphones of the players: never by itself at a start.
+            try { [void](Clear-VoiceConference); Remove-DbKeyValue -Key 'voice_conference_live' }
+            catch { Write-Log ("Could not clear the voice conferences: " + $_.Exception.Message) -Level WARNING }
+
             # Same for the published ADB-over-TLS endpoints (ADR-0034): the TLS port changes at every
             # adbd restart, so a port from the previous run is never trusted; discovery republishes.
             try { Set-DbKeyValue -Key 'adb_tls_endpoints' -Value '[]' }
@@ -547,6 +551,7 @@ function Invoke-AppShutdown {
     try { Stop-AdbServer }            catch { }
 
 
+    try { Stop-VoiceConferenceHost } catch { }
     try { Stop-WebServer    } catch { }
     try { Stop-MdnsResponder } catch { }
     try { Stop-MediaMtx    } catch { }

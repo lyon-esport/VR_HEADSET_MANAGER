@@ -11,6 +11,7 @@
       body fields, partial failure, recorded state, previous target stopped on a switch,
       disabled setting, stale operator entries.
     - ConvertFrom-VoiceDeviceList on both ffmpeg dshow output styles.
+    - Announcement, conference plan and member state, mixer code (compiled; no network).
     - Invoke-CompanionPostMany against a real local HTTP listener: success, HTTP 500, token
       header, unreachable host, timeout. SKIPPED when the listener cannot be opened.
     The database-backed groups are covered by scripts\dbTests\Test-DbVoice.ps1
@@ -24,6 +25,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'modules\utils.ps1')
 . (Join-Path $root 'modules\companion_api.ps1')
 . (Join-Path $root 'modules\voice_ptt.ps1')
+. (Join-Path $root 'modules\voice_conference.ps1')
 
 $script:fails = 0
 $script:count = 0
@@ -102,6 +104,57 @@ Set-Item -Path function:Send-VoiceCompanion -Value $realPost
 $r = Start-VoicePtt -Operator 'manu' -TargetType all
 Assert-Case 'stop during a start: the next start works' ($r.Ok -and @((Get-VoiceState).Operators).Count -eq 1)
 [void](Stop-VoicePtt -Operator 'manu')
+
+# ------------------------------------------------------------------ announcement
+Reset-Fakes
+$r = Start-VoicePtt -Operator 'manu' -TargetType all -Announce
+$b = $script:calls[0].Body
+Assert-Case 'announce: alone on the headset, with chime and a minimum volume' ($r.Ok -and $b.exclusive -and $b.chime -and [int]$b.minVolumePct -ge 80)
+Assert-Case 'announce: shown in the state' ([bool]@((Get-VoiceState).Operators)[0].Announce)
+$ops = (Get-VoiceStateData).operators
+Assert-Case 'announce: silences the conferences it reaches, not the others' ((Test-VoiceAnnouncement -Operators $ops -HeadsetIds 2) -and -not (Test-VoiceAnnouncement -Operators $ops -HeadsetIds 77) -and -not (Test-VoiceAnnouncement))
+[void](Stop-VoicePtt -Operator 'manu')
+Assert-Case 'announce: over at the release' (-not (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2))
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+Assert-Case 'announce: a normal talk is not one' (-not $script:calls[$script:calls.Count - 1].Body.exclusive -and -not (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2))
+[void](Stop-VoicePtt -Operator 'manu')
+[void](Send-VoiceRemotePtt -Operator 'manu' -Action down -HoldId 'announce-1' -TargetType all -Announce)
+Assert-Case 'announce: the Stream Deck key reaches the Talk page as an announcement' ([bool]@((Get-VoiceRemotePtt -Operator 'manu').Commands)[0].Announce)
+
+# ------------------------------------------------------------------ conference
+Reset-Fakes
+$groups = @([PSCustomObject]@{ Id = 2; Name = 'B'; HeadsetIds = @(2, 4) }, [PSCustomObject]@{ Id = 1; Name = 'A'; HeadsetIds = @(1, 2) })
+$rows = @(1, 2, 4 | ForEach-Object { @{ Id = $_; Name = "Q$_"; Ip = "10.0.0.$_" } })
+function Format-Plan($Plan) { return (@($Plan | Where-Object { $_ } | ForEach-Object { '{0}:{1}' -f $_.Key, (@($_.Rows | ForEach-Object { $_.Id }) -join ',') }) -join ' ') }
+Assert-Case 'conference: a headset in two groups joins the first one' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1', 'g2' -Groups $groups -Rows $rows)) -eq 'g1:1,2 g2:4')
+Assert-Case 'conference: the one of everybody wins' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1', 'all' -Groups $groups -Rows $rows)) -eq 'all:1,2,4')
+Assert-Case 'conference: push to talk off stays out' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1' -Groups $groups -Rows $rows -OffIds 2)) -eq 'g1:1')
+Assert-Case 'conference: nothing wanted, a deleted group' ((Format-Plan (Resolve-VoiceConferencePlan -Groups $groups -Rows $rows)) -eq '' -and (Format-Plan (Resolve-VoiceConferencePlan -Wish 'g9' -Groups $groups -Rows $rows)) -eq '')
+$mic = [PSCustomObject]@{ active = $true; path = 'mic/q1'; codec = 'l16'; connected = $true; silenced = $false }
+$play = [PSCustomObject]@{ path = 'conf/g1/h1'; state = 'PLAYING' }
+function Get-Need($Version, $Sessions, $Mic, $Enabled = $true) {
+    $n = Get-VoiceConferenceNeed -PlayPath 'conf/g1/h1' -MicPath 'mic/q1' -Status ([PSCustomObject]@{ version = $Version; enabled = $Enabled; sessions = $Sessions; mic = $Mic })
+    return ('{0} {1} {2}' -f $n.State, $n.Play, $n.Mic)
+}
+Assert-Case 'conference need: no answer' ((Get-VoiceConferenceNeed -Status $null -PlayPath 'a' -MicPath 'b').State -eq 'offline')
+Assert-Case 'conference need: old app, switched off' ((Get-Need '1.7.1' @() $null) -eq 'old False False' -and (Get-Need '1.8.0' @() $null $false) -eq 'off False False')
+Assert-Case 'conference need: everything to send, then nothing' ((Get-Need '1.8.0' @() $null) -eq 'joining True True' -and (Get-Need '1.8.0' @($play) $mic) -eq 'ok False False')
+Assert-Case 'conference need: a Listen microphone (other codec) is replaced' ((Get-Need '1.8.0' @($play) ([PSCustomObject]@{ active = $true; path = 'mic/q1'; codec = 'opus'; connected = $true })) -eq 'joining False True')
+Set-DbKeyValue -Key 'voice_conferences' -Value @{ g1 = @{ by = 'x'; at = '' }; nonsense = @{ by = 'x' } }
+Assert-Case 'conference: only valid keys are read, and listed before the mixer runs' ((Get-VoiceConferenceWish).Count -eq 1 -and @(Get-VoiceConference)[0].Key -eq 'g1' -and -not @(Get-VoiceConference)[0].Running -and -not (Test-VoiceConferenceMember -HeadsetId 1))
+Assert-Case 'conference: STOP ALL ends it' ((Clear-VoiceConference) -eq 1 -and (Get-VoiceConferenceWish).Count -eq 0)
+
+# The mixer code: it compiles, G.722 halves the sample rate (2 samples a byte), one voice on two microphones is recognised.
+Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $root 'modules\voice\voice_mixer.cs') -Raw -Encoding UTF8)
+$pcm = New-Object 'float[]' 320
+$g722 = New-Object 'byte[]' 400
+Assert-Case 'mixer: 20 ms are 160 bytes of G.722' ((New-Object VrhmG722Encoder).Encode($pcm, $g722) -eq 160)
+$rnd = New-Object System.Random 5
+$a = New-Object 'float[]' ([VrhmVoiceMatch]::Window + 2 * [VrhmVoiceMatch]::MaxLag); $b2 = New-Object 'float[]' $a.Length; $c2 = New-Object 'float[]' $a.Length
+for ($i = 0; $i -lt $a.Length; $i++) { $a[$i] = [float]($rnd.NextDouble() - 0.5); $c2[$i] = [float]($rnd.NextDouble() - 0.5); if ($i -ge 700) { $b2[$i] = 0.2 * $a[$i - 700] } }
+$lag = 0
+$same = [VrhmVoiceMatch]::Peak($a, $b2, [ref]$lag); $other = [VrhmVoiceMatch]::Peak($a, $c2, [ref]$lag)
+Assert-Case 'mixer: one voice heard by two microphones is recognised' ($same -gt [VrhmVoiceMatch]::Same -and $other -lt [VrhmVoiceMatch]::Same) ("same {0:n1}, other {1:n1}" -f $same, $other)
 
 # ------------------------------------------------------------------ operator scopes and listen targets
 Reset-Fakes

@@ -63,6 +63,7 @@ $script:VoiceOperatorNames       = @('God', 'Zeus', 'Odin', 'Thor', 'Athena', 'A
     'The Master', 'The Architect', 'The Oracle', 'The Narrator', 'The Wizard', 'The Boss', 'The Chosen One', 'The Puppet Master', 'The Voice',
     'Big Boss', 'Game Master', 'Dungeon Master', 'Grand Master', 'Supreme Leader', 'Overlord', 'Captain', 'Commander', 'Admiral',
     'Mission Control', 'Ground Control', 'Control Tower', 'Voice From Above', 'Guardian Angel', 'Deus Ex Machina', 'Final Boss', 'Morpheus')
+$script:VoiceAnnounceMinVolPct   = 80              # an announcement is never quieter than this on the headset
 $script:VoiceDeliveryDown        = @{}             # headset id -> time before which it is not asked again (this process)
 
 # Defaults of the PTT.* settings, used when a process never ran Get-Config (the loader already
@@ -78,6 +79,7 @@ $script:VoiceSettingDefaults = @{
     latch_mode               = $false
     headset_mic_source       = 'auto'
     near_voice_reduction     = $true
+    conference_max_speakers  = 4
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -148,6 +150,7 @@ function Get-VoiceSettings {
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
         headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
         nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
+        conferenceMaxSpeakers = [int](Get-VoiceSetting -Name 'conference_max_speakers')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
         transport             = [string](Get-VoiceSetting -Name 'transport')
         jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
@@ -205,7 +208,7 @@ function ConvertTo-VoiceTalkPath {
 
 # Profiles of the operators and what each may do ('*' = everything). Every profile may do everything for now:
 # limiting one is a matter of listing its actions here. Actions: operators.move, groups.edit, headsets.switch,
-# talk, listen. Stopping a voice is never refused.
+# talk, announce, listen, conference.switch. Stopping a voice is never refused.
 $script:VoiceRoleDefault = 'operator'
 $script:VoiceRoles = @{ admin = @('*'); operator = @('*') }
 
@@ -546,6 +549,7 @@ function Remove-VoiceGroup {
         $cur = @(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $Id }) | Select-Object -First 1
         if (-not $cur) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') } }
         Invoke-DbNonQuery -Name 'voice_groups.delete' -Parameters @{ id = $Id } | Out-Null
+        [void](Set-VoiceConference -Type group -Id $Id -On $false -By 'group deleted')
         Write-Log ("Voice group '{0}' deleted" -f $cur.name) -Level INFO
         return @{ Ok = $true; Error = '' }
     } catch {
@@ -943,7 +947,7 @@ function Get-VoiceState {
             [PSCustomObject]@{
                 Operator = [string]$e.operator; Path = [string]$e.path
                 TargetType = [string]$e.targetType; TargetId = [int]$e.targetId; TargetName = [string]$e.targetName
-                HeadsetIds = @(@($e.headsetIds) | ForEach-Object { [int]$_ })
+                HeadsetIds = @(@($e.headsetIds) | ForEach-Object { [int]$_ }); Announce = [bool]$e['announce']
                 StartedAt = [string]$e.startedAt; ElapsedSec = (Get-VoiceAgeSec -Stamp ([string]$e.startedAt))
             }
         })
@@ -1252,7 +1256,8 @@ function Start-VoicePtt {
         [string]$Operator = $script:VoiceOperatorDefault,
         [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
         [int]$TargetId = 0,
-        [string]$VoiceId = ''
+        [string]$VoiceId = '',
+        [switch]$Announce
     )
     $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
     $startTicks = [datetime]::UtcNow.Ticks
@@ -1302,6 +1307,10 @@ function Start-VoicePtt {
             allowCapture = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
             jitterMs     = [int](Get-VoiceSetting -Name 'jitter_ms')
         }
+        if ($Announce) {
+            # The headset silences every other voice while an exclusive one plays.
+            $body.exclusive = $true; $body.chime = $true; $body.minVolumePct = [Math]::Max($script:VoiceAnnounceMinVolPct, $body.minVolumePct)
+        }
         $raw = Send-VoiceCompanion -Rows $rows -Path '/voice/play' -Body $body
         $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
         $reached = @($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId })
@@ -1309,7 +1318,7 @@ function Start-VoicePtt {
         if ($reached.Count -gt 0) {
             $entry = @{
                 operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
-                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText)
+                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText); announce = [bool]$Announce
             }
             # A stop of this operator that arrived during the start (page closed right after a tap) wins too.
             $fence = @{ Fenced = $false; Stopped = $false }
@@ -1332,7 +1341,7 @@ function Start-VoicePtt {
             }
         }
         $failed = @($results | Where-Object { -not $_.ok })
-        Write-Log ("Voice: talk '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count) -Level $(if ($failed.Count) { 'WARNING' } else { 'INFO' })
+        Write-Log ("Voice: {4} '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count, $(if ($Announce) { 'announcement' } else { 'talk' })) -Level $(if ($failed.Count) { 'WARNING' } else { 'INFO' })
         $err = ''
         if ($reached.Count -eq 0) { $err = (Get-VoiceStartError -Results $results -Raw $raw) }
         return @{ Ok = ($reached.Count -gt 0); Disabled = $false; Path = $path; Results = $results; Skipped = @($skipped | ForEach-Object { $_.Name }); Error = $err }
@@ -1416,6 +1425,7 @@ function Stop-VoicePtt {
 function Stop-VoiceAll {
     try {
         Edit-VoiceState -Edit { param($s) $s.epoch = [int]$s.epoch + 1; $s.operators.Clear() }
+        [void](Clear-VoiceConference)
         $rows = @(Resolve-VoiceTarget -Type all)
         $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = '*' }) -Rows $rows)
         $state = Get-VoiceStateData
@@ -1440,7 +1450,7 @@ function Stop-VoiceAll {
 # heartbeat with that holdId while the key is held and ends with an 'up' with the same holdId. The
 # page only stops the talk whose holdId matches and drops it when the heartbeat stops, so a lost
 # 'up' or a dead control cannot leave a microphone open. The queue lives in app_kv
-# 'voice_remote_ptt': { seq; cmds:[{ seq; path; action; holdId; targetType; targetId; atMs }];
+# 'voice_remote_ptt': { seq; cmds:[{ seq; path; action; holdId; targetType; targetId; announce; atMs }];
 # pages:{ <path>:{ <pageId>: lastSeenMs } } }. The write moves the app_kv counter (SSE nudge).
 # seq is a millisecond clock kept strictly increasing. A heartbeat replaces the previous heartbeat
 # of the same holdId; the queue is capped per operator path and evicts heartbeats first, then
@@ -1458,7 +1468,7 @@ function Read-VoiceRemoteDoc {
     foreach ($c in @($raw.cmds)) {
         if ($null -eq $c) { continue }
         if (($NowMs - [long]$c.atMs) -gt ([long]$script:VoiceRemoteMaxAgeSec * 1000)) { continue }
-        $doc.Cmds.Add([ordered]@{ seq = [long]$c.seq; path = [string]$c.path; action = [string]$c.action; holdId = [string]$c.holdId; targetType = [string]$c.targetType; targetId = [int]$c.targetId; atMs = [long]$c.atMs })
+        $doc.Cmds.Add([ordered]@{ seq = [long]$c.seq; path = [string]$c.path; action = [string]$c.action; holdId = [string]$c.holdId; targetType = [string]$c.targetType; targetId = [int]$c.targetId; announce = [bool]$c.announce; atMs = [long]$c.atMs })
     }
     $pp = $raw.PSObject.Properties['pages']
     if ($pp -and $pp.Value) {
@@ -1482,7 +1492,8 @@ function Save-VoiceRemoteDoc {
 # Queues a remote command for the Talk page open under an operator name. -Action down starts
 # (needs -TargetType/-TargetId, refused while push to talk is disabled), hold is the heartbeat of
 # a held key, up ends it (always queued). -HoldId (8 to 64 letters, digits or dashes) identifies
-# the key press. Returns @{ Ok; Disabled; Seq; Path; Error }.
+# the key press. -Announce: the talk is an announcement (only this operator is heard).
+# Returns @{ Ok; Disabled; Seq; Path; Error }.
 # Example: Send-VoiceRemotePtt -Operator 'manu' -Action down -HoldId 'k1-abcdef12' -TargetType group -TargetId 2
 function Send-VoiceRemotePtt {
     param(
@@ -1490,7 +1501,8 @@ function Send-VoiceRemotePtt {
         [Parameter(Mandatory)][ValidateSet('down', 'up', 'hold')][string]$Action,
         [string]$HoldId = '',
         [ValidateSet('headset', 'group', 'all')][string]$TargetType = 'all',
-        [int]$TargetId = 0
+        [int]$TargetId = 0,
+        [switch]$Announce
     )
     $path = ConvertTo-VoiceOperatorPath -Operator $Operator
     if ([string]::IsNullOrWhiteSpace($Operator)) {
@@ -1504,7 +1516,7 @@ function Send-VoiceRemotePtt {
     }
     try {
         $box = @{ Seq = [long]0 }
-        $remotePath = $path; $remoteAction = $Action; $remoteHold = $HoldId; $remoteType = $TargetType; $remoteId = [int]$TargetId; $remoteBox = $box
+        $remotePath = $path; $remoteAction = $Action; $remoteHold = $HoldId; $remoteType = $TargetType; $remoteId = [int]$TargetId; $remoteAnnounce = [bool]$Announce; $remoteBox = $box
         $remoteKeep = [int]$script:VoiceRemoteKeep
         Invoke-DbTransaction -Script {
             $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -1515,7 +1527,7 @@ function Send-VoiceRemotePtt {
                 }
             }
             $newSeq = [Math]::Max($doc.Seq + 1, $nowMs)
-            $doc.Cmds.Add([ordered]@{ seq = $newSeq; path = $remotePath; action = $remoteAction; holdId = $remoteHold; targetType = $remoteType; targetId = $remoteId; atMs = $nowMs })
+            $doc.Cmds.Add([ordered]@{ seq = $newSeq; path = $remotePath; action = $remoteAction; holdId = $remoteHold; targetType = $remoteType; targetId = $remoteId; announce = $remoteAnnounce; atMs = $nowMs })
             # Per operator cap: heartbeats go first, then key downs, an 'up' only when nothing else is left.
             foreach ($victim in @('hold', 'down', 'up')) {
                 while (@($doc.Cmds | Where-Object { $_.path -eq $remotePath }).Count -gt $remoteKeep) {
@@ -1572,7 +1584,7 @@ function Get-VoiceRemotePtt {
         }
         if ($doc.Pages.ContainsKey($path)) { $result.Pages = @($doc.Pages[$path].Keys | Sort-Object { [string]$_ } -CaseSensitive) }
         $result.Commands = @($doc.Cmds | Where-Object { [string]$_.path -eq $path -and [long]$_.seq -gt $AfterSeq } | Sort-Object { [long]$_.seq } | ForEach-Object {
-            @{ Seq = [long]$_.seq; Action = [string]$_.action; HoldId = [string]$_.holdId; TargetType = [string]$_.targetType; TargetId = [int]$_.targetId; AgeMs = [int][Math]::Max(0, [Math]::Min(2000000000, $nowMs - [long]$_.atMs)) }
+            @{ Seq = [long]$_.seq; Action = [string]$_.action; HoldId = [string]$_.holdId; TargetType = [string]$_.targetType; TargetId = [int]$_.targetId; Announce = [bool]$_.announce; AgeMs = [int][Math]::Max(0, [Math]::Min(2000000000, $nowMs - [long]$_.atMs)) }
         })
     } catch {
         Write-Log ("Get-VoiceRemotePtt failed: {0}" -f $_.Exception.Message) -Level WARNING
@@ -1833,6 +1845,7 @@ function Open-VoiceListen {
     }
     $avail = Get-ExternalStreamAvailability
     if (-not $avail.Available) { return (& $fail (Get-VoiceMediaMtxError -Reason $avail.Reason)) }
+    if (Test-VoiceConferenceMember -HeadsetId $HeadsetId) { return (& $fail (Get-VoiceText -Key 'ListenInConference' -Fallback 'This headset is in a conference: you hear it there.')) }
     $row = Get-HeadsetDiagTarget -Id $HeadsetId
     if (-not $row) { return (& $fail (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.')) }
     $display = Convert-Displayname -displayName ([string]$row.Name)
@@ -2017,13 +2030,13 @@ function Save-VoiceListenEntry {
 # when a stop did not reach it. Never throws. Example: Test-VoiceMicWanted -HeadsetId 10
 function Test-VoiceMicWanted {
     param([Parameter(Mandatory)][int]$HeadsetId)
-    try { $e = (Get-VoiceStateData).listens[[string]$HeadsetId]; return [bool]($e -and ([string]$e['state'] -eq 'starting' -or [string]$e['source'] -eq 'companion')) } catch { return $true }
+    try { if (Test-VoiceConferenceMember -HeadsetId $HeadsetId) { return $true }; $e = (Get-VoiceStateData).listens[[string]$HeadsetId]; return [bool]($e -and ([string]$e['state'] -eq 'starting' -or [string]$e['source'] -eq 'companion')) } catch { return $true }
 }
 
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'conference_max_speakers')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000
