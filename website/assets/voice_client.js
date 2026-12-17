@@ -10,6 +10,8 @@
  * - The voice goes through voice_guard.js (loop protection) before it is sent. When the operator hears their own
  *   voice come back, voice_near.js finds the headset next to them and lowers the voice there only.
  * - start / stop requests are sent in order; a start answered after the release is stopped again.
+ * - source 'call' = phone call: it is renewed every minute (a headset ends a talk after 10 minutes by itself) and
+ *   ends here when it was ended on the server (STOP ALL of another operator).
  *
  * VoiceClient.create(hooks) -> client. hooks: t(key,...), toast(msg,isErr), cfg() (GET /api/voice/config answer),
  * operator() (name), onTalk(), onConn(), onLevel(level 0..1, silentWarning), onDelivery(), onGuard(state);
@@ -22,6 +24,7 @@
   var SIGNAL_TIMEOUT_MS = 6000;
   var MIC_SILENT_RMS = 0.01;          // below this RMS (about -40 dBFS) the microphone counts as silent
   var MIC_SILENT_WARN_MS = 2500;      // talking with a silent microphone this long shows the warning
+  var CALL_RENEW_MS = 60000, CALL_GONE_POLLS = 6;
   var DELIVERY_POLL_MS = 500, HEARD_HOLD_MS = 1500;   // a pause between words is not "not heard"
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -505,6 +508,15 @@
       });
     }
 
+    // The call goes on: the server tells the headsets again, without the chime. Never starts a talk that was stopped.
+    function renewCall(mine) {
+      mine.renewedAt = Date.now();
+      var b = body(mine.target, { renew: true });
+      chain = chain.then(function () { return vc.talk === mine ? api('POST', '/api/voice/ptt/start', b, 8000) : null; })
+        .then(function (r) { if (r && r.data && r.data.gone) callGone(mine); }).catch(function () {});
+    }
+    function callGone(mine) { if (vc.talk === mine) { endLocal(); call('toast', t('CallEnded'), true); } }
+
     // Starts talking: opens the microphone and tells the server at the same time. The first time, the browser
     // asks for the microphone first; the headsets are only called once it is allowed and the talk still wanted.
     vc.start = function (target, source) {
@@ -554,13 +566,17 @@
     function deliveryTick() {
       delivery.timer = 0;
       if (!vc.talk) { deliveryClear(); return; }
+      var cur = vc.talk, isCall = cur.source === 'call';
+      if (isCall && cur.seen && Date.now() - (cur.renewedAt || cur.pressedAt) > CALL_RENEW_MS) renewCall(cur);
       if (!delivery.busy) {
         delivery.busy = true;
         api('GET', '/api/voice/delivery?operator=' + encodeURIComponent(hooks.operator()) + '&voiceId=' + vc.voiceId, undefined, 3000).then(function (r) {
           delivery.busy = false;
           if (!vc.talk) { deliveryClear(); return; }
           var d = r.data || {};
-          if (!r.ok || !d.ok || !d.active) return;
+          if (!r.ok || !d.ok) return;
+          if (!d.active) { if (isCall && cur.seen && ++cur.gone >= CALL_GONE_POLLS) callGone(cur); return; }
+          cur.seen = true; cur.gone = 0;
           var by = {}, now = Date.now();
           (d.headsets || []).forEach(function (h) {
             if (h.status === 'heard') delivery.heardAt[h.headsetId] = now;

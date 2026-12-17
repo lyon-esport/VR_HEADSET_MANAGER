@@ -12,6 +12,7 @@
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
   <script src="assets/accessories.js"></script>
+  <script src="assets/call_mode.js"></script>
   <script src="assets/ptt_button.js"></script>
   <style>
     /* --------- Configuration --------------------------------------------------------------------------------------------------------------------------------------------------------------------- */
@@ -690,6 +691,8 @@
       <button class="actions-btn" id="talk-toggle" type="button" hidden style="display:none">
         <span class="topbar-btn-label">Talk</span>
       </button>
+      <!-- Walkie-talkie or phone call (assets/call_mode.js) -->
+      <div class="small" id="call-mode" hidden></div>
       <button class="actions-btn" id="hidetopbar-toggle" title="Hide status bar (wall view: keeps the current filter, fills the window)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><line x1="3" y1="3" x2="21" y2="21"/>
@@ -1400,7 +1403,7 @@
     // ------ Haptic accessory chips (shared helper: assets/accessories.js) ------------------------------------------------
     // innerHTML is only rewritten when the markup changed, so a 5 s poll does not churn the DOM.
     // Push to talk button of each tile: shown while the server says a talk to that headset can work.
-    PttButton.bindToggle(document.getElementById('talk-toggle'));
+    PttButton.bindToggle(document.getElementById('talk-toggle'), document.getElementById('call-mode'));
     function updatePttButtons() {
       document.querySelectorAll('[data-ptt-cell]').forEach(function(el) {
         var st = headsetStatus[el.dataset.pttCell];

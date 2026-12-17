@@ -4,27 +4,27 @@
  * loaded once, and one voice client is shared by every button of the page.
  *
  *   PttButton.update(button, headsetId, ready)    // on every status poll
- *   PttButton.bindToggle(toggleButton)            // button that shows or hides the talk buttons of the page
+ *   PttButton.bindToggle(toggleButton, modeEl)    // button that shows or hides the talk buttons of the page,
+ *                                                 // and the walkie-talkie / phone call switch (call_mode.js)
  *
- * The talk goes both ways: while the operator talks, the microphone of that headset plays here, and it stays on
- * until the player has been quiet for PTT.answer_tail_sec after the release (a green "Listening" button).
+ * The talk goes both ways: while the operator talks, the microphone of that headset plays here. Walkie-talkie: hold
+ * to talk; the player stays on until they have been quiet for PTT.answer_tail_sec after the release (a green
+ * "Listening" button). Phone call: press once, both hear each other until "Hang up".
  *
  * ready = the ptt_ready field of /api/headsets-status and /api/headset-status. The button is hidden while it is
- * false (a running talk keeps it until it ends). Hold to talk, or press once to start and once more to stop when
- * the latch mode is on in the configuration. Colours: amber = opening, red = on air, then the dot turns green
+ * false (a running talk keeps it until it ends).
+ * Colours: amber = opening, red = on air, then the dot turns green
  * when the headset really plays the voice and stays red when it does not.
  * Without a microphone API (plain HTTP page on another device) the button opens the Talk page, which leads to HTTPS.
  */
 (function () {
   'use strict';
-  var ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/>' +
-    '<line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/></svg>';
+  var CM = window.CallMode, ICON = CM.ICON.walkie;
   var CSS = '.ptt-btn{display:inline-flex;align-items:center;gap:6px;min-width:44px;min-height:36px;padding:4px 14px;border-radius:999px;' +
     'border:1px solid rgba(255,255,255,0.35);background:rgba(0,0,0,0.65);color:#fff;font:700 14px system-ui,-apple-system,"Segoe UI",sans-serif;' +
     'cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none;white-space:nowrap}' +
     '.ptt-btn[hidden]{display:none!important}.ptt-btn svg{width:18px;height:18px;flex:none}' +
-    '.ptt-btn:hover{border-color:#3b82f6}.ptt-btn:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}' +
+    '.ptt-btn .ptt-ico{display:flex}.ptt-btn.call{background:#15803d;border-color:#86efac}.ptt-btn:hover{border-color:#3b82f6}.ptt-btn:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}' +
     '.ptt-btn .ptt-dot{display:none;width:10px;height:10px;border-radius:50%;background:#fff;flex:none}' +
     '.ptt-btn.wait{background:#b45309;border-color:#f59e0b}.ptt-btn.air{background:#dc2626;border-color:#fca5a5}' +
     '.ptt-btn.hear{background:#15803d;border-color:#86efac}.ptt-btn .ptt-ear{display:none;width:34px;height:6px;border-radius:3px;background:rgba(0,0,0,0.45);overflow:hidden;flex:none}' +
@@ -33,7 +33,8 @@
     '#ptt-btn-toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%);z-index:10001;max-width:90vw;padding:10px 18px;border-radius:8px;background:#222;border:1px solid #ef4444;color:#eee;font:14px system-ui,sans-serif}';
   var EN = {
     PttToggleHide: 'Hide the talk buttons', PttToggleShow: 'Show the talk buttons',
-    PttHeadset: 'Talk', OnAir: 'ON AIR', PttButtonHold: 'Hold to talk to this headset', PttButtonLatch: 'Press to talk to this headset, press again to stop',
+    PttHeadset: 'Talk', OnAir: 'ON AIR', PttButtonHold: 'Hold to talk to this headset', PttCall: 'Call', PttCalling: 'Calling...', PttHangUp: 'Hang up',
+    PttButtonCall: 'Call this headset: you hear each other until you hang up', PttButtonHangUp: 'End the call', CallEnded: 'The call was ended.',
     PttHearing: 'Listening', PttHearingTip: 'You hear the player. It stops by itself a few seconds after the last word. Press to talk again.', PttNoAnswer: 'You cannot hear this player: {0}',
     LoopWarn: 'Audio loop: move the microphone away from the headset.'
   };
@@ -53,7 +54,8 @@
     toastTimer = setTimeout(function () { el.style.display = 'none'; }, 5000);
   }
   function micAvailable() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia); }
-  function latch() { var v = null; try { v = localStorage.getItem('vrhm-talk-latch'); } catch (e) {} return v === null ? !!(cfg.settings && cfg.settings.latchMode) : v === '1'; }
+  function phone() { return CM.get() === 'phone'; }
+  function onCall() { return !!(voice && voice.talk && voice.talk.source === 'call'); }
 
   // Loads the voice client, the configuration and the operator name, once.
   function load() {
@@ -68,10 +70,10 @@
       opName = VC.storedName();
       return Promise.all([VC.api('GET', '/api/voice/config'), VC.claimName(opName, '')]);
     }).then(function (r) {
-      cfg = r[0].data || {}; texts = cfg.texts || {}; opName = r[1].name;
+      cfg = r[0].data || {}; texts = cfg.texts || {}; CM.configure(cfg.settings); opName = r[1].name;
       voice = VC.create({
         t: t, toast: toast, cfg: function () { return cfg; }, operator: function () { return opName; },
-        onTalk: function () { answerSync(); renderAll(); }, onConn: renderAll, onDelivery: renderAll,
+        onTalk: function () { answerSync(); renderAll(); }, onConn: renderAll, onDelivery: function () { callGuard(); renderAll(); },
         onGuard: function (s) { if (s.active && voice.talk && !voice.talk.warned) { voice.talk.warned = true; toast(t('LoopWarn')); } },
         idleCloseMs: 300000
       });
@@ -83,12 +85,14 @@
   }
 
   // ---- the way back: microphone of the headset talked to ----------------------------------------
-  // answer = {id, play, owned (this page started the Listen on the server), until, since, timer}
+  // answer = {id, play, owned (this page started the Listen on the server), call, until, since, timer}
+  var CALL_SILENT_MS = 10000, CALL_RETRY_MS = 10000, answerFailed = false;
   var answer = null, ANSWER_MAX_MS = 30000, ANSWER_VOICE = 0.3;      // 0.3 = -42 dB: the player speaks
   function tailMs() { var s = (cfg.settings || {}).answerTailSec; return 1000 * (s == null ? 5 : s); }
   function answerSync() {
     var tg = voice.talk && voice.talk.target;
-    if (tg && tg.type === 'headset') { if (!answer || answer.id !== tg.id) { answerClose(); answerOpen(tg.id); } answer.until = 0; }
+    if (tg && tg.type === 'headset') { if (!answer || answer.id !== tg.id) { answerClose(); answerOpen(tg.id); } answer.until = 0; answer.call = onCall(); }
+    else if (answer && answer.call) answerClose();            // hung up: nothing more is heard
     else if (answer && !answer.until) { answer.since = Date.now(); answer.until = answer.since + tailMs(); }
   }
   function answerOpen(id) {
@@ -96,6 +100,8 @@
     VC.api('GET', '/api/voice/state', undefined, 4000).then(function (r) {
       var on = ((r.data || {}).listens || []).filter(function (l) { return l.headsetId === id && l.micPath && l.state === 'active'; })[0];
       if (on) return on.micPath;
+      var conf = ((r.data || {}).conferences || []).filter(function (c) { return !c.waiting && c.path && (c.headsets || []).some(function (h) { return h.id === id && h.state === 'ok'; }); })[0];
+      if (conf) return conf.path;                          // in a conference: the player is heard there
       if (a !== answer) return '';
       a.owned = true;
       return VC.api('POST', '/api/voice/listen', { headsetId: id, on: true, operator: opName }, 40000).then(function (r2) {
@@ -106,7 +112,27 @@
     }).then(function (path) {
       if (a !== answer) { answerRelease(a); return; }      // closed while it was starting
       if (path) a.play = VC.playMic(path, { cfg: function () { return cfg; }, reference: voice.output });
-    }).catch(function (e) { if (a === answer) { toast(t('PttNoAnswer', e.message || '?')); answerClose(); renderAll(); } });
+    }).catch(function (e) {
+      if (a !== answer) return;
+      if (!answerFailed || !a.call) toast(t('PttNoAnswer', e.message || '?'));
+      answerFailed = true;
+      answerClose(); renderAll();
+      if (a.call) setTimeout(function () { if (!answer && onCall()) { answerSync(); renderAll(); } }, CALL_RETRY_MS);
+    });
+  }
+  // A call has no release that ends it: look after the voice of the player and after the button.
+  var noButtonSince = 0;
+  function callGuard() {
+    if (!onCall()) { noButtonSince = 0; answerFailed = false; return; }
+    var now = Date.now(), a = answer, id = voice.talk.target.id;
+    if (a && a.play) {                                        // the stream ended (app or capture restarted): ask for it again
+      if (a.play.playing()) { a.silentAt = 0; answerFailed = false; }
+      else if (!a.silentAt) a.silentAt = now;
+      else if (now - a.silentAt > CALL_SILENT_MS) { answer = null; clearInterval(a.timer); a.play.close(); answerSync(); if (a.owned && answer) answer.owned = true; }
+    }
+    if (buttons.some(function (b) { return b.id === id && b.el.isConnected; })) noButtonSince = 0;
+    else if (!noButtonSince) noButtonSince = now;
+    else if (now - noButtonSince > 3000) voice.stop();        // its tile is gone: nobody could hang up
   }
   function answerTick(a) {
     if (a !== answer) { clearInterval(a.timer); return; }
@@ -131,7 +157,7 @@
   }
 
   // ---- show or hide the talk buttons (kept in this browser) ----------------------------------------
-  var SHOW_KEY = 'vrhm-talk-buttons', toggles = [], shown = true, pttOn = false;
+  var SHOW_KEY = 'vrhm-talk-buttons', toggles = [], modes = [], shown = true, pttOn = false;
   try { shown = localStorage.getItem(SHOW_KEY) !== '0'; } catch (e) {}
   function renderToggles() {
     toggles.forEach(function (el) {
@@ -143,10 +169,12 @@
       var tip = t(shown ? 'PttToggleHide' : 'PttToggleShow');
       el.title = tip; el.setAttribute('aria-label', tip);
     });
+    modes.forEach(function (el) { el.hidden = !(pttOn && shown); });
   }
-  function bindToggle(el) {
+  function bindToggle(el, modeEl) {
     if (!el || window.obsstudio) return;
     toggles.push(el);
+    if (modeEl) { modes.push(modeEl); CM.bind(modeEl, { t: t }); }
     el.insertAdjacentHTML('afterbegin', ICON);
     if (el.classList.contains('action-btn')) el.firstChild.setAttribute('class', 'btn-icon');
     else { el.firstChild.setAttribute('width', '14'); el.firstChild.setAttribute('height', '14'); }
@@ -159,6 +187,7 @@
     fetch('/api/voice/config').then(function (r) { return r.json(); }).then(function (d) {
       pttOn = !!(d.settings && d.settings.enabled);
       if (d.texts) texts = d.texts;
+      CM.configure(d.settings);
       renderToggles();
     }).catch(function () {});
   }
@@ -171,40 +200,50 @@
     el.classList.toggle('answer', hear && !!(answer.play || on));
     el.classList.toggle('hear', hear && !on);
     if (!hear) b.ear.style.width = '0';
-    el.classList.toggle('wait', on && !air);
+    var call = on ? voice.talk.source === 'call' : (phone() && !hear), icon = call ? (on ? 'hangup' : 'phone') : 'walkie';
+    if (b.icon !== icon) { b.icon = icon; b.ico.innerHTML = CM.ICON[icon]; }
+    el.classList.toggle('call', call && !on && !b.pending);
+    el.classList.toggle('wait', (on && !air) || !!b.pending);
     el.classList.toggle('air', air);
     el.setAttribute('aria-pressed', on ? 'true' : 'false');
-    var label = air ? t('OnAir') : t(hear && !on ? 'PttHearing' : 'PttHeadset'), tip = t(hear && !on ? 'PttHearingTip' : (latch() ? 'PttButtonLatch' : 'PttButtonHold')), dot = 'ptt-dot';
+    var name = call ? t(air ? 'PttHangUp' : on || b.pending ? 'PttCalling' : 'PttCall') : air ? t('OnAir') : t(hear && !on ? 'PttHearing' : 'PttHeadset');
+    var label = call && air ? name + ' ' + CM.duration(Date.now() - voice.talk.pressedAt) : name;
+    var tip = t(call ? (on ? 'PttButtonHangUp' : 'PttButtonCall') : hear && !on ? 'PttHearingTip' : phone() ? 'PttButtonCall' : 'PttButtonHold'), dot = 'ptt-dot', aria;
     if (air) {
       var h = voice.delivery.byId[b.id];
-      if (h) { var info = VC.heardInfo(h.status, t); dot += ' ' + info.cls; tip = info.txt; }
+      if (h) { var info = VC.heardInfo(h.status, t); dot += ' ' + info.cls; tip = call ? tip + ' - ' + info.txt : info.txt; }
     }
     if (b.label.textContent !== label) b.label.textContent = label;
     if (b.dot.className !== dot) b.dot.className = dot;
-    if (el.title !== tip) { el.title = tip; el.setAttribute('aria-label', label + ' - ' + tip); }
+    aria = name + ' - ' + tip;
+    if (el.title !== tip) el.title = tip;
+    if (b.aria !== aria) { b.aria = aria; el.setAttribute('aria-label', aria); }
   }
   function renderAll() { buttons = buttons.filter(function (b) { return b.el.isConnected; }); buttons.forEach(render); }
 
   function press(b) {
     if (!micAvailable()) { window.open('/vrhm_talk.html', '_blank'); return; }
     b.held = true;
+    b.pending = phone() && !talking(b);                       // the first press loads the voice client
+    render(b);
     load().then(function () {
-      if (latch() && talking(b)) { b.held = false; voice.stop(); return; }
-      if (!latch() && !b.held) return;             // released while loading
-      voice.start({ type: 'headset', id: b.id }, latch() ? 'latch' : 'hold');
-    }).catch(function () { toast('Server unreachable'); });
+      b.pending = false;
+      if (onCall() && talking(b)) { voice.stop(); return; }
+      if (!phone() && !b.held) return;             // released while loading
+      voice.start({ type: 'headset', id: b.id }, phone() ? 'call' : 'hold');
+    }).catch(function () { b.pending = false; render(b); toast('Server unreachable'); });
   }
   function release(b) {
     if (!b.held) return;
     b.held = false;
-    if (voice && !latch() && talking(b)) voice.stop();
+    if (talking(b) && !onCall()) voice.stop();
   }
   function attach(el, id) {
     var b = { el: el, id: id, ready: false, held: false };
     el.type = 'button';
     el.classList.add('ptt-btn');
-    el.innerHTML = ICON + '<span class="ptt-dot"></span><span></span><span class="ptt-ear"><i></i></span>';
-    b.dot = el.children[1]; b.label = el.children[2]; b.ear = el.children[3].firstChild;
+    el.innerHTML = '<span class="ptt-ico"></span><span class="ptt-dot"></span><span></span><span class="ptt-ear"><i></i></span>';
+    b.ico = el.children[0]; b.dot = el.children[1]; b.label = el.children[2]; b.ear = el.children[3].firstChild;
     el.addEventListener('pointerenter', function () { if (micAvailable()) load().then(function () { voice.prepare(); }).catch(function () {}); });
     el.addEventListener('pointerdown', function (e) {
       if (e.button > 0) return;
@@ -221,7 +260,8 @@
   }
   function releaseHeld() { buttons.forEach(release); }
   window.addEventListener('blur', releaseHeld);
-  document.addEventListener('visibilitychange', function () { if (document.hidden) { releaseHeld(); if (voice) voice.stop(); } });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { releaseHeld(); if (voice && !onCall()) voice.stop(); } });   // a call goes on in another tab
+  CM.onChange(function (here) { if (here && voice && voice.talk) voice.stop(); renderAll(); });
   window.addEventListener('pagehide', function () {
     if (answer && answer.play) answer.play.close();
     if (answer && answer.owned && navigator.sendBeacon) { try { navigator.sendBeacon('/api/voice/listen', new Blob([JSON.stringify({ headsetId: answer.id, on: false, ifUnused: true })], { type: 'application/json' })); } catch (e) {} }

@@ -242,7 +242,8 @@ function Invoke-RouteVoiceGroupsMember {
     return
 }
 
-# API: POST /api/voice/ptt/start  body {operator, voiceId?, target:{type:'headset'|'group'|'all', id}}.
+# API: POST /api/voice/ptt/start  body {operator, voiceId?, target:{type:'headset'|'group'|'all', id}, renew?}.
+# renew:true = a phone call goes on (sent every minute, no chime); answers gone:true when that talk was ended meanwhile.
 # Tells every target headset Companion to play the operator path (parallel). 409 when push to
 # talk is disabled, 400 on bad input. Answers {ok, path, error, results:[{headsetId,name,ok,error,ms}],
 # skipped:[name]} (skipped = left out, push to talk off on that headset).
@@ -264,12 +265,12 @@ function Invoke-RouteVoicePttStart {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (max 64 characters) and target {type: headset|group|all, id} required' } -StatusCode 400
             return
         }
-        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId) -Announce:$announce
+        $r = Start-VoicePtt -Operator $op -TargetType $type -TargetId $tid -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId) -Announce:$announce -Renew:($json.renew -eq $true)
         if ($r.Disabled) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
             return
         }
-        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; path = [string]$r.Path; error = [string]$r.Error; results = @($r.Results); skipped = @($r.Skipped | Where-Object { $_ }) } -Depth 5
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; gone = [bool]$r.Gone; path = [string]$r.Path; error = [string]$r.Error; results = @($r.Results); skipped = @($r.Skipped | Where-Object { $_ }) } -Depth 5
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

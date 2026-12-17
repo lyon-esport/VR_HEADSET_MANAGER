@@ -2,7 +2,7 @@
  * vrhm_talk.js - Talk page (push to talk) of VR Headset Manager. See docs/voice-ptt.md.
  *
  * - Operator voice: voice_client.js (microphone, WHIP publish, talk start / stop, loop protection). The
- *   microphone is open only while a talk button is held (or latched), or while it is tested.
+ *   microphone is open only while a talk button is held (or in a phone call), or while it is tested.
  * - Headset microphones: POST /api/voice/listen, then WHEP play of mic/<name>, mixed through one loop guard.
  * - Groups: blocks editor with Pointer Events drag and drop (mouse, touch, pen), persisted
  *   through /api/voice/groups*.
@@ -43,7 +43,11 @@
     MicEnded: 'The microphone was disconnected.',
     NeedName: 'Enter your operator name first.',
     OptionsLabel: 'Options',
-    LatchLabel: 'Latch mode (press once to talk, again to stop)',
+    CallModeLabel: 'Call mode',
+    ModeWalkie: 'Walkie-talkie',
+    ModeWalkieHint: 'Hold to talk',
+    ModePhone: 'Phone call',
+    ModePhoneHint: 'Click to open, both ways',
     HalfDuplexLabel: 'Mute Listen while an operator talks (only needed when you still hear an echo)',
     LoopWarn: 'Audio loop: your microphone hears the headset. Your voice is lowered to stop the squeal. Move the microphone away from the headset.',
     ListenLoop: 'Audio loop between your speakers and the headset: Listen is lowered. Turn the speakers down or use earphones.',
@@ -77,7 +81,14 @@
     PttGroupOn: 'TALKING to {0}',
     PttHeadset: 'Talk',
     PttButtonHold: 'Hold to talk to this headset',
-    PttButtonLatch: 'Press to talk to this headset, press again to stop',
+    PttButtonCall: 'Call this headset: you hear each other until you hang up',
+    PttButtonHangUp: 'End the call',
+    PttCall: 'Call',
+    PttCallTo: 'Call {0}',
+    PttCallAll: 'Call ALL headsets',
+    PttCalling: 'Calling...',
+    PttHangUp: 'Hang up',
+    CallEnded: 'The call was ended.',
     PttHeadsetOn: 'TALKING',
     PttEmptyGroup: 'This group has no headset.',
     GroupsTitle: 'Groups',
@@ -129,7 +140,7 @@
     ServerError: 'Server error.',
     Saved: 'Saved.',
     ErrGeneric: 'The request failed.',
-    Help: 'Hold a talk button (or the {0} key) to talk, release to stop. In latch mode press once to start and again to stop. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. The {0} key talks to the last target you used and is ignored while you type. Drag an operator to the global section or to a group: an operator in a group talks to that group only.',
+    Help: 'Hold a talk button (or the {0} key) to talk, release to stop. In phone call mode press once: you and the players hear each other until you press Hang up. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. The {0} key talks to the last target you used and is ignored while you type. Drag an operator to the global section or to a group: an operator in a group talks to that group only.',
     RemoteReleased: 'Remote talk released automatically (no key release received).',
     RemoteDuplicate: 'Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.',
     OnlineYes: 'online',
@@ -196,7 +207,8 @@
   var netError = false;
   var selected = { type: 'all', id: 0 };   // last selected target (the hotkey talks to it)
   var talk = null;              // the talk of this page (voice.talk): {key, target, source}
-  var latch = false;
+  function phone() { return window.CallMode.get() === 'phone'; }
+  function onCall() { return !!(talk && talk.source === 'call'); }
   var holdPointer = false;      // a pointer is held on a talk button: no DOM rebuild
   var pendingRender = false;
   var editingGroup = 0;
@@ -216,7 +228,7 @@
   // ---- operator voice (voice_client.js) ---------------------------------------------------------
   var voice = VC.create({
     t: t, toast: toast, cfg: function () { return cfg; }, operator: function () { return opName; },
-    onTalk: function () { talk = voice.talk; applyHalfDuplex(); renderMic(); updateDynamic(); },
+    onTalk: function () { talk = voice.talk; callSync(); applyHalfDuplex(); renderMic(); updateDynamic(); },
     onAbort: function () { if (pendingRender) { pendingRender = false; renderAll(); } },
     onConn: function () { if (voice.mic.stream && !micListed) { micListed = true; fillMicDevices(); } renderMic(); },
     onLevel: function (level, silent) { renderMicMeter(level); $('mic-silent').hidden = !(silent && talk); },
@@ -331,6 +343,7 @@
   function listenLoopHeard() { if (talk && !duplex.loop) { duplex.loop = true; applyHalfDuplex(); } }
   function listenMuted(hid) {
     var now = Date.now(), l = listens[hid];
+    if (onCall() && !talk.target.announce) return false;      // a call goes both ways; the loop guards only lower
     if (!$('chk-halfduplex').checked) return !!(duplex.loop || (l && !l.echo)) && (!!talk || now - duplex.endedAt < LISTEN_TAIL_MS);
     return !!talk || now - duplex.endedAt < LISTEN_TAIL_MS || now < (duplex.others[hid] || 0);
   }
@@ -368,14 +381,10 @@
   // Press and release as seen from a button or a key. source: 'pointer' | 'key'.
   function pttDown(target, source) {
     selectTarget(target);
-    if (latch) {
-      if (talk && talk.key === targetKey(target)) stopTalk(); else startTalk(target, 'latch');
-      return;
-    }
-    startTalk(target, source);
+    if (onCall() && talk.key === targetKey(target)) { stopTalk(); return; }
+    startTalk(target, phone() ? 'call' : source);
   }
   function pttUp(target, source) {
-    if (latch) return;
     if (talk && talk.key === targetKey(target) && talk.source === source) stopTalk();
   }
 
@@ -395,7 +404,7 @@
     if (heldBtn) return;                           // one held button at a time
     e.preventDefault();
     heldBtn = btn; heldId = e.pointerId;
-    holdPointer = !latch;
+    holdPointer = !phone();
     try { btn.setPointerCapture(e.pointerId); } catch (x) {}
     pttDown(targetOfButton(btn), 'pointer');
   });
@@ -447,27 +456,28 @@
     if (!(isHotkey(e) || e.key === keyHeld)) return;
     e.preventDefault();
     keyHeld = null;
-    if (!latch && talk && talk.source === 'key') stopTalk();
+    if (talk && talk.source === 'key') stopTalk();
   });
-  // Losing focus or hiding the page releases a held (non latched) talk: a stuck open microphone is worse than a cut word.
-  // Focus loss releases a held talk only: a latched talk keeps going (the operator may be in another app).
-  // A hidden tab or a closing page stops everything, latched or not.
+  // Losing focus or hiding the page releases a held talk: a stuck open microphone is worse than a cut word.
+  // Focus loss releases a held talk only: a phone call keeps going (the operator may be in another app or tab).
+  // A hidden tab ends every other talk, a closing page ends everything.
   function resetHeld() {
     heldBtn = null; heldId = null; holdPointer = false; keyHeld = null;
     if (pendingRender) { pendingRender = false; renderAll(); }
   }
   window.addEventListener('blur', function () {
-    if (talk && talk.source !== 'latch' && talk.source !== 'remote') stopTalk();   // a remote (Stream Deck) talk keeps going: the operator is at the deck, not in this window
+    if (talk && talk.source !== 'call' && talk.source !== 'remote') stopTalk();   // a remote (Stream Deck) talk keeps going: the operator is at the deck, not in this window
     resetHeld();
   });
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) return;
-    if (talk && talk.source !== 'remote') stopTalk();   // remote talk: guarded by remoteGuard (key up, max duration, lost link)
+    if (talk && talk.source !== 'remote' && talk.source !== 'call') stopTalk();   // remote talk: guarded by remoteGuard (key up, max duration, lost link)
     resetHeld();
   });
   window.addEventListener('pagehide', function () {
     voice.close();
     talk = null;
+    if (callHear && callHear.ids.length && navigator.sendBeacon) { try { navigator.sendBeacon('/api/voice/listen', new Blob([JSON.stringify({ headsetIds: callHear.ids, on: false, ifUnused: true })], { type: 'application/json' })); } catch (e) {} }
     try { fetch('/api/voice/state?leave=1', { keepalive: true, headers: { 'X-VRHM-Device': myDevice() } }).catch(function () {}); } catch (e) {}
     Object.keys(listens).forEach(function (k) { VC.deleteSession(listens[k].location); });
   });
@@ -891,6 +901,7 @@
         var errs = [];
         ((r2.data && r2.data.results) || []).forEach(function (x) {
           var l = listens[x.headsetId];
+          if (!l && x.ok) api('POST', '/api/voice/listen', { headsetId: x.headsetId, on: false, ifUnused: true }, 15000).catch(function () {});   // no longer wanted
           if (!l || !l.pendingStart) return;
           l.pendingStart = false;
           if (x.ok && x.micPath) { listenAttach(x.headsetId, x.micPath); return; }
@@ -908,6 +919,47 @@
       fail();
       toast((e && e.message) || t('ErrGeneric'), true);
     });
+  }
+
+  // ---- phone call: hear the headsets called --------------------------------------------------------
+  // callHear = {key, ids: headsets whose Listen this call started}. Those end with the call; the ones that were on before stay.
+  var callHear = null;
+  function callSync() {
+    var now = onCall() && !talk.target.announce ? talk : null;
+    if (callHear && (!now || callHear.key !== now.key)) {
+      var keep = now ? (now.target.type === 'headset' ? [now.target.id] : targetHeadsetIds(now.target)) : [];
+      callHearStop(callHear, keep);
+      callHear = now ? { key: now.key, ids: callHear.ids.filter(function (id) { return keep.indexOf(id) >= 0; }) } : null;
+      if (now) callHearStart(now.target, keep);
+    } else if (now && !callHear) {
+      callHear = { key: now.key, ids: [] };
+      callHearStart(now.target, now.target.type === 'headset' ? [now.target.id] : targetHeadsetIds(now.target));
+    }
+  }
+  function callHearStart(tg, ids) {
+    var missing = ids.filter(function (id) { return !(listens[id] && listens[id].want) && !conferenceOf(id); });
+    missing.forEach(function (id) { if (callHear.ids.indexOf(id) < 0) callHear.ids.push(id); });
+    if (!missing.length) return;
+    if (tg.type === 'headset') toggleListen(tg.id);
+    else if (!listenTargets[targetKey(tg)]) toggleListenTarget(tg);
+  }
+  function callHearStop(call, keep) {
+    var ids = call.ids.filter(function (id) { return keep.indexOf(id) < 0 && listens[id]; });
+    if (listenTargets[call.key] !== 'busy') delete listenTargets[call.key];
+    var off = ids.filter(function (id) { return !listens[id].pendingStart; });
+    ids.forEach(listenStopLocal);
+    // A moment later, so that a new call to the same headset keeps its Listen.
+    if (off.length) setTimeout(function () {
+      off = off.filter(function (id) { if (!listens[id]) return true; if (callHear && callHear.ids.indexOf(id) < 0) callHear.ids.push(id); return false; });
+      if (off.length) api('POST', '/api/voice/listen', { headsetIds: off, on: false, ifUnused: true }, 30000).catch(function () {});
+    }, 400);
+  }
+  // The stream of a headset that is called ended (its app or capture restarted): ask for it again.
+  function callHearAgain(hid) {
+    if (!callHear || callHear.ids.indexOf(hid) < 0 || Date.now() - (callHear.retryAt || 0) < 8000) return false;
+    callHear.retryAt = Date.now();
+    toggleListen(hid);
+    return true;
   }
 
   // ---- conference: the players of a section hear each other ----------------------------------------
@@ -1321,18 +1373,24 @@
       }
       b.classList.toggle('talking', mine);
       b.classList.toggle('talking-remote', remote);
+      var isCall = !tg.announce && (mine ? onCall() : phone());
+      b.classList.toggle('call', isCall && !mine);
+      b.classList.toggle('hangup', isCall && mine);
       b.classList.toggle('selected', key === selKey);
       b.setAttribute('aria-pressed', mine ? 'true' : 'false');
       var label;
       if (tg.announce) label = t(mine ? 'AnnounceOn' : 'Announce');
+      else if (isCall && mine) label = voice.onAir() ? t('PttHangUp') + ' ' + window.CallMode.duration(Date.now() - talk.pressedAt) : t('PttCalling');
+      else if (tg.type === 'headset' && isCall && !serverState.off[tg.id]) label = t('PttCall');
+      else if (tg.type === 'all' && isCall) label = t('PttCallAll');
       else if (tg.type === 'all') label = t(mine ? 'PttAllOn' : 'PttAll');
-      else if (tg.type === 'group') { var gg = groupById(tg.id); label = gg ? t(mine ? 'PttGroupOn' : 'PttGroup', gg.name) : '?'; }
+      else if (tg.type === 'group') { var gg = groupById(tg.id); label = gg ? t(mine ? 'PttGroupOn' : isCall ? 'PttCallTo' : 'PttGroup', gg.name) : '?'; }
       else label = t(mine ? 'PttHeadsetOn' : (serverState.off[tg.id] ? 'PttOff' : 'PttHeadset'));
       var why = targetOff(tg);
       var empty = tg.type === 'group' && !(groupById(tg.id) && groupById(tg.id).headsetIds.length);
       // Never disable the button of the running talk: its release must still be seen.
       b.disabled = !mine && (empty || !!why);
-      b.title = tg.announce ? t('AnnounceTip') : empty ? t('PttEmptyGroup') : why;
+      b.title = tg.announce ? t('AnnounceTip') : empty ? t('PttEmptyGroup') : why || (isCall ? t(mine ? 'PttButtonHangUp' : 'ModePhoneHint') : '');
       if (b.textContent !== label) b.textContent = label;
     }
 
@@ -1460,6 +1518,7 @@
         if (l.missing >= 3) {
           var h = headsetById(k);
           listenStopLocal(k);
+          if (callHearAgain(k)) return;
           toast(t('ListenLost', h ? h.name : ('#' + k)), true);
         }
       });
@@ -1734,9 +1793,10 @@
     $('btn-newgroup').addEventListener('click', createGroup);
     $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) === '1';
     $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
-    $('chk-latch').addEventListener('change', function () {
-      if (talk) stopTalk();   // finish the current talk (hold or latched) before the mode changes
-      latch = this.checked; lsSet('vrhm-talk-latch', latch ? '1' : '0');
+    window.CallMode.bind($('call-mode'), { t: t, text: true });
+    window.CallMode.onChange(function (here) {
+      if (here && talk && talk.source !== 'remote') stopTalk();   // finish the current talk before the mode changes
+      updateDynamic();
     });
 
     var q = '/api/voice/config?operator=' + encodeURIComponent(opName);
@@ -1746,9 +1806,7 @@
         texts = r.data.texts || {};
       }
     }).catch(function () {}).then(function () {
-      var saved = lsGet('vrhm-talk-latch');
-      latch = saved === null ? !!(cfg.settings && cfg.settings.latchMode) : saved === '1';
-      $('chk-latch').checked = latch;
+      window.CallMode.configure(cfg.settings);
       applyStaticTexts();
       updateBanners();
       return Promise.all([loadHeadsets(), loadGroups(), claimOperator(opName, '')].map(function (p) { return p.catch(function () {}); }));

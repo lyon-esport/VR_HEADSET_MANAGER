@@ -996,7 +996,7 @@ function Get-VoiceState {
                 Operator = [string]$e.operator; Path = [string]$e.path
                 TargetType = [string]$e.targetType; TargetId = [int]$e.targetId; TargetName = [string]$e.targetName
                 HeadsetIds = @(@($e.headsetIds) | ForEach-Object { [int]$_ }); Announce = [bool]$e['announce']
-                StartedAt = [string]$e.startedAt; ElapsedSec = (Get-VoiceAgeSec -Stamp ([string]$e.startedAt))
+                StartedAt = [string]$e.startedAt; ElapsedSec = (Get-VoiceAgeSec -Stamp ([string]$(if ($e['since']) { $e['since'] } else { $e.startedAt })))
             }
         })
         $result.Listens = @($state.listens.Keys | Where-Object { Test-VoiceListenEntryAlive -Entry $state.listens[$_] } | Sort-Object { [int]$_ } | ForEach-Object {
@@ -1297,7 +1297,9 @@ function Format-VoiceDeliveryText {
 # the headsets left out because their push to talk is off }; Ok when at least one headset answered. Switching target without a stop first stops the headsets that
 # are no longer targeted. If an emergency stop (Stop-VoiceAll) happened while the requests were
 # in flight, the headsets reached are stopped again and nothing is recorded. -VoiceId = the page that
-# talks (ConvertTo-VoiceTalkPath).
+# talks (ConvertTo-VoiceTalkPath). -Renew = a phone call goes on: the headsets are told again without the chime (each
+# ends a talk 10 minutes after the last request), the elapsed time goes on, and a talk that was ended meanwhile is not
+# started again (Gone = $true).
 # Example: Start-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
 function Start-VoicePtt {
     param(
@@ -1305,7 +1307,8 @@ function Start-VoicePtt {
         [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
         [int]$TargetId = 0,
         [string]$VoiceId = '',
-        [switch]$Announce
+        [switch]$Announce,
+        [switch]$Renew
     )
     $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
     $startTicks = [datetime]::UtcNow.Ticks
@@ -1336,6 +1339,10 @@ function Start-VoicePtt {
         $state = Get-VoiceStateData
         $epoch0 = [int]$state.epoch
         $prev = $state.operators[$path]
+        if ($Renew -and -not $prev) {
+            return @{ Ok = $false; Gone = $true; Disabled = $false; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'CallGone' -Fallback 'This call was already ended.') }
+        }
+        $since = if ($Renew) { if ($prev['since']) { [string]$prev['since'] } else { [string]$prev.startedAt } } else { '' }
         if ($prev) {
             $newIds = @($rows | ForEach-Object { [string]$_.Id })
             $oldIds = @(@($prev.headsetIds) | Where-Object { $newIds -notcontains [string]$_ } | ForEach-Object { [int]$_ })
@@ -1359,6 +1366,7 @@ function Start-VoicePtt {
             # The headset silences every other voice while an exclusive one plays.
             $body.exclusive = $true; $body.chime = $true; $body.minVolumePct = [Math]::Max($script:VoiceAnnounceMinVolPct, $body.minVolumePct)
         }
+        if ($Renew) { $body.chime = $false }
         $raw = Send-VoiceCompanion -Rows $rows -Path '/voice/play' -Body $body
         $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
         $reached = @($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId })
@@ -1366,15 +1374,16 @@ function Start-VoicePtt {
         if ($reached.Count -gt 0) {
             $entry = @{
                 operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
-                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText); announce = [bool]$Announce
+                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText); announce = [bool]$Announce; since = $since
             }
             # A stop of this operator that arrived during the start (page closed right after a tap) wins too.
             $fence = @{ Fenced = $false; Stopped = $false }
-            $voiceEntry = $entry; $voicePath = $path; $voiceEpoch = $epoch0; $voiceFence = $fence; $voiceStart = $startTicks
+            $voiceEntry = $entry; $voicePath = $path; $voiceEpoch = $epoch0; $voiceFence = $fence; $voiceStart = $startTicks; $voiceRenew = [bool]$Renew
             Edit-VoiceState -Edit {
                 param($s)
                 if ([int]$s.epoch -ne $voiceEpoch) { $voiceFence.Fenced = $true }
                 elseif ($s.stops[$voicePath] -and [long]$s.stops[$voicePath].at -gt $voiceStart) { $voiceFence.Fenced = $true; $voiceFence.Stopped = $true; [void]$s.operators.Remove($voicePath) }
+                elseif ($voiceRenew -and -not $s.operators[$voicePath]) { $voiceFence.Fenced = $true; $voiceFence.Stopped = $true }
                 else { $s.operators[$voicePath] = $voiceEntry }
             }
             if ($fence.Fenced) {
@@ -1389,7 +1398,7 @@ function Start-VoicePtt {
             }
         }
         $failed = @($results | Where-Object { -not $_.ok })
-        Write-Log ("Voice: {4} '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count, $(if ($Announce) { 'announcement' } else { 'talk' })) -Level $(if ($failed.Count) { 'WARNING' } else { 'INFO' })
+        Write-Log ("Voice: {4} '{0}' -> {1} ({2}/{3} headsets reached)" -f $Operator, $label, $reached.Count, $rows.Count, $(if ($Announce) { 'announcement' } elseif ($Renew) { 'call goes on' } else { 'talk' })) -Level $(if ($Renew) { 'DEBUG' } elseif ($failed.Count) { 'WARNING' } else { 'INFO' })
         $err = ''
         if ($reached.Count -eq 0) { $err = (Get-VoiceStartError -Results $results -Raw $raw) }
         return @{ Ok = ($reached.Count -gt 0); Disabled = $false; Path = $path; Results = $results; Skipped = @($skipped | ForEach-Object { $_.Name }); Error = $err }

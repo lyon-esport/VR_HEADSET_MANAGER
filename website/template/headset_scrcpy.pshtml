@@ -253,6 +253,8 @@
       </button>
       <!-- Shows or hides the talk button (assets/ptt_button.js adds the icon) -->
       <button class="action-btn" id="btn-talk-toggle" type="button" hidden style="display:none"></button>
+      <!-- Walkie-talkie or phone call (assets/call_mode.js) -->
+      <div class="small column dark" id="call-mode" hidden></div>
     </div>
     <div id="actions-right">
       <!-- Fullscreen -->
@@ -309,8 +311,9 @@
     </div>
 
     <script src="/assets/vrhm_common.js"></script>
+    <script src="/assets/call_mode.js"></script>
     <script src="/assets/ptt_button.js"></script>
-    <script>if (window.self === window.top) { PttButton.bindToggle(document.getElementById('btn-talk-toggle')); }</script>
+    <script>if (window.self === window.top) { PttButton.bindToggle(document.getElementById('btn-talk-toggle'), document.getElementById('call-mode')); }</script>
     <script>
       // -----------------------------------------------------------------------
       // WHEP (WebRTC HTTP Egress Protocol) player for mediamtx

@@ -114,6 +114,26 @@ $r = Start-VoicePtt -Operator 'manu' -TargetType all
 Assert-Case 'stop during a start: the next start works' ($r.Ok -and @((Get-VoiceState).Operators).Count -eq 1)
 [void](Stop-VoicePtt -Operator 'manu')
 
+# ------------------------------------------------------------------ phone call (renewed every minute)
+Reset-Fakes
+$r = Start-VoicePtt -Operator 'manu' -TargetType all -Renew
+Assert-Case 'call: a renewal never starts a talk that is over' (-not $r.Ok -and $r.Gone -and $script:calls.Count -eq 0 -and @((Get-VoiceState).Operators).Count -eq 0)
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+$op = @((Get-VoiceStateData).operators.Keys)[0]
+Edit-VoiceState -Edit { param($s) $s.operators[$op].startedAt = [datetime]::UtcNow.AddSeconds(-500).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+$script:calls.Clear()
+$r = Start-VoicePtt -Operator 'manu' -TargetType all -Renew
+$plays = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+Assert-Case 'call: a renewal tells the headsets again, without the chime' ($r.Ok -and -not $r.Gone -and $plays.Count -eq 3 -and $plays[0].Body.chime -eq $false -and @($script:calls | Where-Object { $_.Path -eq '/voice/stop' }).Count -eq 0)
+$e = (Get-VoiceStateData).operators[$op]
+Assert-Case 'call: the elapsed time goes on, the safety limit starts again' (@((Get-VoiceState).Operators)[0].ElapsedSec -ge 499 -and (Get-VoiceAgeSec -Stamp ([string]$e.startedAt)) -lt 60)
+[void](Start-VoicePtt -Operator 'manu' -TargetType all -Renew)
+Assert-Case 'call: still the first start after a second renewal' (@((Get-VoiceState).Operators)[0].ElapsedSec -ge 499)
+[void](Stop-VoicePtt -Operator 'manu')
+[void](Start-VoicePtt -Operator 'manu' -TargetType all)
+Assert-Case 'call: a new talk counts from zero' (@((Get-VoiceState).Operators)[0].ElapsedSec -lt 60)
+[void](Stop-VoicePtt -Operator 'manu')
+
 # ------------------------------------------------------------------ announcement
 Reset-Fakes
 $r = Start-VoicePtt -Operator 'manu' -TargetType all -Announce

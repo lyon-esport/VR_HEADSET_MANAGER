@@ -25,6 +25,8 @@
       --warn:    #f59e0b;
       --talk:    #ef4444;
       --walkie:  url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cline%20x1%3D%229%22%20y1%3D%228%22%20x2%3D%229%22%20y2%3D%222%22%2F%3E%3Cline%20x1%3D%2215%22%20y1%3D%228%22%20x2%3D%2215%22%20y2%3D%225%22%2F%3E%3Crect%20x%3D%226%22%20y%3D%228%22%20width%3D%2212%22%20height%3D%2214%22%20rx%3D%222%22%2F%3E%3Crect%20x%3D%229%22%20y%3D%2211%22%20width%3D%226%22%20height%3D%223%22%2F%3E%3Cline%20x1%3D%229.5%22%20y1%3D%2217%22%20x2%3D%2214.5%22%20y2%3D%2217%22%2F%3E%3Cline%20x1%3D%229.5%22%20y1%3D%2219.5%22%20x2%3D%2214.5%22%20y2%3D%2219.5%22%2F%3E%3C%2Fsvg%3E");
+      --phone:   url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M15.05%205A5%205%200%200%201%2019%208.95%22%2F%3E%3Cpath%20d%3D%22M15.05%201A9%209%200%200%201%2023%208.94%22%2F%3E%3Cpath%20d%3D%22M22%2016.92v3a2%202%200%200%201-2.18%202%2019.79%2019.79%200%200%201-8.63-3.07%2019.5%2019.5%200%200%201-6-6%2019.79%2019.79%200%200%201-3.07-8.67A2%202%200%200%201%204.11%202h3a2%202%200%200%201%202%201.72%2012.84%2012.84%200%200%200%20.7%202.81%202%202%200%200%201-.45%202.11L8.09%209.91a16%2016%200%200%200%206%206l1.27-1.27a2%202%200%200%201%202.11-.45%2012.84%2012.84%200%200%200%202.81.7A2%202%200%200%201%2022%2016.92z%22%2F%3E%3C%2Fsvg%3E");
+      --hangup:  url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cg%20transform%3D%22rotate%28135%2012%2012%29%22%3E%3Cpath%20d%3D%22M22%2016.92v3a2%202%200%200%201-2.18%202%2019.79%2019.79%200%200%201-8.63-3.07%2019.5%2019.5%200%200%201-6-6%2019.79%2019.79%200%200%201-3.07-8.67A2%202%200%200%201%204.11%202h3a2%202%200%200%201%202%201.72%2012.84%2012.84%200%200%200%20.7%202.81%202%202%200%200%201-.45%202.11L8.09%209.91a16%2016%200%200%200%206%206l1.27-1.27a2%202%200%200%201%202.11-.45%2012.84%2012.84%200%200%200%202.81.7A2%202%200%200%201%2022%2016.92z%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
     }
     [data-theme="light"] {
       --bg:      #f0f0f0;
@@ -100,6 +102,10 @@
     }
     /* walkie-talkie: a mask, so it takes the text colour and survives the label updates */
     .ptt::before { content: ''; flex: none; width: 1.5em; height: 1.5em; background: currentColor; -webkit-mask: var(--walkie) center / contain no-repeat; mask: var(--walkie) center / contain no-repeat; }
+    .ptt.call { background: #15803d; border-color: #15803d; color: #fff; }
+    .ptt.call::before { -webkit-mask-image: var(--phone); mask-image: var(--phone); }
+    .ptt.hangup::before { -webkit-mask-image: var(--hangup); mask-image: var(--hangup); }
+    .ptt.call.talking-remote { border-color: var(--talk); }
     .ptt:hover:not(:disabled) { border-color: var(--accent); }
     .ptt.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
     .ptt.talking { background: var(--talk); border-color: var(--talk); color: #fff; animation: pulse 1.2s infinite; }
@@ -311,9 +317,12 @@
         <span class="heard-sum" id="heard-sum" aria-live="polite"></span>
       </div>
       <div class="field">
+        <span class="lbl" data-t="CallModeLabel">Call mode</span>
+        <div id="call-mode"></div>
+      </div>
+      <div class="field">
         <span class="lbl" data-t="OptionsLabel">Options</span>
         <div style="display:flex; gap:14px; flex-wrap:wrap;">
-          <label class="check"><input type="checkbox" id="chk-latch"><span data-t="LatchLabel">Latch mode (press once to talk, again to stop)</span></label>
           <label class="check"><input type="checkbox" id="chk-halfduplex"><span data-t="HalfDuplexLabel">Mute Listen while an operator talks (only needed when you still hear an echo)</span></label>
         </div>
       </div>
@@ -350,6 +359,7 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+<script src="assets/call_mode.js"></script>
 <script src="assets/voice_client.js"></script>
 <script src="assets/vrhm_talk.js"></script>
 </body>
