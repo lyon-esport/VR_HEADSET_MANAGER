@@ -33,6 +33,7 @@ $script:VoiceOperatorSafetyNetSec = 660            # operator entry this old is 
 $script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
 $script:VoicePageStateKey        = 'voice_page_state'   # app_kv key: what the owner Talk page of each operator is doing (joined, muted, mode)
 $script:VoicePageHostKey         = 'voice_page_hosts'   # app_kv key: client address -> operator of the last Talk page seen from it
+$script:VoiceGroupReportDone     = $false               # Write-VoiceGroupMembershipReport ran in this process
 $script:VoiceRemoteActions       = @('down', 'up', 'hold', 'join', 'leave', 'mute', 'unmute', 'phone', 'walkie')
 $script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
 $script:VoiceRemoteMaxAgeSec     = 30              # a remote command older than this is dropped
@@ -465,6 +466,7 @@ function ConvertTo-VoiceTargetRow {
 # @{ Id; Name; Color; SortOrder; HeadsetIds; Headsets = @(@{ Id; Name }) }. Wrap in @().
 # Example: @(Get-VoiceGroups) | ForEach-Object { '{0}: {1}' -f $_.Name, ($_.HeadsetIds -join ',') }
 function Get-VoiceGroups {
+    if (-not $script:VoiceGroupReportDone) { $script:VoiceGroupReportDone = $true; [void](Write-VoiceGroupMembershipReport) }
     $groups  = @(Invoke-DbQuery -Name 'voice_groups.list')
     $members = @(Invoke-DbQuery -Name 'voice_group_members.list')
     $byGroup = @{}
@@ -487,6 +489,24 @@ function Get-VoiceGroups {
         })
     }
     return $out.ToArray()
+}
+
+# Logs, once, the memberships migration 014 removed (a headset that was in several groups keeps only the most
+# recently added one) and empties that list. Called by the first Get-VoiceGroups of a process. Returns the number of
+# memberships reported; never throws. Example: Write-VoiceGroupMembershipReport
+function Write-VoiceGroupMembershipReport {
+    try {
+        $rows = @(Invoke-DbQuery -Name 'voice_group_members.dropped_list')
+        if ($rows.Count -eq 0) { return 0 }
+        foreach ($r in $rows) {
+            Write-Log ("Voice groups: '{0}' (id {1}) was in several groups; it stays in '{2}' and was removed from '{3}' (id {4})." -f [string]$r.headset_name, [int]$r.headset_id, [string]$r.kept_group_name, [string]$r.group_name, [int]$r.group_id) -Level WARNING
+        }
+        Invoke-DbNonQuery -Name 'voice_group_members.dropped_clear' | Out-Null
+        return $rows.Count
+    } catch {
+        Write-Log ("Write-VoiceGroupMembershipReport failed: {0}" -f $_.Exception.Message) -Level WARNING
+        return 0
+    }
 }
 
 # Creates a voice group. Returns @{ Ok; Id; Error }.
@@ -568,8 +588,9 @@ function Remove-VoiceGroup {
     }
 }
 
-# Replaces the member set of a group in one transaction. Ids of unknown headsets are ignored.
-# Returns @{ Ok; Count; Error }. Example: Set-VoiceGroupMembers -GroupId 2 -HeadsetIds @(1, 4, 7)
+# Replaces the member set of a group in one transaction. Ids of unknown headsets are ignored. A headset is in one
+# group at most (migration 014): a listed headset that was in another group is moved out of it.
+# Returns @{ Ok; Count; Moved = @(@{ HeadsetId; FromGroupId }); Error }. Example: Set-VoiceGroupMembers -GroupId 2 -HeadsetIds @(1, 4, 7)
 function Set-VoiceGroupMembers {
     param(
         [Parameter(Mandatory)][int]$GroupId,
@@ -577,42 +598,54 @@ function Set-VoiceGroupMembers {
     )
     try {
         if (@(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $GroupId }).Count -eq 0) {
-            return @{ Ok = $false; Count = 0; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') }
+            return @{ Ok = $false; Count = 0; Moved = @(); Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') }
         }
         $ids = @($HeadsetIds | Sort-Object -Unique)
         $voiceGroupId = $GroupId
         $voiceIds = $ids
+        $voiceMoved = New-Object System.Collections.Generic.List[object]
         Invoke-DbTransaction -Script {
             Invoke-DbNonQuery -Name 'voice_group_members.clear' -Parameters @{ group_id = $voiceGroupId } | Out-Null
             foreach ($hid in $voiceIds) {
+                $old = @(Invoke-DbQuery -Name 'voice_group_members.group_of' -Parameters @{ headset_id = [int]$hid }) | Select-Object -First 1
+                if ($old) { $voiceMoved.Add(@{ HeadsetId = [int]$hid; FromGroupId = [int]$old.group_id }) }
+                Invoke-DbNonQuery -Name 'voice_group_members.leave_others' -Parameters @{ group_id = $voiceGroupId; headset_id = [int]$hid } | Out-Null
                 Invoke-DbNonQuery -Name 'voice_group_members.add' -Parameters @{ group_id = $voiceGroupId; headset_id = [int]$hid } | Out-Null
             }
         } | Out-Null
+        foreach ($mv in $voiceMoved) { Write-Log ("Voice groups: headset {0} moved from group {1} to group {2}" -f $mv.HeadsetId, $mv.FromGroupId, $GroupId) -Level INFO }
         $count = @(@(Get-VoiceGroups) | Where-Object { $_.Id -eq $GroupId } | ForEach-Object { $_.HeadsetIds }).Count
-        return @{ Ok = $true; Count = $count; Error = '' }
+        return @{ Ok = $true; Count = $count; Moved = $voiceMoved.ToArray(); Error = '' }
     } catch {
         Write-Log ("Set-VoiceGroupMembers failed: {0}" -f $_.Exception.Message) -Level ERROR
-        return @{ Ok = $false; Count = 0; Error = [string]$_.Exception.Message }
+        return @{ Ok = $false; Count = 0; Moved = @(); Error = [string]$_.Exception.Message }
     }
 }
 
-# Adds one headset to a group (a headset may be in several groups). Returns @{ Ok; Error };
-# an unknown group or headset is refused. Example: Add-VoiceGroupMember -GroupId 2 -HeadsetId 5
+# Puts one headset in a group. A headset is in one group at most (migration 014): when it was in another group it is
+# MOVED (taken out of the old one in the same transaction). Returns @{ Ok; FromGroupId (0 = was in no other group);
+# Error }; an unknown group or headset is refused. Example: Add-VoiceGroupMember -GroupId 2 -HeadsetId 5
 function Add-VoiceGroupMember {
     param([Parameter(Mandatory)][int]$GroupId, [Parameter(Mandatory)][int]$HeadsetId)
     try {
         if (@(Invoke-DbQuery -Name 'voice_groups.get' -Parameters @{ id = $GroupId }).Count -eq 0) {
-            return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') }
+            return @{ Ok = $false; FromGroupId = 0; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') }
         }
-        $changed = [int](Invoke-DbNonQuery -Name 'voice_group_members.add' -Parameters @{ group_id = $GroupId; headset_id = $HeadsetId })
-        # 0 rows = already a member (fine) or an unknown headset (refused).
-        if ($changed -eq 0 -and @(Invoke-DbQuery -Name 'headsets.get_by_id' -Parameters @{ id = $HeadsetId }).Count -eq 0) {
-            return @{ Ok = $false; Error = (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.') }
+        if (@(Invoke-DbQuery -Name 'headsets.get_by_id' -Parameters @{ id = $HeadsetId }).Count -eq 0) {
+            return @{ Ok = $false; FromGroupId = 0; Error = (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.') }
         }
-        return @{ Ok = $true; Error = '' }
+        $old = @(Invoke-DbQuery -Name 'voice_group_members.group_of' -Parameters @{ headset_id = $HeadsetId }) | Select-Object -First 1
+        $from = if ($old -and [int]$old.group_id -ne $GroupId) { [int]$old.group_id } else { 0 }
+        $voiceGroupId = $GroupId; $voiceHeadsetId = $HeadsetId
+        Invoke-DbTransaction -Script {
+            Invoke-DbNonQuery -Name 'voice_group_members.leave_others' -Parameters @{ group_id = $voiceGroupId; headset_id = $voiceHeadsetId } | Out-Null
+            Invoke-DbNonQuery -Name 'voice_group_members.add' -Parameters @{ group_id = $voiceGroupId; headset_id = $voiceHeadsetId } | Out-Null
+        } | Out-Null
+        if ($from) { Write-Log ("Voice groups: headset {0} moved from group {1} to group {2}" -f $HeadsetId, $from, $GroupId) -Level INFO }
+        return @{ Ok = $true; FromGroupId = $from; Error = '' }
     } catch {
         Write-Log ("Add-VoiceGroupMember failed: {0}" -f $_.Exception.Message) -Level ERROR
-        return @{ Ok = $false; Error = [string]$_.Exception.Message }
+        return @{ Ok = $false; FromGroupId = 0; Error = [string]$_.Exception.Message }
     }
 }
 

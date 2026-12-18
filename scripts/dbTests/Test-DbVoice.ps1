@@ -108,33 +108,66 @@ Invoke-RegressionTest -Name 'voice groups: create, rename, recolour, list, valid
     }
 }
 
-Invoke-RegressionTest -Name 'voice groups: a headset can be in several groups' -Test {
-    $s = New-VoiceSandbox -Name 'vgmany'
+Invoke-RegressionTest -Name 'voice groups: a headset is in one group, adding it elsewhere moves it' -Test {
+    $s = New-VoiceSandbox -Name 'vgone'
     try {
         $red  = (New-VoiceGroup -Name 'Red').Id
         $blue = (New-VoiceGroup -Name 'Blue').Id
         $sm = Set-VoiceGroupMembers -GroupId $red -HeadsetIds @($s.Ids.A, $s.Ids.B)
         Assert-True $sm.Ok ('set members of red: ' + $sm.Error)
-        Assert-True (Add-VoiceGroupMember -GroupId $blue -HeadsetId $s.Ids.A).Ok 'add A to blue as well'
-        Assert-True (Add-VoiceGroupMember -GroupId $blue -HeadsetId $s.Ids.A).Ok 'adding twice is a no-op'
+        Assert-Equal 0 @($sm.Moved).Count 'nothing moved into an empty group set'
+        $mv = Add-VoiceGroupMember -GroupId $blue -HeadsetId $s.Ids.A
+        Assert-True $mv.Ok 'add A to blue'
+        Assert-Equal $red $mv.FromGroupId 'A came from red'
+        $again = Add-VoiceGroupMember -GroupId $blue -HeadsetId $s.Ids.A
+        Assert-True ($again.Ok -and $again.FromGroupId -eq 0) 'adding twice is a no-op'
 
         $groups = @(Get-VoiceGroups)
         $gr = $groups | Where-Object { $_.Id -eq $red }
         $gb = $groups | Where-Object { $_.Id -eq $blue }
-        Assert-Equal 2 $gr.HeadsetIds.Count 'red has two members'
-        Assert-Equal 1 $gb.HeadsetIds.Count 'blue has one member (the unknown headset was ignored)'
         Assert-True ($gb.HeadsetIds -contains $s.Ids.A) 'A is in blue'
-        Assert-True ($gr.HeadsetIds -contains $s.Ids.A) 'A is still in red'
+        Assert-False ($gr.HeadsetIds -contains $s.Ids.A) 'A left red'
+        Assert-Equal 1 $gr.HeadsetIds.Count 'red keeps B only'
 
-        Assert-True (Set-VoiceGroupMembers -GroupId $red -HeadsetIds @($s.Ids.C)).Ok 'replace the member set'
-        $gr = (@(Get-VoiceGroups) | Where-Object { $_.Id -eq $red })
-        Assert-Equal 1 $gr.HeadsetIds.Count 'the replace dropped the old members'
-        Assert-Equal $s.Ids.C $gr.HeadsetIds[0] 'C is the only member now'
+        $rp = Set-VoiceGroupMembers -GroupId $red -HeadsetIds @($s.Ids.A, $s.Ids.C)
+        Assert-True $rp.Ok 'replace the member set of red'
+        Assert-True (@($rp.Moved).Count -eq 1 -and @($rp.Moved)[0].HeadsetId -eq $s.Ids.A -and @($rp.Moved)[0].FromGroupId -eq $blue) 'the replace reports A moved from blue'
+        $groups = @(Get-VoiceGroups)
+        Assert-Equal 0 (($groups | Where-Object { $_.Id -eq $blue }).HeadsetIds.Count) 'blue is empty: A moved back to red'
+        Assert-Equal 2 (($groups | Where-Object { $_.Id -eq $red }).HeadsetIds.Count) 'red has A and C, B was dropped'
 
-        Assert-True (Remove-VoiceGroupMember -GroupId $blue -HeadsetId $s.Ids.A).Ok 'remove A from blue'
-        Assert-Equal 0 ((@(Get-VoiceGroups) | Where-Object { $_.Id -eq $blue }).HeadsetIds.Count) 'blue is empty'
+        $err = ''
+        try { Invoke-DbNonQuery -Name 'voice_group_members.add' -Parameters @{ group_id = $blue; headset_id = $s.Ids.A } | Out-Null } catch { $err = $_.Exception.Message }
+        Assert-Equal 1 @(($groups | Where-Object { $_.HeadsetIds -contains $s.Ids.A })).Count 'the database keeps one group per headset'
+        Assert-Equal 0 ((@(Get-VoiceGroups) | Where-Object { $_.Id -eq $blue }).HeadsetIds.Count) 'a raw second add is refused or ignored by the unique index'
+
+        Assert-True (Remove-VoiceGroupMember -GroupId $red -HeadsetId $s.Ids.A).Ok 'remove A from red'
+        Assert-Equal 0 @(@(Get-VoiceGroups) | Where-Object { $_.HeadsetIds -contains $s.Ids.A }).Count 'A is in no group'
         Assert-False (Add-VoiceGroupMember -GroupId 9999 -HeadsetId $s.Ids.A).Ok 'an unknown group is refused'
         Assert-False (Add-VoiceGroupMember -GroupId $blue -HeadsetId 99999).Ok 'an unknown headset is refused'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $s.Sandbox | Out-Null
+    }
+}
+
+Invoke-RegressionTest -Name 'voice groups: migration 014 keeps the newest membership and reports the others' -Test {
+    $s = New-VoiceSandbox -Name 'vgmig'
+    try {
+        $red  = (New-VoiceGroup -Name 'Red').Id
+        $blue = (New-VoiceGroup -Name 'Blue').Id
+        # Rebuild the pre-014 state: no unique index, A in red then in blue, B in red.
+        Invoke-DbNonQuery -Sql 'DROP INDEX IF EXISTS ux_voice_members_headset;' | Out-Null
+        foreach ($p in @(@($red, $s.Ids.A), @($red, $s.Ids.B), @($blue, $s.Ids.A))) {
+            Invoke-DbNonQuery -Sql ('INSERT INTO voice_group_members (group_id, headset_id) VALUES ({0}, {1});' -f $p[0], $p[1]) | Out-Null
+        }
+        $file = Join-Path $modulesRoot 'db\schema\014_voice_group_one_per_headset.sql'
+        Invoke-DbNonQuery -Sql (Get-Content -LiteralPath $file -Raw -Encoding UTF8) | Out-Null
+        $script:VoiceGroupReportDone = $true
+        $groups = @(Get-VoiceGroups)
+        Assert-True (($groups | Where-Object { $_.Id -eq $blue }).HeadsetIds -contains $s.Ids.A) 'A stays in blue, its latest group'
+        Assert-Equal 1 (($groups | Where-Object { $_.Id -eq $red }).HeadsetIds.Count) 'red keeps B only'
+        Assert-Equal 1 (Write-VoiceGroupMembershipReport) 'one removed membership is reported'
+        Assert-Equal 0 (Write-VoiceGroupMembershipReport) 'the report is written once'
     } finally {
         Remove-TempDatabaseRoot -Sandbox $s.Sandbox | Out-Null
     }
@@ -146,7 +179,7 @@ Invoke-RegressionTest -Name 'voice groups: deleting a group or removing a headse
         $red  = (New-VoiceGroup -Name 'Red').Id
         $blue = (New-VoiceGroup -Name 'Blue').Id
         Set-VoiceGroupMembers -GroupId $red  -HeadsetIds @($s.Ids.A, $s.Ids.B) | Out-Null
-        Set-VoiceGroupMembers -GroupId $blue -HeadsetIds @($s.Ids.A, $s.Ids.C) | Out-Null
+        Set-VoiceGroupMembers -GroupId $blue -HeadsetIds @($s.Ids.C) | Out-Null
 
         Remove-Headset -ID $s.Ids.A
         $groups = @(Get-VoiceGroups)
@@ -154,7 +187,7 @@ Invoke-RegressionTest -Name 'voice groups: deleting a group or removing a headse
         $redIds = @(($groups | Where-Object { $_.Id -eq $red }).HeadsetIds)
         Assert-True ($redIds.Count -eq 1 -and $redIds[0] -eq $s.Ids.B) 'A left red by cascade'
         $blueIds = @(($groups | Where-Object { $_.Id -eq $blue }).HeadsetIds)
-        Assert-True ($blueIds.Count -eq 1 -and $blueIds[0] -eq $s.Ids.C) 'A left blue by cascade'
+        Assert-True ($blueIds.Count -eq 1 -and $blueIds[0] -eq $s.Ids.C) 'blue keeps C'
 
         Assert-True (Remove-VoiceGroup -Id $red).Ok 'delete red'
         $left = @(Invoke-DbQuery -Name 'voice_group_members.list')

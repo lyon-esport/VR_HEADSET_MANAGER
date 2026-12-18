@@ -152,10 +152,10 @@ Assert-Case 'announce: the Stream Deck key reaches the Talk page as an announcem
 
 # ------------------------------------------------------------------ conference
 Reset-Fakes
-$groups = @([PSCustomObject]@{ Id = 2; Name = 'B'; HeadsetIds = @(2, 4) }, [PSCustomObject]@{ Id = 1; Name = 'A'; HeadsetIds = @(1, 2) })
+$groups = @([PSCustomObject]@{ Id = 2; Name = 'B'; HeadsetIds = @(4) }, [PSCustomObject]@{ Id = 1; Name = 'A'; HeadsetIds = @(1, 2) })
 $rows = @(1, 2, 4 | ForEach-Object { @{ Id = $_; Name = "Q$_"; Ip = "10.0.0.$_" } })
 function Format-Plan($Plan) { return (@($Plan | Where-Object { $_ } | ForEach-Object { '{0}:{1}' -f $_.Key, (@($_.Rows | ForEach-Object { $_.Id }) -join ',') }) -join ' ') }
-Assert-Case 'conference: a headset in two groups joins the first one' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1', 'g2' -Groups $groups -Rows $rows)) -eq 'g1:1,2 g2:4')
+Assert-Case 'conference: each group runs with its own headsets' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1', 'g2' -Groups $groups -Rows $rows)) -eq 'g1:1,2 g2:4')
 Assert-Case 'conference: the one of everybody wins' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1', 'all' -Groups $groups -Rows $rows)) -eq 'all:1,2,4')
 Assert-Case 'conference: push to talk off stays out' ((Format-Plan (Resolve-VoiceConferencePlan -Wish 'g1' -Groups $groups -Rows $rows -OffIds 2)) -eq 'g1:1')
 Assert-Case 'conference: nothing wanted, a deleted group' ((Format-Plan (Resolve-VoiceConferencePlan -Groups $groups -Rows $rows)) -eq '' -and (Format-Plan (Resolve-VoiceConferencePlan -Wish 'g9' -Groups $groups -Rows $rows)) -eq '')

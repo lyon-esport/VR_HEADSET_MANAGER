@@ -12,8 +12,8 @@
 #   app_kv 'voice_conferences'      wish, written here:     { all|g<id>: { by; at } }
 #   app_kv 'voice_conference_live'  state, written by the host: { pid; start; atMs; items: [ conference ] }
 #
-# Rules (Resolve-VoiceConferencePlan): the conference of everybody wins over the ones of the groups, a headset in two
-# groups joins the first one only, a headset with push to talk off stays out.
+# Rules (Resolve-VoiceConferencePlan): the conference of everybody wins over the ones of the groups (a headset is in
+# one group at most, migration 014), a headset with push to talk off stays out.
 # Requires: database.ps1, companion_api.ps1, voice_ptt.ps1. No code runs at dot-source time. ASCII only.
 ###############################################################
 
@@ -47,12 +47,11 @@ function Resolve-VoiceConferencePlan {
     param([string[]]$Wish = @(), [array]$Groups = @(), [array]$Rows = @(), [int[]]$OffIds = @())
     $free = @(@($Rows) | Where-Object { $_ -and $OffIds -notcontains [int]$_.Id })
     if ($Wish -contains 'all') { return @(@{ Key = 'all'; Type = 'all'; Id = 0; Name = (Get-VoiceText -Key 'TargetAll' -Fallback 'All headsets'); Rows = $free }) }
-    $plan = @(); $taken = @()
+    $plan = @()
     foreach ($g in @(@($Groups) | Where-Object { $_ } | Sort-Object { [int]$_.Id })) {
         $key = Get-VoiceConferenceKey -Type group -Id ([int]$g.Id)
         if ($Wish -notcontains $key) { continue }
-        $mine = @($free | Where-Object { @($g.HeadsetIds) -contains [int]$_.Id -and $taken -notcontains [int]$_.Id })
-        $taken += @($mine | ForEach-Object { [int]$_.Id })
+        $mine = @($free | Where-Object { @($g.HeadsetIds) -contains [int]$_.Id })
         $plan += @{ Key = $key; Type = 'group'; Id = [int]$g.Id; Name = [string]$g.Name; Rows = $mine }
     }
     return $plan

@@ -4757,8 +4757,16 @@ function Show-SubMenu-Voice {
                 if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptGroupId' -Fallback 'Group id')))).Trim(), [ref]$gid) -or $gid -le 0) { continue }
                 $line = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptHeadsetIds' -Fallback 'Headset ids separated by commas (empty = nobody)')))).Trim()
                 $ids = @(@($line -split '[,; ]+') | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+                $before = @(Get-VoiceGroups)
                 $r = Set-VoiceGroupMembers -GroupId $gid -HeadsetIds $ids
-                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                if ($r.Ok) {
+                    foreach ($mv in @($r.Moved)) {
+                        $hn = (@($before | ForEach-Object { $_.Headsets }) | Where-Object { $_.Id -eq $mv.HeadsetId } | Select-Object -First 1).Name
+                        $gn = ($before | Where-Object { $_.Id -eq $mv.FromGroupId } | Select-Object -First 1).Name
+                        Write-Host ('  ' + ((Get-VoiceText -Key 'CliMovedFrom' -Fallback '{0} moved from {1} (a headset is in one team only).') -f $hn, $gn)) -ForegroundColor Yellow
+                    }
+                    Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok
+                } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }
             '6' {

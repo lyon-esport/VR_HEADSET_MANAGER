@@ -124,9 +124,9 @@
     Recolor: 'Group colour',
     DeleteGroup: 'Delete group',
     ConfirmDelete: 'Delete the group "{0}"? The headsets stay registered.',
-    GripTitle: 'Drag to move. Hold Ctrl while dropping (or long-press on a touch screen) to copy to another group. Drop on Unassigned to remove from the group.',
+    GripTitle: 'Drag to move it to another team (a headset is in one team only). Drop on Unassigned to take it out of its team.',
     TileMenu: 'Groups of this headset',
-    TileMenuTitle: 'Member of',
+    TileMenuTitle: 'Team',
     Listen: 'Listen',
     ListenStarting: 'Starting...',
     ListenOn: 'Listening',
@@ -167,7 +167,7 @@
     ServerError: 'Server error.',
     Saved: 'Saved.',
     ErrGeneric: 'The request failed.',
-    Help: 'Join a team, everybody or a headset to hear the players at once. Phone call mode: your microphone stays open while you are in; Mute to only listen. Walkie-talkie mode: hold Hold to talk (or the {0} key) to talk. Start conference lets the players of a team hear each other; Stop conference takes everybody out. Announce: the players hear only you. Drag a headset tile onto another group to move it; hold Ctrl while dropping (or long-press on a touch screen, then drag) to copy it, so a headset can be in several groups. Drop it on Unassigned to remove it from the group. Drag an operator to the global section or to a group: an operator in a group talks to that group only.',
+    Help: 'Join a team, everybody or a headset to hear the players at once. Phone call mode: your microphone stays open while you are in; Mute to only listen. Walkie-talkie mode: hold Hold to talk (or the {0} key) to talk. Start conference lets the players of a team hear each other; Stop conference takes everybody out. Announce: the players hear only you. Drag a headset tile onto another group to move it there (a headset is in one team only). Drop it on Unassigned to take it out of its team. Drag an operator to the global section or to a group: an operator in a group talks to that group only.',
     RemoteReleased: 'Remote talk released automatically (no key release received).',
     RemoteDuplicate: 'Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.',
     OnlineYes: 'online',
@@ -1362,28 +1362,29 @@
     });
   }
 
-  // Moves or copies a headset tile. from = 0 for the pool. dest = {kind:'pool'} or {kind:'group', gid}.
-  function dropHeadset(hid, from, dest, copy) {
+  // Moves a headset tile. A headset is in one group at most: 'add' on the server also takes it out of its old group.
+  // from = 0 for the pool. dest = {kind:'pool'} or {kind:'group', gid}.
+  function dropHeadset(hid, from, dest) {
     var ops = [];
     if (dest.kind === 'pool') {
-      if (!from) return;
-      ops.push([from, 'remove']);
+      groups.forEach(function (g) { if (g.headsetIds.indexOf(hid) >= 0) ops.push([g.id, 'remove']); });
+      if (!ops.length) return;
     } else {
       if (dest.gid === from) return;
-      var g = groupById(dest.gid);
-      if (!g) return;
-      if (g.headsetIds.indexOf(hid) < 0) ops.push([dest.gid, 'add']);
-      if (!copy && from) ops.push([from, 'remove']);
+      if (!groupById(dest.gid)) return;
+      ops.push([dest.gid, 'add']);
     }
-    // optimistic local update, then the server (added first, removed second: a failure never loses the headset)
-    ops.forEach(function (o) {
-      var gg = groupById(o[0]); if (!gg) return;
-      var i = gg.headsetIds.indexOf(hid);
-      if (o[1] === 'add' && i < 0) gg.headsetIds.push(hid);
-      if (o[1] === 'remove' && i >= 0) gg.headsetIds.splice(i, 1);
-    });
+    moveLocal(hid, dest.kind === 'pool' ? 0 : dest.gid);
     renderAll();
     applyMemberOps(hid, ops);
+  }
+  // Optimistic local state: the headset only in group gid (0 = in none).
+  function moveLocal(hid, gid) {
+    groups.forEach(function (g) {
+      var i = g.headsetIds.indexOf(hid);
+      if (g.id === gid && i < 0) g.headsetIds.push(hid);
+      if (g.id !== gid && i >= 0) g.headsetIds.splice(i, 1);
+    });
   }
 
   function createGroup() {
@@ -1683,7 +1684,7 @@
   }
 
   // ---- drag and drop (Pointer Events: mouse, touch, pen) -----------------------------------------
-  var LONG_PRESS_MS = 450, DRAG_THRESHOLD = 6;
+  var DRAG_THRESHOLD = 6;
   var drag = null;
   var scrollTimer = 0;
 
@@ -1704,7 +1705,7 @@
     clearInterval(scrollTimer); scrollTimer = 0;
     if (drag.ghost && drag.ghost.parentNode) drag.ghost.parentNode.removeChild(drag.ghost);
     if (drag.tile) drag.tile.classList.remove('dragging-src');
-    if (drag.grip) { drag.grip.classList.remove('copy-armed'); try { drag.grip.releasePointerCapture(drag.pid); } catch (e) {} }
+    if (drag.grip) { try { drag.grip.releasePointerCapture(drag.pid); } catch (e) {} }
     setDropHighlight(null);
     drag = null;
     if (pendingRender) renderAll(); else renderOperators();
@@ -1717,21 +1718,15 @@
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     var device = grip.getAttribute('data-opgrip');
     if (device) {
-      drag = { device: device, x: e.clientX, y: e.clientY, lastY: e.clientY, pid: e.pointerId, active: false, copy: false, tile: grip, grip: grip, name: grip.textContent, timer: 0, ghost: null };
+      drag = { device: device, x: e.clientX, y: e.clientY, lastY: e.clientY, pid: e.pointerId, active: false, tile: grip, grip: grip, name: grip.textContent, timer: 0, ghost: null };
       try { grip.setPointerCapture(e.pointerId); } catch (x) {}
       return;
     }
     var tile = grip.closest('.tile');
     var h = headsetById(parseInt(tile.getAttribute('data-hid'), 10));
     drag = { id: parseInt(tile.getAttribute('data-hid'), 10), from: parseInt(tile.getAttribute('data-gid'), 10) || 0,
-             x: e.clientX, y: e.clientY, lastY: e.clientY, pid: e.pointerId, type: e.pointerType, active: false, copy: false,
+             x: e.clientX, y: e.clientY, lastY: e.clientY, pid: e.pointerId, type: e.pointerType, active: false,
              tile: tile, grip: grip, name: h ? h.name : '', timer: 0, ghost: null };
-    if (e.pointerType !== 'mouse') {
-      var d = drag;
-      drag.timer = setTimeout(function () {
-        if (drag === d && !d.active) { d.copy = true; grip.classList.add('copy-armed'); try { if (navigator.vibrate) navigator.vibrate(30); } catch (x) {} }
-      }, LONG_PRESS_MS);
-    }
     try { grip.setPointerCapture(e.pointerId); } catch (x) {}
   });
 
@@ -1760,8 +1755,6 @@
     drag.ghost.style.top = (e.clientY + 12) + 'px';
     var over = dropElAt(e.clientX, e.clientY);
     setDropHighlight(over);
-    var copyNow = !drag.device && (drag.copy || e.ctrlKey || e.metaKey);
-    drag.ghost.classList.toggle('copy', !!(copyNow && over && over.getAttribute('data-drop') === 'group'));
   });
 
   document.addEventListener('pointerup', function (e) {
@@ -1769,13 +1762,12 @@
     var d = drag;
     if (!d.active) { endDrag(); return; }
     var over = dropElAt(e.clientX, e.clientY);   // before endDrag: it depends on what is dragged
-    var copy = d.copy || e.ctrlKey || e.metaKey;
     endDrag();
     if (!over) return;
     if (d.device) { moveOperator(d.device, parseInt(over.getAttribute('data-gid'), 10) || 0); return; }
     var kind = over.getAttribute('data-drop');
-    if (kind === 'pool') dropHeadset(d.id, d.from, { kind: 'pool' }, false);
-    else dropHeadset(d.id, d.from, { kind: 'group', gid: parseInt(over.getAttribute('data-gid'), 10) }, copy);
+    if (kind === 'pool') dropHeadset(d.id, d.from, { kind: 'pool' });
+    else dropHeadset(d.id, d.from, { kind: 'group', gid: parseInt(over.getAttribute('data-gid'), 10) });
   });
   document.addEventListener('pointercancel', function (e) { if (drag && e.pointerId === drag.pid) endDrag(); });
 
@@ -1796,9 +1788,12 @@
     m.setAttribute('role', 'group');
     var html = '<div class="mt">' + esc(t('TileMenuTitle')) + '</div>';
     if (!groups.length) html += '<div class="mt">-</div>';
+    var inAny = false;
     groups.forEach(function (g) {
-      html += '<label><input type="checkbox" data-mgid="' + g.id + '"' + (g.headsetIds.indexOf(hid) >= 0 ? ' checked' : '') + '><span class="sw" style="background:' + esc(g.color) + '"></span>' + esc(g.name) + '</label>';
+      var on = g.headsetIds.indexOf(hid) >= 0; if (on) inAny = true;
+      html += '<label><input type="radio" name="mg-' + hid + '" data-mgid="' + g.id + '"' + (on ? ' checked' : '') + '><span class="sw" style="background:' + esc(g.color) + '"></span>' + esc(g.name) + '</label>';
     });
+    if (groups.length) html += '<label><input type="radio" name="mg-' + hid + '" data-mgid="0"' + (inAny ? '' : ' checked') + '>' + esc(t('PoolTitle')) + '</label>';
     html += '<label><input type="checkbox" data-mptt' + (serverState.off[hid] ? '' : ' checked') + '>' + esc(t('PttSwitch')) + '</label>';
     m.innerHTML = html;
     tile.appendChild(m);
@@ -1809,13 +1804,10 @@
     m.addEventListener('change', function (e) {
       var cb = e.target;
       if (cb.hasAttribute('data-mptt')) { setHeadsetPtt(hid, cb.checked); return; }
-      var gid = parseInt(cb.getAttribute('data-mgid'), 10);
-      var g = groupById(gid);
-      if (!g) return;
-      var i = g.headsetIds.indexOf(hid);
-      if (cb.checked && i < 0) g.headsetIds.push(hid);
-      if (!cb.checked && i >= 0) g.headsetIds.splice(i, 1);
-      applyMemberOps(hid, [[gid, cb.checked ? 'add' : 'remove']]);
+      if (!cb.checked) return;
+      var gid = parseInt(cb.getAttribute('data-mgid'), 10) || 0;
+      var cur = groups.filter(function (g) { return g.headsetIds.indexOf(hid) >= 0; })[0];
+      dropHeadset(hid, cur ? cur.id : 0, gid ? { kind: 'group', gid: gid } : { kind: 'pool' });
     });
   }
 

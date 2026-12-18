@@ -218,7 +218,8 @@ function Invoke-RouteVoiceGroupsMembers {
         $r = Set-VoiceGroupMembers -GroupId $gid -HeadsetIds $ids.ToArray()
         $unknown = (-not $r.Ok) -and ($r.Error -eq (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.'))
         $code = if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 }
-        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; count = [int]$r.Count; error = [string]$r.Error } -StatusCode $code
+        $moved = @(@($r.Moved) | Where-Object { $_ } | ForEach-Object { [ordered]@{ headsetId = [int]$_.HeadsetId; fromGroupId = [int]$_.FromGroupId } })
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; count = [int]$r.Count; moved = $moved; error = [string]$r.Error } -StatusCode $code -Depth 4
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {
@@ -248,7 +249,7 @@ function Invoke-RouteVoiceGroupsMember {
         $r = if ($action -eq 'add') { Add-VoiceGroupMember -GroupId $gid -HeadsetId $hid } else { Remove-VoiceGroupMember -GroupId $gid -HeadsetId $hid }
         $unknown = (-not $r.Ok) -and ($r.Error -in @((Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.'), (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.')))
         $code = if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 }
-        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $code
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; movedFrom = [int]$r.FromGroupId; error = [string]$r.Error } -StatusCode $code
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {
