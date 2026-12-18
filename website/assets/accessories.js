@@ -25,7 +25,8 @@
  *   icon(type)           -> inline SVG string of the type icon (settings dialog, Haptic devices tab)
  *   levelClass(a)        -> 'ok' | 'warn' | 'crit' | 'off' with the loaded thresholds (the .acc-chip colour classes)
  *
- * opts: { headsetId, warn, crit, link (default true: chips are buttons), variant ('overlay' = big),
+ * opts: { headsetId, warn, crit, link (default true: chips are buttons), variant ('overlay' = big,
+ *         'icons' = one small battery-coloured icon per accessory, no text: headset list),
  *         connectedOnly (true: hide disconnected accessories) }
  */
 (function () {
@@ -166,7 +167,8 @@
       var b   = batteryOf(a);
       var txt = b === null ? '-' : (Math.round(b) + ' %');
       var tip = esc(tooltip(a));
-      var inner = iconSvg(a.type) + '<span class="acc-val">' + esc(txt) + '</span>';
+      var inner = iconSvg(a.type) + (opts.variant === 'icons' ? '' : '<span class="acc-val">' + esc(txt) + '</span>');
+      if (opts.variant === 'icons') tip = esc(tooltip(a) + '\nBattery: ' + txt);
       var cls = 'acc-chip acc-' + lvl;
       var aria = esc((a.name || a.id) + ' battery ' + txt);
       if (!link) return '<span class="' + cls + '" title="' + tip + '" aria-label="' + aria + '">' + inner + '</span>';
@@ -174,7 +176,8 @@
              'data-acc-url="' + esc(historyUrl(hid, a)) + '">' + inner + '</button>';
     }).join('');
     if (!chips) return '';
-    return '<div class="acc-row' + (opts.variant === 'overlay' ? ' acc-row-overlay' : '') + '">' + chips + '</div>';
+    var rowCls = opts.variant === 'overlay' ? ' acc-row-overlay' : (opts.variant === 'icons' ? ' acc-row-icons' : '');
+    return '<div class="acc-row' + rowCls + '">' + chips + '</div>';
   }
 
   // Delegated, so it survives the tables / tiles being re-rendered on every poll.
@@ -205,7 +208,10 @@
     // Overlay (OBS / Video Monitor iframe): same scale as the battery pill next to it.
     '.acc-row-overlay{justify-content:center;gap:10px;font-size:clamp(22px,4vw,30px);margin-top:16px;' +
       'text-shadow:0 2px 6px rgba(0,0,0,0.35)}' +
-    '.acc-row-overlay .acc-chip{padding:6px 14px;gap:8px}';
+    '.acc-row-overlay .acc-chip{padding:6px 14px;gap:8px}' +
+    // Icons only (headset list): small, borderless, coloured by battery level; battery in the tooltip.
+    '.acc-row-icons{justify-content:center;gap:3px;margin-top:3px;font-size:13px}' +
+    '.acc-row-icons .acc-chip,[data-theme="light"] .acc-row-icons .acc-chip{border:0;background:none;padding:1px;border-radius:4px}';
   var style = document.createElement('style');
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);

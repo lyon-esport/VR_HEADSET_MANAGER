@@ -691,7 +691,10 @@
         return '<tr data-ping="' + pingStr + '" data-scrcpy="' + scrcpyStr + '">' +
           '<td>' + esc(r['id'] || '') + '</td>' +
           '<td><button type="button" class="mon-name-btn" data-settings-headset="' + dn + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button>' +
-            Accessories.render(r['accessories'], { headsetId: r['id'] }) + '</td>' +
+            // One small icon per accessory that is connected to this headset and up (headset reachable).
+            Accessories.render((pingOk || adbOk) && Array.isArray(r['accessories'])
+              ? r['accessories'].filter(function(a) { return a && (a.connected === true || a.connected === 'true' || a.connected === 1); })
+              : [], { headsetId: r['id'], variant: 'icons' }) + '</td>' +
           '<td style="font-family:monospace;font-size:12px">' + esc(r['ip_address'] || '') + '</td>' +
           '<td class="center">' + pill(pingOk ? 'OK' : 'KO', pingOk ? 'pill-green' : 'pill-red') + '</td>' +
           '<td class="center">' + pill(adbOk  ? ('OK' + (r['adb_transport'] ? ' ' + r['adb_transport'] + (r['adb_transport'] === 'WiFi' && r['adb_wifi_mode'] ? ' (' + r['adb_wifi_mode'] + ')' : '') : '')) : 'KO', adbOk  ? 'pill-green' : 'pill-red') + '</td>' +
