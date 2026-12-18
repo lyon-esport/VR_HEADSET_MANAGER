@@ -472,6 +472,9 @@ function Get-PublishedUsbSnapshot {
 $script:SlowRoutes = @{
     '/api/voice/listen'                  = $true   # starts scrcpy + ffmpeg (about 5 s to first audio)
     '/api/voice/conference'              = $true   # starts a process
+    '/api/voice/sounds'                  = $true   # ffmpeg converts an upload / makes a built-in sound
+    '/api/voice/sound-file'              = $true   # may make a built-in sound with ffmpeg
+    '/api/voice/sound'                   = $true   # ffmpeg push + companion HTTP
     '/api/voice/reduce'                  = $true   # companion HTTP to the headsets
     '/api/voice/enabled'                 = $true   # companion HTTP to the headset
     '/api/voice/delivery'                = $true   # GET /voice/status of each target headset (parallel, <= 800 ms)
@@ -928,6 +931,11 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/operator',                    'Invoke-RouteVoiceOperator')       # operator name of a device (unique random name)
     ,@('POST',  '/api/voice/operator/scope',              'Invoke-RouteVoiceOperatorScope')  # limits an operator to one group
     ,@('POST',  '/api/voice/conference',                  'Invoke-RouteVoiceConference')     # players of a group (or all) hear each other
+    ,@('GET',   '/api/voice/sounds',                      'Invoke-RouteVoiceSounds')         # sounds: built-in, uploaded, chosen
+    ,@('POST',  '/api/voice/sounds',                      'Invoke-RouteVoiceSoundAdd')       # upload a sound (converted by ffmpeg)
+    ,@('POST',  '/api/voice/sounds/delete',               'Invoke-RouteVoiceSoundDelete')
+    ,@('GET',   '/api/voice/sound-file',                  'Invoke-RouteVoiceSoundFile')      # the WAV of a sound (preview)
+    ,@('POST',  '/api/voice/sound',                       'Invoke-RouteVoiceSoundPlay')      # announcement sound in the headsets
     ,@('GET',   '/api/voice/listen-target',               'Invoke-RouteVoiceListenTarget')
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
     ,@('POST',  '/api/voice/reduce',                      'Invoke-RouteVoiceReduce')         # voice quieter on the headset next to the operator

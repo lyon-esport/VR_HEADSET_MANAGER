@@ -143,6 +143,11 @@
     ConferenceTalking: 'Speaking: {0}',
     ConferenceWaiting: 'Waits: the global conference is on.',
     ConferencePaused: 'Paused by an announcement',
+    ScopeBanner: 'You are in {0}: only the headsets of {0} are shown.',
+    ScopeBackGlobal: 'Back to Global',
+    ShowOfflineLabel: 'Show offline headsets',
+    HeadsetOfflineTitle: 'Offline: the headset is not connected',
+    AnnounceSound: 'Announcement sound... talk after it',
     ConferenceHear: 'Hear it',
     ConferenceHearing: 'Hearing',
     ConferenceOffline: 'does not answer',
@@ -224,8 +229,10 @@
   var headsets = [];            // [{id, name}]
   var groups = [];              // [{id, name, color, sortOrder, headsetIds:[]}]
   var online = {};              // display name (underscored) -> true
+  var onlineKnown = false;      // the first /api/headsets-status answer arrived
   var talkIssue = {};           // display name -> why talk cannot work on this online headset
   var serverState = { operators: [], listens: [], conferences: [], enabled: true, off: {} };
+  var confSeen = false;      // first state read done: a conference already on then is not a "start"
   var netError = false;
   var selected = { type: 'all', id: 0 };   // last selected target (the hotkey talks to it)
   var talk = null;              // the talk of this page (voice.talk): {key, target, source}
@@ -338,10 +345,12 @@
   // ---- talk (PTT) -----------------------------------------------------------------------------
   // Reason why a target cannot be talked to (push to talk switched off on its headsets), else ''.
   function targetOff(tg) {
-    if (tg.type === 'headset') return serverState.off[tg.id] ? t('PttOffTitle') : '';
+    if (tg.type === 'headset') return serverState.off[tg.id] ? t('PttOffTitle') : headsetOffline(tg.id) ? t('HeadsetOfflineTitle') : '';
     var g = tg.type === 'group' ? groupById(tg.id) : null;
     return (g && g.headsetIds.length && g.headsetIds.every(function (id) { return serverState.off[id]; })) ? t('PttOffGroup') : '';
   }
+  // A headset ADB does not reach (red / grey dot). Unknown until the first status read: then nothing is offline.
+  function headsetOffline(hid) { var h = headsetById(hid); return !!(onlineKnown && h && !online[toDisplayName(h.name)]); }
   function setHeadsetPtt(hid, on) {
     if (on) delete serverState.off[hid]; else serverState.off[hid] = true;
     updateDynamic();
@@ -353,6 +362,7 @@
 
   // v3: off by default, the echo of the operator is cancelled in each Listen instead.
   var HALF_DUPLEX_KEY = 'vrhm-talk-halfduplex-v3';
+  var SHOW_OFFLINE_KEY = 'vrhm-talk-show-offline';
 
   // Audio loop guard. Operator voice -> headset speaker -> headset microphone -> Listen -> PC speakers
   // -> operator microphone howls. Each Listen goes through an echo canceller that knows what this page sends
@@ -396,9 +406,35 @@
     var offWhy = targetOff(target);
     if (offWhy) { toast(offWhy, true); return; }
     selectTarget(target);
+    if (target.announce) { announceWithSound(target, source); return; }
     voice.start(target, source);
   }
-  function stopTalk() { voice.stop(); }
+  function stopTalk() { annPending = null; voice.stop(); }
+
+  // An Announce first plays the announcement sound in the headsets (POST /api/voice/sound: the server knows the
+  // choice; none or the headset chime answer played=false at once), then the microphone opens once it ended.
+  // Released meanwhile = no talk.
+  var annPending = null;
+  function announceWithSound(target, source) {
+    if (annPending) return;
+    var mine = annPending = { target: target, source: source };
+    var go = function () { if (annPending === mine) { annPending = null; voice.start(target, source); } };
+    api('POST', '/api/voice/sound', { kind: 'announce', operator: opName }, 8000).then(function (r) {
+      var d = r && r.data;
+      if (!d || !d.ok || !d.played) { go(); return; }
+      toast(t('AnnounceSound'));
+      playSoundLocal(cfg.settings && cfg.settings.announceSound, (d.leadMs || 0));
+      setTimeout(go, (d.leadMs || 0) + Math.round((d.durationSec || 0) * 1000) + 150);
+    }, go);
+  }
+  // The operator hears the sound the headsets play (conference start / end, announcement) on this page too.
+  var sndAudio = null;
+  function playSoundLocal(id, delayMs) {
+    if (!id || id === 'none' || id === 'chime') return;
+    setTimeout(function () {
+      try { if (sndAudio) sndAudio.pause(); sndAudio = new Audio('/api/voice/sound-file?id=' + encodeURIComponent(id)); sndAudio.play().catch(function () {}); } catch (e) {}
+    }, delayMs || 0);
+  }
 
   // Press and release as seen from a button or a key. source: 'pointer' | 'key'.
   // Hold to talk (walkie-talkie, joined) and Announce: the microphone is open while held.
@@ -407,6 +443,7 @@
     startTalk(target, source);
   }
   function pttUp(target, source) {
+    if (annPending && annPending.source === source && targetKey(annPending.target) === targetKey(target)) { annPending = null; return; }
     if (talk && talk.key === targetKey(target) && talk.source === source) stopTalk();
   }
 
@@ -454,11 +491,7 @@
     var tag = el.tagName;
     return tag === 'INPUT' && el.type !== 'checkbox' && el.type !== 'button' && el.type !== 'color' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
   }
-  function isHotkey(e) {
-    var hk = String((cfg.settings && cfg.settings.hotkey) || 'Space');
-    if (hk.toLowerCase() === 'space') return e.code === 'Space' || e.key === ' ';
-    return e.key === hk || e.code === hk || String(e.key).toLowerCase() === hk.toLowerCase();
-  }
+  function isHotkey(e) { return window.VRHMHotkey.matches(e, cfg.settings && cfg.settings.hotkey); }
   var keyHeld = null;
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { cancelDrag(); closeMenu(); return; }
@@ -1173,7 +1206,15 @@
       if (scopeSeen || scopeId) toast(t('ScopeChanged', scopeName()));
     }
     scopeSeen = true;
+    renderScopeBanner();
     renderOperators();
+  }
+  // An operator placed in a group sees and reaches only that group: say so at the top, with the way back.
+  function renderScopeBanner() {
+    var el = $('ban-scope');
+    if (!el) return;
+    el.hidden = !scopeId;
+    if (scopeId) $('ban-scope-text').textContent = t('ScopeBanner', scopeName());
   }
   var ICON_OPERATOR = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>';
   function renderOperators() {
@@ -1287,6 +1328,7 @@
         m[x.display_name] = true;
         if (x.ptt_issue) w[x.display_name] = String(x.ptt_issue_text || x.ptt_issue);
       });
+      if (r.ok && Array.isArray(r.data)) onlineKnown = true;
       online = m; talkIssue = w;
       updateDynamic();
     });
@@ -1491,6 +1533,7 @@
       tiles[ti].classList.toggle('talking-remote', !!talkingHeadsets[hid]);
       var inConf = conferenceOf(hid);
       tiles[ti].classList.toggle('speaking', !!(inConf && inConf.speaking));
+      tiles[ti].classList.toggle('offline', headsetOffline(hid));
       var dot = tiles[ti].querySelector('[data-odot]');
       if (dot) {
         var dn = dot.getAttribute('data-odot'), on = !!online[dn], why = talkIssue[dn] || '';
@@ -1615,7 +1658,12 @@
       updateBanners();
       applyRegistry(r.data.registry || []);
       // Stop conference takes everybody out of it.
-      if (joined) { var jk = confKeyOf(joined.target); if (jk && confBefore.indexOf(jk) >= 0 && !conference(jk)) { leave(t('ConfStoppedLeft')); } }
+      if (joined) {
+        var jk = confKeyOf(joined.target);
+        if (jk && confBefore.indexOf(jk) >= 0 && !conference(jk)) { playSoundLocal(cfg.settings.conferenceStopSound); leave(t('ConfStoppedLeft')); }
+        else if (jk && confBefore.indexOf(jk) < 0 && conference(jk) && confSeen) playSoundLocal(cfg.settings.conferenceStartSound);
+      }
+      confSeen = true;
       joinSync();
       updateDynamic();
     }, function (err) { netError = true; renderStatus(); throw err; });
@@ -1840,8 +1888,7 @@
     $('page-title').textContent = t('PageTitle');
     document.title = t('PageTitle') + ' - VR Headset Manager';
     $('op-name').setAttribute('placeholder', t('OperatorPlaceholder'));
-    var hk = String((cfg.settings && cfg.settings.hotkey) || 'Space');
-    $('help-text').textContent = t('Help', hk);
+    $('help-text').textContent = t('Help', window.VRHMHotkey.label(cfg.settings && cfg.settings.hotkey));
     renderMic();
   }
 
@@ -1884,7 +1931,12 @@
     $('mic-device').addEventListener('change', onMicDeviceChange);
     fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
+    $('btn-scope-global').addEventListener('click', function () { moveOperator(myDevice(), 0); });
     $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) === '1';
+    // Offline headsets: shown greyed by default; hidden when this browser unticked it.
+    $('chk-showoffline').checked = lsGet(SHOW_OFFLINE_KEY) !== '0';
+    document.body.classList.toggle('hide-offline', !$('chk-showoffline').checked);
+    $('chk-showoffline').addEventListener('change', function () { lsSet(SHOW_OFFLINE_KEY, this.checked ? '1' : '0'); document.body.classList.toggle('hide-offline', !this.checked); });
     $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
     window.CallMode.bind($('call-mode'), { t: t, text: true });
     window.CallMode.onChange(function (here) {

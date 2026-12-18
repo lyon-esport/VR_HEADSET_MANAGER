@@ -41,10 +41,13 @@ Player voice
 | `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
 | `near_voice_reduction` | true | A headset close to the operator plays their voice more quietly, so it does not loop back (see Audio loop protection). |
 | `listen_agc` | true | The PC turns a quiet headset microphone up (up to +20 dB, towards -20 dBFS) for Listen, conferences and the Talk button answers. Paused while a loop is seen. |
+| `announce_sound` | `chime` | Sound the headsets play before an Announce: `none`, `chime` (the two tones of the headset app), `builtin:<id>` or `custom:<id>` (see *Sounds*). Read at each Announce. |
+| `conference_start_sound` | `builtin:rise` | Sound the players (and the Talk pages that joined) hear when a conference starts: `none`, `builtin:<id>` or `custom:<id>`. |
+| `conference_stop_sound` | `builtin:fall` | Same, just before a conference stops. |
 | `answer_tail_sec` | 5 | No longer used by the pages (captures now stay joined until *Leave call*). Kept for older configs. |
 | `headset_mic_source` | `auto` | Who sends the headset microphone: `auto` (Companion app, scrcpy when it cannot), `companion` or `scrcpy`. |
 | `latch_mode` | false | Call mode of a browser where nobody chose one yet: false = walkie-talkie, true = phone call. |
-| `hotkey` | Space | Talk page: key held to talk. |
+| `hotkey` | Space | Talk page key: walkie-talkie = held to talk, phone call = press to mute / unmute. A `KeyboardEvent.code` (`Space`, `F9`, `KeyT`, `Numpad0`...); a value typed by hand (`t`, `F9`) still works. Set on the config page with *Set key* + a key press (`website/assets/hotkey.js`): Tab, Escape, F5, F11, F12 and keys held with Ctrl / Alt / Windows are refused (the Talk page ignores those). |
 | `transport` | tcp | RTSP transport used by the headset (`tcp` or `udp`). |
 | `conference_max_speakers` | 4 | How many voices a conference plays at the same time (1-8): the loudest ones. |
 | `jitter_ms` | 40 | Headset jitter buffer, clamped to 20-300. |
@@ -71,6 +74,11 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. With `on: false, ifUnused: true` the listen goes on when another page still plays it. |
 | `POST /api/voice/enabled` | slow | `{headsetId, enabled}`: push to talk on / off for one headset. Answers `{ok, enabled, applied, error}`; `applied` = the headset took it now, otherwise it is sent when the headset reports. |
 | `POST /api/voice/conference` | slow | `{type:'group'\|'all', id, on, operator}` -> `{ok, error}`: switches a conference (see *Conference*). 403 for a section the operator is not placed in. |
+| `GET /api/voice/sounds` | slow | `{ok, builtin:[{id,label}], custom:[{id,name,durationSec}], choices:{announce, conference_start, conference_stop}, maxBytes, maxSec}`. |
+| `POST /api/voice/sounds` | fast | `{name, data: base64}` -> `{ok, id, error}`: adds a sound (`Add-VoiceSound`). Permission `conference.switch`. Body at most 4.3 MB. |
+| `POST /api/voice/sounds/delete` | fast | `{id: 'custom:<id>'}` -> `{ok, error}`. A choice that used it goes back to its default. |
+| `GET /api/voice/sound-file?id=` | slow | The WAV of a sound (config page preview, Talk page). 404 when unknown. |
+| `POST /api/voice/sound` | slow | `{kind:'announce', operator}` -> `{ok, played, durationSec, leadMs, error}`: plays the announcement sound in the operator's place (everybody, or their group). The Talk page opens the microphone after `leadMs + durationSec`. |
 | `GET /api/voice/state` | fast | Active operators (`announce` = an announcement), listens, pushes, and `conferences:[{key, type, id, by, path, running, paused, waiting, headsets:[{id, name, state, speaking}]}]`. |
 | `GET /api/voice/delivery?operator=` | slow | While that operator talks: does each target headset hear it? -> `{ok, active, path, headsets:[{headsetId, name, status, state, packets, lost, underruns, levelDb, lastPacketAgoMs, error}], summary:{heard, silent, waiting, failed, total}}`. `status` is `heard` (playing, fresh packets, output level above -45 dBFS), `silent` (playing but near silence), `waiting` (not playing yet / no recent packet), `error`, `idle` (no session for the path), `novoice` (Companion without the voice feature, HTTP 404) or `unreachable`. One parallel `GET /voice/status` per headset, at most 800 ms; a headset that did not answer is not asked again for 5 s (`Get-VoiceDelivery`). |
 | `GET /api/voice/config[?operator=]` | fast | PTT settings, operator path, RTSP/WebRTC ports, `whipBaseUrl` / `whepBaseUrl` (`http://<host>:<webrtc port>`, or `https://<host>:<https port>/webrtc` for a page opened over HTTPS), `https` (`{enabled, running, port, lastError, caFingerprint}`), `mediamtxEnabled`, `texts` (translated Talk page texts). |
@@ -180,6 +188,10 @@ Two loops can squeal. *Voice loop*: headset speaker, operator microphone, headse
 
 An operator is always in exactly one place: the *Global* section (talks to and hears everyone, a group or one headset) or one group (that group only). Both show the connected operators as chips; drag a chip to another place, or press Left / Right on it. Console: Voice menu, `O`. An operator in a group sees the talk and listen buttons of that group only, "all" means that group, and the server refuses a talk or a listen outside it, also from the capture pages and the Stream Deck. A new operator starts in Global. The place belongs to the browser, not to the name: a new name keeps it. Deleting the group puts its operators back in Global.
 
+An operator placed in a group sees only that group: the Talk page says so in a banner at the top (*You are in Team A: only the headsets of Team A are shown*) with a **Back to Global** button (`POST /api/voice/operator/scope`, group 0).
+
+**Offline headsets** (no ADB, grey dot) stay on the Talk page, dimmed, with a dashed border and their *Join call* disabled. The option *Show offline headsets* (on by default, kept per browser in `localStorage` `vrhm-talk-show-offline`) hides them; dragging still works for the visible ones.
+
 *Connected* = a Talk page of that browser polled `GET /api/voice/state` (header `X-VRHM-Device`) in the last 75 s; closing the page removes it at once. An operator not seen for 30 days is forgotten.
 
 Places, names and profiles are stored in the app_kv row `voice_operators` (`devices.<id> = {name, at, scope, role}`, `scope` = group id, 0 = Global). Every place rule goes through `Resolve-VoiceScopedTarget`.
@@ -219,9 +231,19 @@ Delay added by the PC: 21 to 40 ms, depending on where a packet falls in the 20 
 
 ## Announcement
 
-The *ANNOUNCE* button (Global section, or the group the operator is placed in) is a talk, held or latched like the others, during which **only this operator is heard**: the conferences it reaches are silent, and the headsets play no other operator. It always has the tone at the start, a minimum volume of 80 %, and the exclusive sound focus of the headset. Every Talk page shows a red banner with the name of the operator. Conferences go on by themselves at the release.
+The *ANNOUNCE* button (Global section, or the group the operator is placed in) is a talk, held or latched like the others, during which **only this operator is heard**: the conferences it reaches are silent, and the headsets play no other operator. It starts with the announcement sound (see *Sounds*; the headset chime by default), a minimum volume of 80 %, and the exclusive sound focus of the headset. Every Talk page shows a red banner with the name of the operator. Conferences go on by themselves at the release.
 
 An operator placed in a group announces to that group only. The right to announce is the permission `announce` of the profiles. Console: Voice menu, `A` (PC microphone). Stream Deck: Push to talk key, *Talk to* = *Announcement*. API: `announce: true` in the target of `/api/voice/ptt/start` or `/api/voice/remote-ptt`.
+
+## Sounds
+
+Short sounds the players hear: before an **Announce**, when a **conference starts**, and just before it **stops**. Each one is chosen on the config page (Push to talk, *Sounds*), in the console (Voice menu, `U`) or with `Set-VoiceSound -Kind announce|conference_start|conference_stop -Id <id>`:
+
+* `none`: no sound. `chime` (announcement only): the two short tones the headset app plays itself, as before.
+* Built-in: `builtin:station` (Station chime), `builtin:twotone`, `builtin:bell`, `builtin:beep` (Radio beep), `builtin:rise`, `builtin:fall`. They are synthesized by ffmpeg (`aevalsrc`, notes defined in `$script:VoiceSoundBuiltins`) on first use, so no third-party audio is shipped.
+* Uploaded: `custom:<id>`. MP3, WAV, OGG, FLAC or M4A, at most 3 MB, recognised by its first bytes (`Get-VoiceSoundFormat`), converted to 48 kHz mono WAV, cut at 8 s, loudness evened out (`loudnorm`). Stored on this PC in `data\voice_sounds` (git-ignored, never committed). Deleting one puts a choice that used it back to its default. Only upload sounds you have the right to play.
+
+How it plays (`Send-VoiceSound`): an ffmpeg push of the WAV, paced by `arealtime`, with 1 s of silence in front so the headset is connected before the sound starts, to the operator path of the operator *VRHM sounds*, then `/voice/play` without the chime and with `maxSec`: the headset and the push end by themselves; the session leaves the state when its `until` passes. Conference start: after the mixer started. Conference stop: before the mixer stops. Announce: the Talk page asks `POST /api/voice/sound`, shows *Announcement sound...*, plays the same sound locally, and opens the microphone once it ended; a release meanwhile cancels the talk. A Talk page that joined the conference plays the start and end sounds locally (`GET /api/voice/sound-file`).
 
 ## Join, mute, hold to talk
 
@@ -268,7 +290,7 @@ The Stream Deck plugin has a **Push to talk** key (see `docs\streamdeck.md`). Th
 * **Two pages, one operator name:** each page sends a random `pageId` with every read; the server keeps the live pages (seen within 10 s) per operator path in the same `app_kv` value and returns them oldest first (`pages`). Only the first page (the owner) answers key downs; the others show the banner *Another Talk page uses this operator name*.
 ## Console
 
-Main screen, key `T` (Talk): list groups with members, create / rename / recolour / delete a group, set members (headset ids), listen to a headset on/off, send a test tone (1 kHz, Opus, to `ptt/op-console`), talk from this PC microphone (DirectShow device chosen from `ffmpeg -list_devices`, any key to stop; while talking a line shows which headsets hear you, refreshed every 0.7 s, `Format-VoiceDeliveryText`), show the state, tablet and phone access over HTTPS (key `H`: running or not, address to open, certificate fingerprint), stop everything.
+Main screen, key `T` (Talk): list groups with members, create / rename / recolour / delete a group, set members (headset ids), listen to a headset on/off, send a test tone (1 kHz, Opus, to `ptt/op-console`), talk from this PC microphone (DirectShow device chosen from `ffmpeg -list_devices`, any key to stop; while talking a line shows which headsets hear you, refreshed every 0.7 s, `Format-VoiceDeliveryText`), show the state, tablet and phone access over HTTPS (key `H`: running or not, address to open, certificate fingerprint), sounds (key `U`: the announcement and conference sounds, add, delete or play a sound), stop everything.
 
 ## Companion API contract (headset side)
 

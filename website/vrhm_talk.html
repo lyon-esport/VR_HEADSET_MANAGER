@@ -56,6 +56,9 @@
     /* ---- banners ---- */
     .banner { border: 1px solid var(--warn); background: rgba(245,158,11,0.12); border-radius: 8px; padding: 10px 14px; line-height: 1.5; }
     .banner.error { border-color: var(--danger); background: rgba(239,68,68,0.12); }
+    .banner.scope { border-color: var(--accent); background: rgba(59,130,246,0.12); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .banner.scope[hidden] { display: none; }
+    .banner.scope span { flex: 1; min-width: 200px; font-weight: 700; }
     .banner strong { display: block; margin-bottom: 2px; }
 
     /* ---- control panel ---- */
@@ -141,6 +144,9 @@
     .tile { background: var(--bg3); border: 1px solid var(--border); border-left: 5px solid var(--tcolor, var(--border)); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 6px; position: relative; }
     .tile.talking-remote { border-color: var(--talk); }
     .tile.dragging-src { opacity: 0.35; }
+    .tile.offline { opacity: 0.55; border-style: dashed; }
+    .tile.offline .hname { font-style: italic; }
+    body.hide-offline .tile.offline:not(.dragging-src) { display: none; }
     .tile-top { display: flex; align-items: center; gap: 6px; }
     .grip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 0; border-radius: 6px; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
     .grip:active { cursor: grabbing; }
@@ -307,6 +313,7 @@
       <span data-t="DisabledBody">Enable it in the application configuration (Push to talk section).</span>
     </div>
     <div class="banner announce" id="ban-announce" hidden role="alert"></div>
+    <div class="banner scope" id="ban-scope" hidden role="status"><span id="ban-scope-text"></span><button type="button" class="btn" id="btn-scope-global" data-t="ScopeBackGlobal">Back to Global</button></div>
     <div class="banner" id="ban-dup" hidden role="alert">
       <span data-t="RemoteDuplicate">Another Talk page uses this operator name. Only the oldest one answers the Stream Deck: use one page per operator name.</span>
     </div>
@@ -347,6 +354,7 @@
       <div class="field">
         <span class="lbl" data-t="OptionsLabel">Options</span>
         <div style="display:flex; gap:14px; flex-wrap:wrap;">
+          <label class="check"><input type="checkbox" id="chk-showoffline" checked><span data-t="ShowOfflineLabel">Show offline headsets</span></label>
           <label class="check"><input type="checkbox" id="chk-halfduplex"><span data-t="HalfDuplexLabel">Mute Listen while an operator talks (only needed when you still hear an echo)</span></label>
         </div>
       </div>
@@ -383,6 +391,7 @@
 
 <script src="assets/call_mode.js"></script>
 <script src="assets/voice_client.js"></script>
+<script src="assets/hotkey.js"></script>
 <script src="assets/vrhm_talk.js"></script>
 </body>
 </html>

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="assets/topbar.css">
   <script src="assets/topbar.js"></script>
   <script src="assets/offline_guard.js" data-no-reload></script>
+  <script src="assets/hotkey.js"></script>
   <style>
     :root { --bg:#111; --text:#ccc; --card-bg:#161616; --card-border:#252525; --accent:#3b82f6; --muted:#555; }
     * { box-sizing:border-box; margin:0; padding:0; }
@@ -60,6 +61,13 @@
 
     .fld-subgroup { padding:9px 20px 5px; border-bottom:1px solid var(--card-border); font-size:10px; font-weight:700; letter-spacing:.1em; text-transform:uppercase; color:var(--accent); background:rgba(59,130,246,.04); }
     [data-theme=light] .fld-subgroup { background:rgba(59,130,246,.03); }
+    .snd-btn { font-size:12px; padding:4px 9px; margin-left:6px; }
+    .hk-cap { display:inline-block; min-width:64px; text-align:center; font:700 13px/1 ui-monospace,Consolas,monospace; padding:6px 10px; border:1px solid var(--card-border); border-bottom-width:3px; border-radius:6px; background:var(--bg2, rgba(255,255,255,.05)); }
+    .hk-cap.wait { border-color:var(--accent); color:var(--accent); font-style:italic; }
+    .fld-hint { font-size:12px; color:var(--text2, #999); }
+    .snd-list { flex-direction:column; align-items:flex-start; gap:6px; }
+    .snd-item { display:flex; align-items:center; gap:4px; }
+    .snd-up { margin-left:0; cursor:pointer; }
 
     /* Toggle */
     .fld-toggle { display:inline-flex; align-items:center; cursor:pointer; flex-shrink:0; }
@@ -807,6 +815,32 @@
       saveField(path, el.checked, st);
     }
 
+    // Talk hotkey: the next key pressed becomes the value (KeyboardEvent.code). Escape or a click elsewhere cancels.
+    var _hkStop = null;
+    function hotkeySet(btn) {
+      var row = btn.closest('.fld-row'), cap = row.querySelector('[data-hk-cap]'), hint = row.querySelector('[data-hk-hint]');
+      if (_hkStop) { _hkStop(); _hkStop = null; }
+      var old = cap.textContent;
+      cap.textContent = 'Press a key...'; cap.classList.add('wait'); hint.textContent = 'Esc to cancel';
+      _hkStop = window.VRHMHotkey.capture(function (code) {
+        _hkStop = null; cap.classList.remove('wait'); hint.textContent = '';
+        cap.textContent = window.VRHMHotkey.label(code);
+        saveField(btn.dataset.path, code, row.querySelector('.fld-status'));
+      }, function (e, why) {
+        hint.textContent = window.VRHMHotkey.label(e.code) + ' cannot be used: ' + why + '. Press another key.';
+      }, function () {
+        _hkStop = null; cap.classList.remove('wait'); cap.textContent = old; hint.textContent = '';
+      });
+    }
+    function hotkeyDefault(btn) {
+      var row = btn.closest('.fld-row');
+      if (_hkStop) { _hkStop(); _hkStop = null; }
+      row.querySelector('[data-hk-cap]').classList.remove('wait');
+      row.querySelector('[data-hk-cap]').textContent = window.VRHMHotkey.label(btn.dataset.defval);
+      row.querySelector('[data-hk-hint]').textContent = '';
+      saveField(btn.dataset.path, btn.dataset.defval, row.querySelector('.fld-status'));
+    }
+
     function onSelect(el) {
       var path = el.dataset.path;
       var row  = el.closest('.fld-row');
@@ -965,6 +999,12 @@
         }
         h += '<span class="fld-status"></span>';
 
+      } else if (f.type === 'hotkey') {
+        h += '<span class="hk-cap" data-hk-cap>' + esc(window.VRHMHotkey.label(val)) + '</span>';
+        h += '<button class="cfg-cancel-btn snd-btn" data-hk-keep data-path="' + esc(path) + '" onclick="hotkeySet(this)">Set key</button>';
+        h += '<button class="cfg-cancel-btn snd-btn" data-path="' + esc(path) + '" data-defval="' + esc(defStr || 'Space') + '" onclick="hotkeyDefault(this)">Default</button>';
+        h += '<span class="fld-hint" data-hk-hint></span><span class="fld-status"></span>';
+
       } else if (f.type === 'select') {
         h += '<select class="fld-sel" data-path="' + esc(path) + '" onchange="onSelect(this)">';
         (f.options || []).forEach(function(opt) {
@@ -1019,12 +1059,119 @@
       fields.forEach(function(f) {
         if (f.type === 'subgroup') {
           html += '<div class="fld-subgroup">' + esc(f.label) + '</div>';
+        } else if (f.type === 'sounds') {
+          html += '<div id="ptt-sounds" class="snd-box">Loading the sounds...</div>';
+          setTimeout(function () { if (_sounds) renderSounds(); loadSounds(); }, 0);
         } else {
           html += renderFieldRow(f);
         }
       });
       var el = document.getElementById(targetId);
       if (el) el.innerHTML = html;
+    }
+
+    // ── Sounds of the voice (PTT section): announcement, conference start / end, uploads ──
+    // GET /api/voice/sounds lists them; a choice is saved like any field (PTT.<kind>_sound).
+    var SOUND_KINDS = [
+      { kind: 'announce', label: 'Announcement sound', desc: 'Played in the headsets before an Announce. "Headset chime" is the two short tones the headset app plays itself.' },
+      { kind: 'conference_start', label: 'Conference start sound', desc: 'Played in the headsets of the team (and on the Talk pages that joined) when a conference starts.' },
+      { kind: 'conference_stop', label: 'Conference end sound', desc: 'Played in the headsets of the team just before a conference stops.' }
+    ];
+    var _sounds = null, _sndAudio = null;
+    function loadSounds() {
+      fetch('/api/voice/sounds', { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(j) {
+        if (!j || !j.ok) throw new Error('no list');
+        _sounds = j; renderSounds();
+      }).catch(function() {
+        var box = document.getElementById('ptt-sounds');
+        if (box) box.textContent = 'The sound list did not load (restart the web server after an update).';
+      });
+    }
+    function soundPreview(id) {
+      if (!id || id === 'none' || id === 'chime') return;
+      try { if (_sndAudio) _sndAudio.pause(); } catch (e) {}
+      _sndAudio = new Audio('/api/voice/sound-file?id=' + encodeURIComponent(id));
+      _sndAudio.play().catch(function() { showToast('The sound could not play', 2500); });
+    }
+    function renderSounds() {
+      var box = document.getElementById('ptt-sounds');
+      if (!box || !_sounds) return;
+      var h = '';
+      SOUND_KINDS.forEach(function(k) {
+        var cur = _sounds.choices[k.kind];
+        var def = cfgGet(_defaults || {}, 'PTT.' + k.kind + '_sound');
+        h += '<div class="fld-row"><div class="fld-lbl-col"><span class="fld-lbl">' + esc(k.label) + '</span><div class="fld-desc">' + esc(k.desc) + '</div></div>';
+        h += '<div class="fld-ctl-col"><select class="fld-sel" data-path="PTT.' + k.kind + '_sound" onchange="onSoundSelect(this)">';
+        h += '<option value="none"' + (cur === 'none' ? ' selected' : '') + '>No sound</option>';
+        if (k.kind === 'announce') h += '<option value="chime"' + (cur === 'chime' ? ' selected' : '') + '>Headset chime</option>';
+        h += '<optgroup label="Built-in">';
+        _sounds.builtin.forEach(function(b) { h += '<option value="' + esc(b.id) + '"' + (cur === b.id ? ' selected' : '') + '>' + esc(b.label) + '</option>'; });
+        h += '</optgroup>';
+        if (_sounds.custom.length) {
+          h += '<optgroup label="Uploaded">';
+          _sounds.custom.forEach(function(c) { h += '<option value="' + esc(c.id) + '"' + (cur === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; });
+          h += '</optgroup>';
+        }
+        h += '</select>';
+        h += '<button class="cfg-cancel-btn snd-btn" title="Listen here" onclick="soundPreview(this.parentNode.querySelector(\'select\').value)">&#9654;</button>';
+        if (def && def !== cur) h += '<button class="cfg-cancel-btn snd-btn" title="Back to the default" data-def="' + esc(def) + '" onclick="soundDefault(this)">Default</button>';
+        h += '<span class="fld-status"></span></div></div>';
+      });
+      h += '<div class="fld-row"><div class="fld-lbl-col"><span class="fld-lbl">Uploaded sounds</span><div class="fld-desc">'
+        + 'Add your own sound: MP3, WAV, OGG, FLAC or M4A, at most ' + Math.round(_sounds.maxBytes / 1048576) + ' MB. It is cut at '
+        + _sounds.maxSec + ' seconds and its loudness is evened out. Stored on this PC only (data\\voice_sounds). Use sounds you have the right to play.</div></div>';
+      h += '<div class="fld-ctl-col snd-list">';
+      _sounds.custom.forEach(function(c) {
+        h += '<div class="snd-item"><span>' + esc(c.name) + ' <span class="fld-unit">(' + c.durationSec + ' s)</span></span>'
+          + '<button class="cfg-cancel-btn snd-btn" title="Listen here" onclick="soundPreview(\'' + esc(c.id) + '\')">&#9654;</button>'
+          + '<button class="cfg-cancel-btn snd-btn" title="Delete" onclick="soundDelete(\'' + esc(c.id) + '\')">&#10005;</button></div>';
+      });
+      h += '<label class="cfg-cancel-btn snd-btn snd-up">Upload a sound...<input type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,audio/*" style="display:none" onchange="soundUpload(this)"></label>';
+      h += '<span class="fld-status" id="snd-up-status"></span></div></div>';
+      box.innerHTML = h;
+    }
+    function onSoundSelect(el) {
+      var st = el.parentNode.querySelector('.fld-status');
+      saveField(el.dataset.path, el.value, st);
+      _sounds.choices[el.dataset.path.substring(4).replace(/_sound$/, '')] = el.value;
+      setTimeout(renderSounds, 600);
+      soundPreview(el.value);
+    }
+    function soundDefault(btn) {
+      var sel = btn.parentNode.querySelector('select');
+      sel.value = btn.dataset.def; onSoundSelect(sel);
+    }
+    function soundUpload(input) {
+      var file = input.files && input.files[0];
+      var st = document.getElementById('snd-up-status');
+      if (!file) return;
+      if (file.size > _sounds.maxBytes) { showToast('The file is too big (max ' + Math.round(_sounds.maxBytes / 1048576) + ' MB)', 3000); input.value = ''; return; }
+      st.textContent = '...'; st.className = 'fld-status saving';
+      var rd = new FileReader();
+      rd.onload = function() {
+        var b64 = String(rd.result).replace(/^data:[^,]*,/, '');
+        fetch('/api/voice/sounds', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: file.name.replace(/\.[^.]+$/, ''), data: b64 }) })
+          .then(function(r) { return r.json(); })
+          .then(function(j) {
+            if (!j.ok) { showToast(j.error || 'Upload failed', 4000); st.textContent = '\u2717'; st.className = 'fld-status err'; return; }
+            showToast('Sound added', 2000); loadSounds();
+          })
+          .catch(function() { showToast('Server unreachable', 2500); st.textContent = ''; });
+      };
+      rd.readAsDataURL(file);
+      input.value = '';
+    }
+    function soundDelete(id) {
+      if (!confirm('Delete this sound? A choice that uses it goes back to its default.')) return;
+      fetch('/api/voice/sounds/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) })
+        .then(function(r) { return r.json(); })
+        .then(function(j) {
+          if (!j.ok) { showToast(j.error || 'Delete failed', 3000); return; }
+          // The server reset the choices that used it: reload the config so a later save keeps that.
+          fetch('/api/config', { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(c) { if (c) _cfg = c; }).catch(function() {}).then(loadSounds);
+        })
+        .catch(function() { showToast('Server unreachable', 2500); });
     }
 
     // ── Section definitions ──────────────────────────────────────────────────
@@ -1206,6 +1353,8 @@
           desc: 'Allow the operator to talk to players (push to talk) and to listen to their headset microphone. When off, talk requests are refused. Takes effect on the next request, no restart.' },
         { path: 'PTT.chime', label: 'Chime', type: 'boolean',
           desc: 'The headset plays a short tone when an operator starts talking.' },
+        { type: 'subgroup', label: 'Sounds' },
+        { type: 'sounds' },
         { path: 'PTT.duck', label: 'Lower game audio while talking', type: 'boolean',
           desc: 'Ask the headset to lower the game volume while the operator speaks.' },
         { path: 'PTT.duck_level', label: 'Ducking level', type: 'number', min: 0, max: 100, unit: '%',
@@ -1226,8 +1375,8 @@
           desc: 'How the player voice reaches the PC. auto: the VRHM Companion app sends it (shorter delay), and scrcpy takes over when the app is missing, too old or gets no sound. companion or scrcpy: only that one.' },
         { path: 'PTT.latch_mode', label: 'Start in phone call mode', type: 'boolean',
           desc: 'Mode of a browser where nobody chose one yet. Off: walkie-talkie, hold to talk. On: phone call, press once, both sides hear each other until you hang up. The switch on the Talk page and on the capture pages changes it for that browser.' },
-        { path: 'PTT.hotkey', label: 'Talk hotkey', type: 'text',
-          desc: 'Keyboard key held to talk on the Talk page. Default: Space.' },
+        { path: 'PTT.hotkey', label: 'Talk hotkey', type: 'hotkey',
+          desc: 'Key of the Talk page: walkie-talkie = hold it to talk, phone call = press it to mute or unmute. Click "Set key", then press the key. Default: Space.' },
         { path: 'PTT.transport', label: 'Audio transport', type: 'select', options: ['tcp','udp'],
           desc: 'RTSP transport used by the headset to receive the operator voice. TCP is safer on busy WiFi, UDP can have a little less delay.' },
         { path: 'PTT.jitter_ms', label: 'Jitter buffer', type: 'number', min: 20, max: 300, unit: 'ms',

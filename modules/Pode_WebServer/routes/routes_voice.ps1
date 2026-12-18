@@ -799,3 +799,114 @@ function Invoke-RouteVoiceCaCertificate {
     }
     return
 }
+
+# ---- sounds (conference start / stop, announcement): modules\voice_ptt.ps1 Get-VoiceSounds and friends -------------
+
+# Largest upload body: the file (3 MB) in base64 plus the name.
+$script:VoiceSoundRouteMaxBody = 4300000
+
+# API: GET /api/voice/sounds -> {ok, builtin:[{id, label}], custom:[{id, name, durationSec}],
+# choices:{announce, conference_start, conference_stop}, maxBytes, maxSec}. The sound lists of the config page.
+function Invoke-RouteVoiceSounds {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $s = Get-VoiceSounds
+        Send-JsonResponse -Response $response -Body @{
+            ok = $true
+            builtin = @($s.Builtin | ForEach-Object { @{ id = $_.Id; label = $_.Label } })
+            custom = @($s.Custom | ForEach-Object { @{ id = $_.Id; name = $_.Name; durationSec = $_.DurationSec } })
+            choices = @{ announce = (Get-VoiceSoundChoice -Kind announce); conference_start = (Get-VoiceSoundChoice -Kind conference_start); conference_stop = (Get-VoiceSoundChoice -Kind conference_stop) }
+            maxBytes = [int]$script:VoiceSoundMaxBytes; maxSec = [int]$script:VoiceSoundMaxSec
+        }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/voice/sounds {name, data: base64 of the file} -> {ok, id, error}. Adds a sound (Add-VoiceSound:
+# size and format checked, converted by ffmpeg). The file is written to a temporary name first and removed after.
+function Invoke-RouteVoiceSoundAdd {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    $tmp = ''
+    try {
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'conference.switch')) { return }
+        $body = Read-RequestBody -Request $request -Response $response -MaxBytes $script:VoiceSoundRouteMaxBody
+        $json = if ($body) { $body | ConvertFrom-Json } else { $null }
+        if (-not $json -or -not $json.data) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'name and data (base64) required' } -StatusCode 400; return }
+        $bytes = $null
+        try { $bytes = [Convert]::FromBase64String([string]$json.data) } catch { }
+        if (-not $bytes) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'data is not base64' } -StatusCode 400; return }
+        $tmp = Join-Path (Get-VoiceSoundFolder) ('upload_{0}.tmp' -f [guid]::NewGuid().ToString('N'))
+        [System.IO.File]::WriteAllBytes($tmp, $bytes)
+        $r = Add-VoiceSound -Path $tmp -Name ([string]$json.name)
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; id = [string]$r.Id; error = [string]$r.Error } -StatusCode $(if ($r.Ok) { 200 } else { 400 })
+    } catch [System.IO.InvalidDataException] {
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/sounds/delete {id: custom:<id>} -> {ok, error}. A choice that used it goes back to its default.
+function Invoke-RouteVoiceSoundDelete {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'conference.switch')) { return }
+        $r = Remove-VoiceSound -Id ([string]$json.id)
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $(if ($r.Ok) { 200 } else { 404 })
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: GET /api/voice/sound-file?id=<builtin:x|custom:x> -> audio/wav. Preview on the config page, and what the
+# Talk page plays to its operator when a conference starts or ends or before an announcement.
+function Invoke-RouteVoiceSoundFile {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    try {
+        $id = [string]$request.QueryString['id']
+        $file = if ($id -match '^(builtin|custom):[a-z0-9_-]{1,40}\z') { Get-VoiceSoundFile -Id $id } else { '' }
+        if (-not $file) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'unknown sound' } -StatusCode 404; return }
+        $bytes = [System.IO.File]::ReadAllBytes($file)
+        $response.StatusCode = 200
+        $response.ContentType = 'audio/wav'
+        $response.ContentLength64 = $bytes.Length
+        $response.Headers.Add('Cache-Control', 'no-cache')
+        $response.OutputStream.Write($bytes, 0, $bytes.Length)
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/voice/sound {kind: announce, operator} -> {ok, played, durationSec, error}. Plays the announcement
+# sound in the headsets of the operator's place (everybody, or their group) before the Announce talk starts.
+function Invoke-RouteVoiceSoundPlay {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'announce')) { return }
+        if ([string]$json.kind -ne 'announce') { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'kind (announce) required' } -StatusCode 400; return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        $scoped = Resolve-VoiceScopedTarget -Operator $op -TargetType all -TargetId 0
+        if (-not $scoped.Ok) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$scoped.Error } -StatusCode 403; return }
+        $r = Send-VoiceSound -Kind announce -TargetType $scoped.Type -TargetId ([int]$scoped.Id)
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; played = [bool]$r.Played; durationSec = $r.DurationSec; leadMs = [int]$script:VoiceSoundLeadMs; error = [string]$r.Error }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}

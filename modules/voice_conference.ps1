@@ -104,7 +104,7 @@ function Test-VoiceConferenceMember {
 # Switches the conference of a voice group, or of everybody, on or off. -By = who asked, for the log.
 # Returns @{ Ok; Error }. Example: Set-VoiceConference -Type group -Id 1 -On $true -By 'Merlin'
 function Set-VoiceConference {
-    param([Parameter(Mandatory)][ValidateSet('group', 'all')][string]$Type, [int]$Id = 0, [Parameter(Mandatory)][bool]$On, [string]$By = 'console')
+    param([Parameter(Mandatory)][ValidateSet('group', 'all')][string]$Type, [int]$Id = 0, [Parameter(Mandatory)][bool]$On, [string]$By = 'console', [switch]$NoSound)
     try {
         $name = Get-VoiceText -Key 'TargetAll' -Fallback 'All headsets'
         if ($On) {
@@ -117,13 +117,16 @@ function Set-VoiceConference {
             if ($group) { $name = $group.Name } elseif ($On) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'GroupUnknown' -Fallback 'Unknown group.') } } else { $name = '#' + $Id }
         }
         $confKey = Get-VoiceConferenceKey -Type $Type -Id $Id; $confOn = $On; $confBy = $By
+        # The players hear a short sound (Send-VoiceSound, it returns at once): before the end, and once it is on; not when nothing changes.
+        $wasOn = (Get-VoiceConferenceWish).ContainsKey($confKey)
+        if (-not $On -and -not $NoSound -and $wasOn) { [void](Send-VoiceSound -Kind conference_stop -TargetType $Type -TargetId $Id) }
         Invoke-DbTransaction -Script {
             $wish = Get-VoiceConferenceWish
             if ($confOn) { $wish[$confKey] = @{ by = $confBy; at = (Get-VoiceNowText) } } else { $wish.Remove($confKey) }
             Set-DbKeyValue -Key $script:VoiceConfWishKey -Value $wish -Depth 4
         } | Out-Null
         Write-Log ("Voice: conference '{0}' switched {1} by {2}" -f $name, $(if ($On) { 'on' } else { 'off' }), $By) -Level INFO
-        if ($On) { Start-VoiceConferenceHost }
+        if ($On) { Start-VoiceConferenceHost; if (-not $NoSound -and -not $wasOn) { [void](Send-VoiceSound -Kind conference_start -TargetType $Type -TargetId $Id) } }
         return @{ Ok = $true; Error = '' }
     } catch {
         Write-Log ("Set-VoiceConference failed: {0}" -f $_.Exception.Message) -Level ERROR

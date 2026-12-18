@@ -153,6 +153,9 @@ function Get-VoiceSettings {
         headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
         nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
         listenAgc             = [bool](Get-VoiceSetting -Name 'listen_agc')
+        announceSound         = (Get-VoiceSoundChoice -Kind announce)
+        conferenceStartSound  = (Get-VoiceSoundChoice -Kind conference_start)
+        conferenceStopSound   = (Get-VoiceSoundChoice -Kind conference_stop)
         conferenceMaxSpeakers = [int](Get-VoiceSetting -Name 'conference_max_speakers')
         answerTailSec         = [int](Get-VoiceSetting -Name 'answer_tail_sec')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
@@ -992,7 +995,7 @@ function Get-VoiceState {
     $result = @{ Operators = @(); Listens = @(); Lost = @(); Pushes = @(); MaxTalkSec = $script:VoicePttMaxTalkSec }
     try {
         $state = Get-VoiceStateData
-        $result.Operators = @($state.operators.Keys | Sort-Object | ForEach-Object {
+        $result.Operators = @($state.operators.Keys | Where-Object { -not (Test-VoiceEntryExpired -Entry $state.operators[$_]) } | Sort-Object | ForEach-Object {
             $e = $state.operators[$_]
             [PSCustomObject]@{
                 Operator = [string]$e.operator; Path = [string]$e.path
@@ -1027,11 +1030,19 @@ function Get-VoiceState {
 # pushes removed, and an operator session older than the safety net is removed AFTER its
 # headsets were sent /voice/stop (660 s: the Companion ends a talk itself after 600 s). Called by every start, by stops and by the console menu.
 # Returns the number of entries removed. Never throws. Example: Invoke-VoiceStateMaintenance
+# Pure. True when a voice entry has an end ('until', a sound) that has passed. Example: Test-VoiceEntryExpired -Entry $e
+function Test-VoiceEntryExpired {
+    param($Entry)
+    $u = [string]$Entry['until']
+    if (-not $u) { return $false }
+    try { return ([datetime]::Parse($u, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() -lt [datetime]::UtcNow) } catch { return $false }
+}
+
 function Invoke-VoiceStateMaintenance {
     $removed = 0
     try {
         $state = Get-VoiceStateData
-        $staleOps = @($state.operators.Keys | Where-Object { (Get-VoiceAgeSec -Stamp ([string]$state.operators[$_].startedAt)) -gt $script:VoiceOperatorSafetyNetSec })
+        $staleOps = @($state.operators.Keys | Where-Object { (Get-VoiceAgeSec -Stamp ([string]$state.operators[$_].startedAt)) -gt $script:VoiceOperatorSafetyNetSec -or (Test-VoiceEntryExpired -Entry $state.operators[$_]) })
         $deadListens = @($state.listens.Keys | Where-Object { -not (Test-VoiceListenEntryAlive -Entry $state.listens[$_]) })
         $deadPushes = @($state.pushes.Keys | Where-Object { -not (Test-VoiceProcessAlive -ProcessId ([int]$state.pushes[$_].pid) -Name 'ffmpeg' -StartTicks ([long]$state.pushes[$_]['pidStart'])) })
         if ($staleOps.Count -eq 0 -and $deadListens.Count -eq 0 -and $deadPushes.Count -eq 0) { return 0 }
@@ -1039,7 +1050,8 @@ function Invoke-VoiceStateMaintenance {
             $ids = @(@($state.operators[$k].headsetIds) | ForEach-Object { [int]$_ })
             $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
             [void](Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = [string]$k })
-            Write-Log ("Voice: operator session {0} older than {1} s stopped and removed" -f $k, $script:VoiceOperatorSafetyNetSec) -Level WARNING
+            if (Test-VoiceEntryExpired -Entry $state.operators[$k]) { Write-Log ("Voice: sound {0} ended" -f $k) -Level DEBUG }
+            else { Write-Log ("Voice: operator session {0} older than {1} s stopped and removed" -f $k, $script:VoiceOperatorSafetyNetSec) -Level WARNING }
         }
         foreach ($k in $deadListens) {
             if ([string]$state.listens[$k]['source'] -eq 'companion') { Set-VoiceMicFailure -HeadsetId ([int]$k) -Reason 'the stream of the headset app stopped' }
@@ -1310,7 +1322,9 @@ function Start-VoicePtt {
         [int]$TargetId = 0,
         [string]$VoiceId = '',
         [switch]$Announce,
-        [switch]$Renew
+        [switch]$Renew,
+        [switch]$NoChime,
+        [int]$MaxSec = 0
     )
     $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
     $startTicks = [datetime]::UtcNow.Ticks
@@ -1366,9 +1380,10 @@ function Start-VoicePtt {
         }
         if ($Announce) {
             # The headset silences every other voice while an exclusive one plays.
-            $body.exclusive = $true; $body.chime = $true; $body.minVolumePct = [Math]::Max($script:VoiceAnnounceMinVolPct, $body.minVolumePct)
+            $body.exclusive = $true; $body.chime = ((Get-VoiceSoundChoice -Kind announce) -eq 'chime'); $body.minVolumePct = [Math]::Max($script:VoiceAnnounceMinVolPct, $body.minVolumePct)
         }
-        if ($Renew) { $body.chime = $false }
+        if ($Renew -or $NoChime) { $body.chime = $false }
+        if ($MaxSec -gt 0) { $body.maxSec = [Math]::Min(600, $MaxSec) }
         $raw = Send-VoiceCompanion -Rows $rows -Path '/voice/play' -Body $body
         $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
         $reached = @($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId })
@@ -1377,6 +1392,7 @@ function Start-VoicePtt {
             $entry = @{
                 operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
                 targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText); announce = [bool]$Announce; since = $since
+                until = $(if ($MaxSec -gt 0) { [datetime]::UtcNow.AddSeconds($MaxSec).ToString('o') } else { '' })
             }
             # A stop of this operator that arrived during the start (page closed right after a tap) wins too.
             $fence = @{ Fenced = $false; Stopped = $false }
@@ -2102,7 +2118,7 @@ function Test-VoiceMicWanted {
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'announce_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000
@@ -2295,4 +2311,229 @@ function Remove-VoiceHeadsetState {
             if ($left.Count -eq 0) { [void]$s.operators.Remove($k) } else { $s.operators[$k].headsetIds = $left }
         }
     }
+}
+
+
+# ---- sounds: conference start / stop, announcement --------------------------------------------
+# A sound is a 48 kHz mono WAV in data\voice_sounds (git-ignored). Built-in ones are synthesized by ffmpeg on first
+# use (no third-party audio); uploaded ones are converted from the file the operator sends (MP3, WAV, OGG, FLAC,
+# M4A), at most $script:VoiceSoundMaxSec long. A sound plays like a talk of the operator 'VRHM sounds' (ffmpeg
+# push, POST /voice/play with maxSec, no chime) and ends by itself. Choices (config.json PTT section, read from the
+# file so a save on the config page applies at once): announce_sound (default 'chime' = the two tones the headset
+# app plays itself), conference_start_sound, conference_stop_sound. A choice is 'none', 'chime' (announcement only),
+# 'builtin:<id>' or 'custom:<id>'.
+$script:VoiceSoundOperator    = 'VRHM sounds'
+$script:VoiceSoundMaxBytes    = 3MB
+$script:VoiceSoundMaxSec      = 8
+$script:VoiceSoundLeadMs      = 1000       # silence in front of the stream: the headset connects meanwhile
+$script:VoiceSoundDefaults    = @{ announce = 'chime'; conference_start = 'builtin:rise'; conference_stop = 'builtin:fall' }
+# Built-in sounds: notes @(frequency Hz, start s, length s, decay per s). Own designs, simple intervals.
+$script:VoiceSoundBuiltins = [ordered]@{
+    station = @{ Label = 'Station chime'; Notes = @(@(659.3, 0, 0.55, 5), @(784.0, 0.45, 0.55, 5), @(1046.5, 0.9, 1.1, 3.5)) }
+    twotone = @{ Label = 'Two-tone';      Notes = @(@(880, 0, 0.6, 4), @(659.3, 0.5, 1.0, 3)) }
+    bell    = @{ Label = 'Soft bell';     Notes = @(,@(1174.7, 0, 1.6, 2.6)) }
+    beep    = @{ Label = 'Radio beep';    Notes = @(@(1500, 0, 0.09, 0), @(1500, 0.16, 0.09, 0)) }
+    rise    = @{ Label = 'Rising (conference start)';  Notes = @(@(523.3, 0, 0.3, 6), @(659.3, 0.14, 0.3, 6), @(784.0, 0.28, 0.6, 4)) }
+    fall    = @{ Label = 'Falling (conference end)';   Notes = @(@(784.0, 0, 0.3, 6), @(659.3, 0.14, 0.3, 6), @(523.3, 0.28, 0.6, 4)) }
+}
+
+# Folder of the sound files (created). Example: Get-VoiceSoundFolder
+function Get-VoiceSoundFolder {
+    $dir = Join-Path $global:ScriptPath 'data\voice_sounds'
+    if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+    return $dir
+}
+
+# Pure. ffmpeg aevalsrc expression of a note list (sine plus a soft octave, 5 ms attack, exponential decay).
+# Example: ConvertTo-VoiceSoundExpression -Notes @(@(880, 0, 0.5, 4))
+function ConvertTo-VoiceSoundExpression {
+    param([Parameter(Mandatory)][object[]]$Notes)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $parts = foreach ($n in $Notes) {
+        $f = [double]$n[0]; $s = [double]$n[1]; $len = [double]$n[2]; $d = [double]$n[3]
+        $e = [string]::Format($inv, 'between(t,{0},{1})*min(1,(t-{0})*200)*min(1,({1}-t)*100)*exp(-(t-{0})*{2})*(0.32*sin(2*PI*{3}*t)+0.08*sin(4*PI*{3}*t))', $s, ($s + $len), $d, $f)
+        $e
+    }
+    return ($parts -join '+')
+}
+
+# Pure. Length in seconds of a 48 kHz mono 16-bit WAV of -Bytes bytes. Example: Get-VoiceSoundSeconds -Bytes 96044
+function Get-VoiceSoundSeconds {
+    param([Parameter(Mandatory)][long]$Bytes)
+    return [Math]::Round([Math]::Max(0, $Bytes - 44) / 96000.0, 2)
+}
+
+# Pure. Audio container of the first bytes of a file: mp3 | wav | ogg | flac | m4a, or '' when none of them.
+# Example: Get-VoiceSoundFormat -Head ([byte[]](0x49,0x44,0x33,4,0,0,0,0,0,0,0,0))
+function Get-VoiceSoundFormat {
+    param([Parameter(Mandatory)][byte[]]$Head)
+    if ($Head.Length -lt 12) { return '' }
+    $ascii = [System.Text.Encoding]::ASCII
+    if ($ascii.GetString($Head, 0, 3) -eq 'ID3' -or ($Head[0] -eq 0xFF -and ($Head[1] -band 0xE0) -eq 0xE0)) { return 'mp3' }
+    if ($ascii.GetString($Head, 0, 4) -eq 'RIFF' -and $ascii.GetString($Head, 8, 4) -eq 'WAVE') { return 'wav' }
+    if ($ascii.GetString($Head, 0, 4) -eq 'OggS') { return 'ogg' }
+    if ($ascii.GetString($Head, 0, 4) -eq 'fLaC') { return 'flac' }
+    if ($ascii.GetString($Head, 4, 4) -eq 'ftyp') { return 'm4a' }
+    return ''
+}
+
+# Runs ffmpeg once and waits (sound files only). Returns @{ Ok; Error }.
+function Invoke-VoiceSoundFfmpeg {
+    param([Parameter(Mandatory)][string[]]$ArgList, [int]$TimeoutSec = 20)
+    if (-not $global:ffmpegFilePath -or -not (Test-Path -LiteralPath $global:ffmpegFilePath)) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'FfmpegMissing' -Fallback 'ffmpeg.exe was not found.') } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $global:ffmpegFilePath
+    $psi.Arguments = (@('-hide_banner', '-loglevel', 'error', '-y') + $ArgList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch { }; return @{ Ok = $false; Error = 'ffmpeg took too long' } }
+    $err = ([string]$errTask.Result).Trim()
+    if ($p.ExitCode -ne 0) { return @{ Ok = $false; Error = $(if ($err) { ($err -split "`n")[-1] } else { 'ffmpeg failed' }) } }
+    return @{ Ok = $true; Error = '' }
+}
+
+# Path of the WAV of a sound id (a built-in one is made on first use), or '' when there is none.
+# Example: Get-VoiceSoundFile -Id 'builtin:station'
+function Get-VoiceSoundFile {
+    param([Parameter(Mandatory)][string]$Id)
+    $dir = Get-VoiceSoundFolder
+    if ($Id -match '^builtin:([a-z0-9]+)\z') {
+        $spec = $script:VoiceSoundBuiltins[$Matches[1]]
+        if (-not $spec) { return '' }
+        $file = Join-Path $dir ('builtin_{0}.wav' -f $Matches[1])
+        if (Test-Path -LiteralPath $file) { return $file }
+        $len = ($spec.Notes | ForEach-Object { [double]$_[1] + [double]$_[2] } | Measure-Object -Maximum).Maximum + 0.05
+        $expr = ConvertTo-VoiceSoundExpression -Notes $spec.Notes
+        $r = Invoke-VoiceSoundFfmpeg -ArgList @('-f', 'lavfi', '-i', ("aevalsrc='{0}':s=48000:d={1}" -f $expr, ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.00}', $len))), '-ac', '1', '-c:a', 'pcm_s16le', $file)
+        if (-not $r.Ok) { Write-Log ("Voice: built-in sound {0} not made: {1}" -f $Id, $r.Error) -Level WARNING; return '' }
+        return $file
+    }
+    if ($Id -match '^custom:([a-z0-9_-]{1,40})\z') {
+        $file = Join-Path $dir ('custom_{0}.wav' -f $Matches[1])
+        if (Test-Path -LiteralPath $file) { return $file }
+    }
+    return ''
+}
+
+# The sounds: @{ Builtin = @(@{Id; Label}); Custom = @(@{Id; Name; DurationSec}) }. Example: (Get-VoiceSounds).Custom
+function Get-VoiceSounds {
+    $builtin = @($script:VoiceSoundBuiltins.Keys | ForEach-Object { @{ Id = 'builtin:' + $_; Label = (Get-VoiceText -Key ('Sound_' + $_) -Fallback $script:VoiceSoundBuiltins[$_].Label) } })
+    $custom = @()
+    try {
+        $dir = Get-VoiceSoundFolder
+        $names = @{}
+        $idx = Join-Path $dir 'custom_names.json'
+        if (Test-Path -LiteralPath $idx) { $j = Get-Content -LiteralPath $idx -Raw -Encoding UTF8 | ConvertFrom-Json; if ($j) { $j.PSObject.Properties | ForEach-Object { $names[$_.Name] = [string]$_.Value } } }
+        $custom = @(Get-ChildItem -LiteralPath $dir -Filter 'custom_*.wav' -File | Sort-Object Name | ForEach-Object {
+            $id = $_.BaseName.Substring(7)
+            @{ Id = 'custom:' + $id; Name = $(if ($names[$id]) { $names[$id] } else { $id }); DurationSec = (Get-VoiceSoundSeconds -Bytes $_.Length) }
+        })
+    } catch { Write-Log ("Get-VoiceSounds failed: {0}" -f $_.Exception.Message) -Level WARNING }
+    return @{ Builtin = $builtin; Custom = $custom }
+}
+
+# The sound chosen for -Kind, read from config.json (a save on the config page applies at once); a choice whose
+# file is gone falls back to the default. Example: Get-VoiceSoundChoice -Kind announce
+function Get-VoiceSoundChoice {
+    param([Parameter(Mandatory)][ValidateSet('announce', 'conference_start', 'conference_stop')][string]$Kind)
+    $v = ''
+    try {
+        $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
+        $cfg = Read-ConfigJson -ConfigFilePath $path -NonInteractive
+        if ($cfg -and $cfg.PTT -and $cfg.PTT.PSObject.Properties[$Kind + '_sound']) { $v = ([string]$cfg.PTT.($Kind + '_sound')).Trim() }
+    } catch { }
+    if (-not $v) { return $script:VoiceSoundDefaults[$Kind] }
+    if ($v -eq 'none' -or ($v -eq 'chime' -and $Kind -eq 'announce')) { return $v }
+    if ($v -match '^(builtin|custom):' -and (($v -match '^builtin:' -and $script:VoiceSoundBuiltins[$v.Substring(8)]) -or (Get-VoiceSoundFile -Id $v))) { return $v }
+    return $script:VoiceSoundDefaults[$Kind]
+}
+
+# Sets the sound of -Kind (config.json). Returns @{ Ok; Error }. Example: Set-VoiceSound -Kind announce -Id 'builtin:station'
+function Set-VoiceSound {
+    param([Parameter(Mandatory)][ValidateSet('announce', 'conference_start', 'conference_stop')][string]$Kind, [Parameter(Mandatory)][string]$Id)
+    $ok = $Id -eq 'none' -or ($Id -eq 'chime' -and $Kind -eq 'announce') -or ($Id -match '^builtin:' -and $script:VoiceSoundBuiltins[$Id.Substring(8)]) -or ($Id -match '^custom:' -and (Get-VoiceSoundFile -Id $Id))
+    if (-not $ok) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'SoundUnknown' -Fallback 'Unknown sound.') } }
+    return (Set-VoiceConfigValue -Name ($Kind + '_sound') -Value $Id)
+}
+
+# Adds an uploaded sound: checks the size and the format, converts it to the 48 kHz mono WAV the headsets play
+# (cut at $script:VoiceSoundMaxSec, loudness evened out). Returns @{ Ok; Id; Error }.
+# Example: Add-VoiceSound -Path 'C:\sounds\gong.mp3' -Name 'Gong'
+function Add-VoiceSound {
+    param([Parameter(Mandatory)][string]$Path, [string]$Name = '')
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @{ Ok = $false; Id = ''; Error = 'File not found.' } }
+        $len = (Get-Item -LiteralPath $Path).Length
+        if ($len -gt $script:VoiceSoundMaxBytes -or $len -lt 64) { return @{ Ok = $false; Id = ''; Error = (Get-VoiceText -Key 'SoundTooBig' -Fallback 'The file must be between 64 bytes and 3 MB.') } }
+        $fs = [System.IO.File]::OpenRead($Path)
+        try { $head = New-Object byte[] 12; [void]$fs.Read($head, 0, 12) } finally { $fs.Dispose() }
+        if (-not (Get-VoiceSoundFormat -Head $head)) { return @{ Ok = $false; Id = ''; Error = (Get-VoiceText -Key 'SoundFormat' -Fallback 'Not an audio file (MP3, WAV, OGG, FLAC or M4A).') } }
+        if (-not $Name) { $Name = [System.IO.Path]::GetFileNameWithoutExtension($Path) }
+        $Name = (($Name -replace '[^\x20-\x7E]', '') -replace '\s+', ' ').Trim()
+        if ($Name.Length -gt 40) { $Name = $Name.Substring(0, 40) }
+        if (-not $Name) { $Name = 'Sound' }
+        $slug = ($Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+        if (-not $slug) { $slug = 'sound' }
+        if ($slug.Length -gt 30) { $slug = $slug.Substring(0, 30) }
+        $dir = Get-VoiceSoundFolder
+        $id = $slug; $n = 2
+        while (Test-Path -LiteralPath (Join-Path $dir ('custom_{0}.wav' -f $id))) { $id = '{0}-{1}' -f $slug, $n; $n++ }
+        $out = Join-Path $dir ('custom_{0}.wav' -f $id)
+        $r = Invoke-VoiceSoundFfmpeg -ArgList @('-i', $Path, '-vn', '-t', [string]$script:VoiceSoundMaxSec, '-ac', '1', '-ar', '48000', '-af', 'loudnorm=I=-16:TP=-1.5', '-c:a', 'pcm_s16le', $out)
+        if (-not $r.Ok -or -not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).Length -lt 4844) {
+            if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
+            return @{ Ok = $false; Id = ''; Error = (Get-VoiceText -Key 'SoundFormat' -Fallback 'Not an audio file (MP3, WAV, OGG, FLAC or M4A).') }
+        }
+        $idx = Join-Path $dir 'custom_names.json'
+        $names = @{}
+        if (Test-Path -LiteralPath $idx) { $j = Get-Content -LiteralPath $idx -Raw -Encoding UTF8 | ConvertFrom-Json; if ($j) { $j.PSObject.Properties | ForEach-Object { $names[$_.Name] = [string]$_.Value } } }
+        $names[$id] = $Name
+        [System.IO.File]::WriteAllText($idx, ($names | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Log ("Voice: sound '{0}' added (custom:{1})" -f $Name, $id) -Level INFO
+        return @{ Ok = $true; Id = 'custom:' + $id; Error = '' }
+    } catch {
+        Write-Log ("Add-VoiceSound failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Id = ''; Error = [string]$_.Exception.Message }
+    }
+}
+
+# Deletes an uploaded sound; a choice that used it goes back to its default. Returns @{ Ok; Error }.
+# Example: Remove-VoiceSound -Id 'custom:gong'
+function Remove-VoiceSound {
+    param([Parameter(Mandatory)][string]$Id)
+    $file = Get-VoiceSoundFile -Id $Id
+    if ($Id -notmatch '^custom:' -or -not $file) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'SoundUnknown' -Fallback 'Unknown sound.') } }
+    try {
+        foreach ($k in @('announce', 'conference_start', 'conference_stop')) {
+            if ((Get-VoiceSoundChoice -Kind $k) -eq $Id) { [void](Set-VoiceConfigValue -Name ($k + '_sound') -Value $script:VoiceSoundDefaults[$k]) }
+        }
+        Remove-Item -LiteralPath $file -Force
+        Write-Log ("Voice: sound {0} deleted" -f $Id) -Level INFO
+        return @{ Ok = $true; Error = '' }
+    } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# Plays a sound in the headsets of a target and returns at once: the push and the headset end by themselves
+# (maxSec). -Kind picks the configured sound; -Id a given one. Returns @{ Ok; Played; DurationSec; Error }
+# (Played = $false when the choice is 'none' or 'chime'). Example: Send-VoiceSound -Kind conference_start -TargetType group -TargetId 2
+function Send-VoiceSound {
+    param(
+        [ValidateSet('', 'announce', 'conference_start', 'conference_stop')][string]$Kind = '',
+        [string]$Id = '',
+        [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
+        [int]$TargetId = 0
+    )
+    if (-not $Id) { $Id = if ($Kind) { Get-VoiceSoundChoice -Kind $Kind } else { 'none' } }
+    if ($Id -eq 'none' -or $Id -eq 'chime') { return @{ Ok = $true; Played = $false; DurationSec = 0; Error = '' } }
+    $file = Get-VoiceSoundFile -Id $Id
+    if (-not $file) { return @{ Ok = $false; Played = $false; DurationSec = 0; Error = (Get-VoiceText -Key 'SoundUnknown' -Fallback 'Unknown sound.') } }
+    $sec = Get-VoiceSoundSeconds -Bytes (Get-Item -LiteralPath $file).Length
+    $lead = $script:VoiceSoundLeadMs
+    $push = Start-VoiceOperatorPush -Operator $script:VoiceSoundOperator -Source 'sound' -DurationSec ([int][Math]::Ceiling($sec + $lead / 1000.0 + 0.5)) `
+        -InputArgs @('-i', $file, '-af', ('adelay={0}:all=1,apad=pad_dur=0.5,arealtime' -f $lead))
+    if (-not $push.Ok) { return @{ Ok = $false; Played = $false; DurationSec = 0; Error = $push.Error } }
+    [void](Wait-VoicePathReady -Path $push.Path -TimeoutMs 1500)
+    $res = Start-VoicePtt -Operator $script:VoiceSoundOperator -TargetType $TargetType -TargetId $TargetId -NoChime -MaxSec ([int][Math]::Ceiling($sec + $lead / 1000.0 + 2))
+    return @{ Ok = [bool]$res.Ok; Played = [bool]$res.Ok; DurationSec = $sec; Error = [string]$res.Error }
 }

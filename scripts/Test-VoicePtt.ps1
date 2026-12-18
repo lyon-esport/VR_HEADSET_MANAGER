@@ -837,6 +837,19 @@ if (-not $listener) {
     }
 }
 
+# ---- sounds (pure parts) ----
+Assert-Case 'sound format: ID3 is mp3' ((Get-VoiceSoundFormat -Head ([byte[]](0x49,0x44,0x33,4,0,0,0,0,0,0,0,0))) -eq 'mp3')
+Assert-Case 'sound format: RIFF WAVE is wav' ((Get-VoiceSoundFormat -Head ([System.Text.Encoding]::ASCII.GetBytes('RIFF1234WAVE'))) -eq 'wav')
+Assert-Case 'sound format: ftyp is m4a' ((Get-VoiceSoundFormat -Head ([System.Text.Encoding]::ASCII.GetBytes('0000ftypM4A '))) -eq 'm4a')
+Assert-Case 'sound format: text is refused' ((Get-VoiceSoundFormat -Head ([System.Text.Encoding]::ASCII.GetBytes('hello world!'))) -eq '')
+Assert-Case 'sound format: too short is refused' ((Get-VoiceSoundFormat -Head ([byte[]](0x49,0x44,0x33))) -eq '')
+Assert-Case 'sound length: 1 s of 48 kHz mono 16-bit' ((Get-VoiceSoundSeconds -Bytes 96044) -eq 1)
+$sx = ConvertTo-VoiceSoundExpression -Notes @(,@(880, 0.5, 1, 4))
+Assert-Case 'sound expression: one note, invariant decimals' ($sx -like 'between(t,0.5,1.5)*' -and $sx -like '*sin(2*PI*880*t)*') $sx
+Assert-Case 'sound expression: two notes joined by +' (@((ConvertTo-VoiceSoundExpression -Notes @(@(440, 0, 1, 1), @(660, 1, 1, 1))) -split '[+]between').Count -eq 2)
+Assert-Case 'voice entry: past until is expired' (Test-VoiceEntryExpired -Entry @{ until = [datetime]::UtcNow.AddSeconds(-5).ToString('o') })
+Assert-Case 'voice entry: future until is not expired' (-not (Test-VoiceEntryExpired -Entry @{ until = [datetime]::UtcNow.AddSeconds(30).ToString('o') }))
+Assert-Case 'voice entry: no until is not expired' (-not (Test-VoiceEntryExpired -Entry @{ operator = 'x' }))
 Write-Host ''
 Write-Host ("{0} case(s), {1} failure(s)" -f $script:count, $script:fails) -ForegroundColor $(if ($script:fails) { 'Red' } else { 'Green' })
 exit $(if ($script:fails) { 1 } else { 0 })

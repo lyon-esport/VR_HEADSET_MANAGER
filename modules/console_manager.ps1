@@ -4570,6 +4570,94 @@ function Write-VoiceResults {
     if ($Result.Error) { Write-UiMessage -Text ([string]$Result.Error) -Kind err }
 }
 
+# Name of a sound id for the console: the label of a built-in one, the name of an uploaded one.
+# Example: Get-VoiceSoundName -Id 'builtin:bell' -Sounds (Get-VoiceSounds)
+function Get-VoiceSoundName {
+    param([string]$Id, $Sounds)
+    if ($Id -eq 'none') { return (Get-VoiceText -Key 'CliSoundNone' -Fallback 'No sound') }
+    if ($Id -eq 'chime') { return (Get-VoiceText -Key 'CliSoundChime' -Fallback 'Headset chime') }
+    $b = @($Sounds.Builtin | Where-Object { $_.Id -eq $Id })[0]; if ($b) { return $b.Label }
+    $u = @($Sounds.Custom | Where-Object { $_.Id -eq $Id })[0]; if ($u) { return $u.Name }
+    return $Id
+}
+
+# Lists the sounds with a number and returns the id picked ('' when none). -Kind announce adds the headset chime.
+function Read-VoiceSoundPick {
+    param($Sounds, [switch]$WithNone, [switch]$WithChime, [switch]$CustomOnly)
+    $ids = [System.Collections.Generic.List[string]]::new()
+    if ($WithNone) { $ids.Add('none') }
+    if ($WithChime) { $ids.Add('chime') }
+    if (-not $CustomOnly) { foreach ($b in $Sounds.Builtin) { $ids.Add($b.Id) } }
+    foreach ($u in $Sounds.Custom) { $ids.Add($u.Id) }
+    if ($ids.Count -eq 0) { Write-UiMessage -Text (Get-VoiceText -Key 'CliNoSounds' -Fallback 'No uploaded sound yet.') -Kind info; return '' }
+    for ($i = 0; $i -lt $ids.Count; $i++) { Write-Host ('  {0,2}  {1}' -f ($i + 1), (Get-VoiceSoundName -Id $ids[$i] -Sounds $Sounds)) -ForegroundColor Gray }
+    $in = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptNumber' -Fallback 'Number')))).Trim()
+    $n = 0
+    if ([int]::TryParse($in, [ref]$n) -and $n -ge 1 -and $n -le $ids.Count) { return $ids[$n - 1] }
+    if ($in) { Write-UiMessage -Text (Get-VoiceText -Key 'CliBadInput' -Fallback 'Invalid input.') -Kind err }
+    return ''
+}
+
+# Console side of the sounds of the config page (announcement, conference start / end, uploads).
+function Show-VoiceSoundsMenu {
+    $c = $msg.Console
+    do {
+        $sounds = Get-VoiceSounds
+        $items = @(
+            @{ Key = '1'; Label = ((Get-VoiceText -Key 'CliSoundAnnounce' -Fallback 'Announcement sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind announce) -Sounds $sounds)) },
+            @{ Key = '2'; Label = ((Get-VoiceText -Key 'CliSoundConfStart' -Fallback 'Conference start sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind conference_start) -Sounds $sounds)) },
+            @{ Key = '3'; Label = ((Get-VoiceText -Key 'CliSoundConfStop' -Fallback 'Conference end sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind conference_stop) -Sounds $sounds)) },
+            @{ Key = '4'; Label = (Get-VoiceText -Key 'CliSoundAdd' -Fallback 'Add a sound from a file (MP3, WAV, OGG, FLAC, M4A)') },
+            @{ Key = '5'; Label = (Get-VoiceText -Key 'CliSoundDelete' -Fallback 'Delete an uploaded sound') },
+            @{ Key = '6'; Label = (Get-VoiceText -Key 'CliSoundPlay' -Fallback 'Play a sound in headsets') }
+        )
+        Write-UiMenu -Title (Get-VoiceText -Key 'CliSoundsTitle' -Fallback 'VOICE SOUNDS') -Subtitle 'VRHM > Voice > Sounds' -Items $items -Footer $c.Back -Bg 'DarkBlue'
+        $choice = Read-UiKey
+        if ($choice -in @('0', 'ESC')) { return }
+        $kind = switch ($choice) { '1' { 'announce' } '2' { 'conference_start' } '3' { 'conference_stop' } default { '' } }
+        if ($kind) {
+            Write-Host ''
+            $id = Read-VoiceSoundPick -Sounds $sounds -WithNone -WithChime:($kind -eq 'announce')
+            if ($id) {
+                $r = Set-VoiceSound -Kind $kind -Id $id
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+            }
+            Wait-UiKey
+            continue
+        }
+        switch ($choice) {
+            '4' {
+                Write-Host ''
+                $path = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptSoundFile' -Fallback 'Full path of the audio file')))).Trim().Trim('"')
+                if (-not $path) { continue }
+                $name = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptSoundName' -Fallback 'Name (empty = file name)')))).Trim()
+                $r = Add-VoiceSound -Path $path -Name $name
+                if ($r.Ok) { Write-UiMessage -Text ((Get-VoiceText -Key 'CliSoundAdded' -Fallback 'Sound added: {0}') -f $r.Id) -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '5' {
+                Write-Host ''
+                $id = Read-VoiceSoundPick -Sounds $sounds -CustomOnly
+                if ($id) {
+                    $r = Remove-VoiceSound -Id $id
+                    if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                }
+                Wait-UiKey
+            }
+            '6' {
+                Write-Host ''
+                $id = Read-VoiceSoundPick -Sounds $sounds
+                if (-not $id) { continue }
+                $tg = Read-VoiceConsoleTarget
+                if (-not $tg) { continue }
+                $r = Send-VoiceSound -Id $id -TargetType $tg.Type -TargetId $tg.Id
+                if ($r.Ok) { Write-UiMessage -Text ((Get-VoiceText -Key 'CliSoundPlayed' -Fallback 'Playing ({0} s).') -f $r.DurationSec) -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+        }
+    } while ($true)
+}
+
 function Show-SubMenu-Voice {
     $c = $msg.Console
     do {
@@ -4597,6 +4685,7 @@ function Show-SubMenu-Voice {
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
             @{ Key = 'N'; Label = ((Get-VoiceText -Key 'CliNear' -Fallback 'Lower the voice in a headset near the operator: {0}') -f $(if (Get-VoiceSetting -Name 'near_voice_reduction') { 'ON' } else { 'OFF' })) },
             @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
+            @{ Key = 'U'; Label = (Get-VoiceText -Key 'CliSounds' -Fallback 'Sounds: announcement, conference start and end') },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
         )
         Write-UiMenu -Title (Get-VoiceText -Key 'CliTitle' -Fallback 'VOICE / PUSH TO TALK') -Subtitle 'VRHM > Voice' -Items $items -Footer $c.Back -Bg 'DarkBlue'
@@ -4797,6 +4886,7 @@ function Show-SubMenu-Voice {
                 if ($r.Ok) { Write-UiMessage -Text ((Get-VoiceText -Key 'CliMicSourceSet' -Fallback 'Headset microphone source is now: {0}. It applies to the next listen.') -f $next) -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }
+            'U' { Show-VoiceSoundsMenu }
             'N' {
                 $r = Set-VoiceConfigValue -Name near_voice_reduction -Value (-not [bool](Get-VoiceSetting -Name 'near_voice_reduction'))
                 if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
