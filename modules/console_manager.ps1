@@ -353,6 +353,9 @@ function Get-CockpitCompanionAlert {
 
 function Get-CockpitNoticeSegments {
     # Segments of the current notice, or a blank line once it is older than 60 s.
+    if ($script:CockpitDbDown) {
+        return @((New-UiSegment '  [!!] ' 'Yellow'), (New-UiSegment ($msg.Console.DbDown -f [System.IO.Path]::GetPathRoot([string]$global:databaseFilePath)) 'White'))
+    }
     $n = $script:CockpitNotice
     if (-not $n -or ((Get-Date) - $n.At).TotalSeconds -gt 60) {
         # Nothing recent: a Companion update that failed, or a headset attached to another server.
@@ -534,18 +537,33 @@ function Get-CockpitHeaderRows {
 }
 
 function Get-CockpitHeadsetRows {
-    # Registry rows with their live status (Get-HeadsetInfosMerged), in display order. A
-    # headset whose status row does not exist yet (just added) is kept, with no status.
-    $merged = @()
-    try { $merged = @(Get-HeadsetInfosMerged) } catch { $merged = @() }
-    $known = @()
-    try { $known = @(Get-KnownHeadsets) } catch { $known = @() }
+    # Registry rows with their live status, in display order. A headset whose status row does
+    # not exist yet (just added) is kept, with no status.
+    # The queries of Get-HeadsetInfosMerged / Get-KnownHeadsets are run directly: those two
+    # return an empty list on an error, which reads as "no headset registered" while the drive
+    # of the database is away. Here an error keeps the last rows and sets $script:CockpitDbDown
+    # (notice line); the next refresh tries again.
+    try {
+        $merged = @(Invoke-DbQuery -Name 'status.merged')
+        $known  = @(Invoke-DbQuery -Name 'headsets.list')
+    } catch {
+        if (-not $script:CockpitDbDown) {
+            $script:CockpitDbDown = $true
+            Write-Log ('Console: database not reachable, last known headset list kept - ' + (([string]$_.Exception.Message) -replace '\s+', ' ')) -Level WARNING -NoConsole
+        }
+        return @($script:CockpitLastRows | Where-Object { $_ })
+    }
+    if ($script:CockpitDbDown) {
+        $script:CockpitDbDown = $false
+        Write-Log 'Console: database reachable again' -Level INFO -NoConsole
+    }
     $byId = @{}
     foreach ($m in $merged) { $byId[[string]$m.ID] = $m }
     $rows = @()
     foreach ($k in $known) {
         if ($byId.ContainsKey([string]$k.ID)) { $rows += $byId[[string]$k.ID] } else { $rows += $k }
     }
+    $script:CockpitLastRows = $rows
     return $rows
 }
 
@@ -614,7 +632,8 @@ function Write-CockpitDynamic {
 
     $rows = @(Get-CockpitHeadsetRows)
     if ($rows.Count -eq 0) {
-        Write-UiSegments -Segments @(New-UiSegment ('  ' + $c.NoHeadsets) 'DarkGray') -Width $Width -Pad:$Pad; $lines++
+        $empty = if ($script:CockpitDbDown) { '  -' } else { '  ' + $c.NoHeadsets }
+        Write-UiSegments -Segments @(New-UiSegment $empty 'DarkGray') -Width $Width -Pad:$Pad; $lines++
     } else {
         $starting = @()
         try { $starting = @(Get-ScrcpyStartingIds) } catch { $starting = @() }
@@ -722,6 +741,7 @@ function Write-CockpitScreen {
     $State.Width = $w
     $State.Top   = 0
     try { $State.Top = [Console]::CursorTop } catch { }
+    $State.DbDown = [bool]$script:CockpitDbDown   # before drawing: a change while drawing redraws too
     $State.Lines = Write-CockpitDynamic -Width $w
     [void](Write-UiTiles -Groups (Get-CockpitTileGroups -Keymap $Keymap) -Width $w -MaxTileWidth 22)
     Write-Host ('  ' + $msg.Console.FooterQuick) -ForegroundColor Gray
@@ -796,6 +816,8 @@ function Read-CockpitInput {
                         $ok = ((Write-CockpitDynamic -Width $State.Width -Pad) -eq $State.Lines)
                         [Console]::SetCursorPosition($saveLeft, $saveTop)
                     } catch { $ok = $false }
+                    # Database lost or back: the log lines printed meanwhile moved the table.
+                    if ($State.DbDown -ne [bool]$script:CockpitDbDown) { $ok = $false }
                     try { [Console]::CursorVisible = $true } catch { }
                 }
                 # A different width or a table that grew/shrank: redraw everything.

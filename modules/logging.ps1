@@ -9,13 +9,16 @@
 $script:LogUtf8   = New-Object System.Text.UTF8Encoding($false)
 $script:LogMutex  = $null
 $script:LogLevels = @("DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR")
+$script:LogPending = $null   # lines that could not be written yet (log drive away)
 
 function Write-Log {
     param (
         [Parameter(Mandatory = $true)]
         [string]$Message,
         [ValidateSet("DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "NONE")]
-        [string]$Level = "INFO"
+        [string]$Level = "INFO",
+        # File only: for callers that draw the screen themselves (a printed line would break it).
+        [switch]$NoConsole
     )
 
     # Self-heal the load-time state: a runspace or job that defined this function without
@@ -27,6 +30,7 @@ function Write-Log {
     $levelIdx  = $script:LogLevels.IndexOf($Level)
     $toConsole = ($levelIdx -ge $script:LogLevels.IndexOf($global:debugLevelToConsole)) -or ($global:debugLevelToConsole -eq "DEBUG")
     $toFile    = ($levelIdx -ge $script:LogLevels.IndexOf($global:debugLevelToFile)) -or ($global:debugLevelToFile -eq "DEBUG")
+    if ($NoConsole) { $toConsole = $false }
     if (-not $toConsole -and -not $toFile) { return }
 
     if ($toConsole) {
@@ -59,18 +63,29 @@ function Write-Log {
             try {
                 try { $acq = $script:LogMutex.WaitOne(1000) }
                 catch [System.Threading.AbandonedMutexException] { $acq = $true }   # previous owner died: we own it now
-                $bytes = $script:LogUtf8.GetBytes($logEntry + "`r`n")
+                # Lines kept while the file could not be opened go first (see the catch below).
+                $text = $logEntry + "`r`n"
+                if ($script:LogPending) { $text = ($script:LogPending -join "`r`n") + "`r`n" + $text }
+                $bytes = $script:LogUtf8.GetBytes($text)
                 $fs = [System.IO.File]::Open(
                     $global:logFile,
                     [System.IO.FileMode]::Append,
                     [System.IO.FileAccess]::Write,
                     [System.IO.FileShare]::ReadWrite)
                 try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Close() }
+                $script:LogPending = $null
             } finally {
                 if ($acq) { try { $script:LogMutex.ReleaseMutex() } catch {} }
             }
         } catch {
-            Write-Warning "Failed to write to the log file: $logEntry"
+            # The drive of the log file can disappear for a while (Google Drive restart): keep the
+            # last 500 lines for the next write that works, and warn once instead of on every line.
+            if (-not $script:LogPending) {
+                $script:LogPending = New-Object System.Collections.Generic.List[string]
+                Write-Warning "Failed to write to the log file, lines are kept until it is back: $logEntry"
+            }
+            if ($script:LogPending.Count -ge 500) { $script:LogPending.RemoveAt(0) }
+            $script:LogPending.Add($logEntry)
         }
     }
 

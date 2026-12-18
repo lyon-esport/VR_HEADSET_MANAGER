@@ -1192,6 +1192,7 @@
         CastIdle          = "arret"
         CastStarting      = "demarre"
         NoHeadsets        = "Aucun casque enregistre - appuyez sur H pour en ajouter un."
+        DbDown            = "Base de donnees inaccessible (lecteur {0} disponible ?) - derniere liste connue, nouvel essai en cours."
         GroupHeadsets     = "CASQUES"
         GroupStreams      = "FLUX"
         GroupSite         = "SITE"

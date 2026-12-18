@@ -1192,6 +1192,7 @@
         CastIdle          = "idle"
         CastStarting      = "start"
         NoHeadsets        = "No headset registered yet - press H to add one."
+        DbDown            = "Database not reachable (is drive {0} available?) - last known list shown, retrying."
         GroupHeadsets     = "HEADSETS"
         GroupStreams      = "STREAMS"
         GroupSite         = "SITE"
