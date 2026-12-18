@@ -1,0 +1,3 @@
+# gitleaks false positives: module file-name lists ("companion_api.ps1") match generic-api-key
+ff5c936b9990824caad6001d052be0ce2210a73e:modules/voice/voice_mixer_host.ps1:generic-api-key:22
+50ce58ee1b7d3ff5045095bf9b13e0b848bcbb7d:modules/headsets_monitoring.ps1:generic-api-key:756
