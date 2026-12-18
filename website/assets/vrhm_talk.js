@@ -140,6 +140,7 @@
     ConferenceStarting: 'Starting...',
     ConferenceIn: '{0} of {1} headsets in',
     ConferenceEmpty: 'No headset here.',
+    ConferenceNoOnline: 'On - waiting for a headset to come online.',
     ConferenceTalking: 'Speaking: {0}',
     ConferenceWaiting: 'Waits: the global conference is on.',
     ConferencePaused: 'Paused by an announcement',
@@ -440,7 +441,21 @@
   // Hold to talk (walkie-talkie, joined) and Announce: the microphone is open while held.
   function pttDown(target, source) {
     selectTarget(target);
+    // Walkie-talkie: the players of the place are heard while the button is held (a join left on release, see
+    // tailCheck; settings.answerTailSec keeps hearing them that long after they went quiet, default 0).
+    if (!phone() && !target.announce && !targetOff(target)) { if (!joinedTo(target)) join(target); tailArm(); }
     startTalk(target, source);
+  }
+  // Answer tail (walkie-talkie): a join made by a press, left once nobody talks and the heard players were quiet.
+  var ANSWER_VOICE_LEVEL = 0.08, tailTimer = 0;
+  function answerTailMs() { var v = cfg.settings && parseFloat(cfg.settings.answerTailSec); return v > 0 ? Math.min(v, 60) * 1000 : 0; }
+  function tailArm() { if (!tailTimer) tailTimer = setInterval(tailCheck, 250); }
+  function tailCheck() {
+    if (!joined || !joined.tail || phone()) { clearInterval(tailTimer); tailTimer = 0; return; }
+    var now = Date.now();
+    if (talk || heldBtn || keyHeld) { joined.quietFrom = now; return; }
+    (joinHear ? joinHear.ids : []).forEach(function (id) { var l = listens[id]; if (l && l.voiceAt > joined.quietFrom) joined.quietFrom = l.voiceAt; });
+    if (now - (joined.quietFrom || now) >= answerTailMs()) leave();
   }
   function pttUp(target, source) {
     if (annPending && annPending.source === source && targetKey(annPending.target) === targetKey(target)) { annPending = null; return; }
@@ -561,7 +576,16 @@
   var REMOTE_LINK_LOST_MS = 7000;    // held, and every read failed for this long: release
   var REMOTE_NUDGE_MIN_MS = 250;     // at most 4 nudge-triggered reads per second
   var maxTalkSec = 600;              // PTT maximum duration, refreshed from /api/voice/state
-  var pageId = ('000000000' + Date.now().toString(36)).slice(-9) + Math.random().toString(36).slice(2, 8);
+  // One id per browser tab, kept across a reload (sessionStorage): a refreshed page is the same page, not a duplicate.
+  var pageId = (function () {
+    var k = 'vrhm-talk-page', v = '';
+    try { v = sessionStorage.getItem(k) || ''; } catch (e) {}
+    if (!/^[a-z0-9]{8,40}$/.test(v)) {
+      v = ('000000000' + Date.now().toString(36)).slice(-9) + Math.random().toString(36).slice(2, 8);
+      try { sessionStorage.setItem(k, v); } catch (e) {}
+    }
+    return v;
+  })();
   var remote = { seq: null, busy: false, again: false, timer: 0, holdId: '', beatAt: 0, deadline: 0, failSince: 0,
                  pages: [], lastStart: 0, nudgeTimer: 0, worker: null, hiddenSince: 0 };
 
@@ -601,7 +625,9 @@
     if (cmd.action !== 'down') return;
     if (tg.type !== 'all' && tg.type !== 'group' && tg.type !== 'headset') return;
     if (talk && talk.source !== 'remote') return;     // a local press wins
-    startTalk({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0), announce: !!tg.announce }, 'remote');
+    var rt = { type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0), announce: !!tg.announce };
+    if (!phone() && !rt.announce && !targetOff(rt)) { if (!joinedTo(rt)) join(rt); tailArm(); }   // walkie-talkie: hear the answer
+    startTalk(rt, 'remote');
     if (remoteHeld()) {
       remote.holdId = cmd.holdId;
       remote.beatAt = Date.now();
@@ -1043,7 +1069,8 @@
     VC.ensureAudioCtx();
     if (joined && joined.key === targetKey(tg)) return;
     if (talk && talk.source === 'call') stopTalk();
-    joined = { key: targetKey(tg), target: tg, muted: false, at: Date.now() };
+    joined = { key: targetKey(tg), target: tg, muted: false, at: Date.now(), tail: !phone(), quietFrom: Date.now() };
+    if (joined.tail) tailArm();
     selectTarget(tg);
     joinSync(); joinTalk(); updateDynamic();
   }
@@ -1149,11 +1176,16 @@
     var label = me ? (mini ? t('LeaveCall') : c ? t('LeaveConference') : tg.type === 'all' ? t('LeaveAll') : t('LeaveGroup', gn))
                    : (mini ? t('JoinCall') : c ? t('JoinConference') : tg.type === 'all' ? t('JoinAll') : t('JoinGroup', gn));
     var off = !me && (empty || !!why);
-    h += '<div class="sess-row"><button type="button" class="join' + (me ? ' leave' : '') + (mini ? ' mini' : '') + '" data-join aria-pressed="' + me + '"' + (off ? ' disabled' : '') +
-      ' title="' + esc(empty ? t('PttEmptyGroup') : why || (me ? '' : t(mini ? 'JoinCallTip' : 'JoinTip'))) + '"><span data-jtext>' + esc(label) + '</span></button>';
-    if (me && phone()) h += '<button type="button" class="mute' + (joined.muted ? ' on' : '') + (mini ? ' mini' : '') + '" data-mute aria-pressed="' + !!joined.muted + '" title="' + esc(t('MuteTip')) + '">' + esc(t(joined.muted ? 'Muted' : 'Mute')) + '</button>';
-    else if (me) h += '<button type="button" class="ptt hold' + (mini ? ' mini' : '') + '" data-target-type="' + tg.type + '" data-target-id="' + tg.id + '" aria-pressed="false">' + esc(t('HoldToTalk')) + '</button>';
-    h += '</div>';
+    if (!phone()) {
+      // Walkie-talkie: one Hold to talk button per place, nothing else. The press also hears the place (answer tail).
+      h += '<div class="sess-row"><button type="button" class="ptt hold' + (mini ? ' mini' : '') + '" data-target-type="' + tg.type + '" data-target-id="' + tg.id + '" aria-pressed="false"' + (off ? ' disabled' : '') +
+        ' title="' + esc(empty ? t('PttEmptyGroup') : why || t('HoldToTalkTip')) + '">' + esc(t('HoldToTalk')) + '</button></div>';
+    } else {
+      h += '<div class="sess-row"><button type="button" class="join' + (me ? ' leave' : '') + (mini ? ' mini' : '') + '" data-join aria-pressed="' + me + '"' + (off ? ' disabled' : '') +
+        ' title="' + esc(empty ? t('PttEmptyGroup') : why || (me ? '' : t(mini ? 'JoinCallTip' : 'JoinTip'))) + '"><span data-jtext>' + esc(label) + '</span></button>';
+      if (me) h += '<button type="button" class="mute' + (joined.muted ? ' on' : '') + (mini ? ' mini' : '') + '" data-mute aria-pressed="' + !!joined.muted + '" title="' + esc(t('MuteTip')) + '">' + esc(t(joined.muted ? 'Muted' : 'Mute')) + '</button>';
+      h += '</div>';
+    }
     if (ck) h += '<button type="button" class="conf-btn' + (c ? ' on' : '') + '" data-conf-switch="' + ck + '"' + (confBusy[ck] || (empty && !c) ? ' disabled' : '') + ' title="' + esc(t('ConferenceTip')) + '">' + esc(t(c ? 'ConfStop' : 'ConfStart')) + '</button>';
     return h;
   }
@@ -1166,7 +1198,7 @@
       var why = targetOff(tg) || '';
       var sig = [me, me && joined.muted, phone(), !!c, !!confBusy[ck], empty, why, sessPlaceName(tg)].join('|');
       if (el.getAttribute('data-sig') !== sig && !(heldBtn && el.contains(heldBtn))) { el.innerHTML = sessHtml(tg, me, c, ck, empty, why); el.setAttribute('data-sig', sig); }
-      if (me && tg.type === 'headset') {
+      if (me && tg.type === 'headset' && phone()) {
         var jt = el.querySelector('[data-jtext]'), lt = t('LeaveCall') + ' ' + window.CallMode.duration(Date.now() - joined.at);
         if (jt && jt.textContent !== lt) jt.textContent = lt;
       }
@@ -1178,7 +1210,7 @@
         var talking = c.headsets.filter(function (h) { return h.speaking; }).map(function (h) { return h.name; });
         tip = c.headsets.filter(function (h) { return h.state !== 'ok'; }).map(function (h) { return h.name + ': ' + t(CONF_STATES[h.state] || 'ConferenceJoining'); }).join('\n');
         if (c.waiting) { txt = t('ConferenceWaiting'); cls += ' warn'; }
-        else if (!c.running) txt = t('ConferenceStarting');
+        else if (!c.running) txt = c.headsets.some(function (h) { return h.state !== 'offline'; }) ? t('ConferenceStarting') : t('ConferenceNoOnline');
         else if (c.paused) { txt = t('ConferencePaused'); cls += ' warn'; }
         else if (talking.length) { txt = t('ConferenceTalking', talking.join(', ')); cls += ' talk'; }
         else txt = c.headsets.length ? t('ConferenceIn', ok, c.headsets.length) : t('ConferenceEmpty');
@@ -1295,6 +1327,7 @@
           for (var i = 0; i < l.buf.length; i++) { var v = (l.buf[i] - 128) / 128; sum += v * v; }
           var rms = Math.sqrt(sum / l.buf.length);
           level = Math.min(1, rms * 4);
+          if (level >= ANSWER_VOICE_LEVEL) l.voiceAt = Date.now();
         } else if (l.want) any = true;
         var els = document.querySelectorAll('[data-meter="' + k + '"]');
         for (var j = 0; j < els.length; j++) els[j].style.width = Math.round(level * 100) + '%';
@@ -1937,6 +1970,9 @@
     fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
     $('btn-scope-global').addEventListener('click', function () { moveOperator(myDevice(), 0); });
+    // Over the HTTPS port '/' opens the Talk page itself: the logo goes to the home page, which that port sends to
+    // the HTTP server (any page it does not serve is redirected there).
+    if (location.protocol === 'https:') Array.prototype.forEach.call(document.querySelectorAll('a.topbar-brand'), function (a) { if (a.getAttribute('href') === '/') a.setAttribute('href', '/video_monitor.html'); });
     $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) === '1';
     // Offline headsets: shown greyed by default; hidden when this browser unticked it.
     $('chk-showoffline').checked = lsGet(SHOW_OFFLINE_KEY) !== '0';
@@ -1945,6 +1981,7 @@
     $('chk-halfduplex').addEventListener('change', function () { lsSet(HALF_DUPLEX_KEY, this.checked ? '1' : '0'); applyHalfDuplex(); });
     window.CallMode.bind($('call-mode'), { t: t, text: true });
     window.CallMode.onChange(function (here) {
+      if (joined) { joined.tail = !here; joined.quietFrom = Date.now(); if (!here) tailArm(); }   // walkie-talkie: a join ends with the answer tail
       if (here) joinTalk();          // phone call: the microphone opens unless muted; walkie-talkie: it closes
       updateDynamic();
     });

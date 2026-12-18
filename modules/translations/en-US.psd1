@@ -1540,6 +1540,7 @@
             ConferenceStarting  = 'Starting...'
             ConferenceIn        = '{0} of {1} headsets in'
             ConferenceEmpty     = 'No headset here.'
+            ConferenceNoOnline  = 'On - waiting for a headset to come online.'
             ConferenceTalking   = 'Speaking: {0}'
             ConferenceWaiting   = 'Waits: the global conference is on.'
             ConferencePaused    = 'Paused by an announcement'

@@ -1540,6 +1540,7 @@
             ConferenceStarting  = 'Demarrage...'
             ConferenceIn        = '{0} casque(s) sur {1}'
             ConferenceEmpty     = 'Aucun casque ici.'
+            ConferenceNoOnline  = 'Active - en attente d''un casque en ligne.'
             ConferenceTalking   = 'Parle : {0}'
             ConferenceWaiting   = 'En attente : la conference globale est active.'
             ConferencePaused    = 'En pause pendant une annonce'
