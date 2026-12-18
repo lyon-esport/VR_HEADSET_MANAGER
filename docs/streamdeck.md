@@ -62,11 +62,14 @@ Opened by a status key; every key acts on that headset.
   | | | | | |
   |---|---|---|---|---|
   | Back | Guardian on / off | Guardian setup | Side double tap on / off | Wide hand tracking on / off |
-  | Keep awake on / off | Sharpening off / CAS / MQSR | Refresh rate (cycle) | OTA updates allowed / blocked | Re-apply after reboot |
+  | Keep awake on / off | Sharpening off / CAS / MQSR | Refresh rate (opens the rate page) | OTA updates allowed / blocked | Re-apply after reboot |
   | Reload | | | | |
 
   Green = on. *n/a* = the headset cannot report or change it (e.g. a Pico). Most of these last
   until the headset restarts; turn on *Re-apply after reboot* to have VRHM put them back.
+
+  **Refresh rate** opens the *VRHM Refresh rate* page: Back, then one key per refresh rate the
+  headset supports (in its order, up to 9), the current one in green. Press a rate to set it.
 
 - **Capture profile** (shows the current view and eye) opens a page: top row = Back, eye **Left**, **Right**, **Merged** (only on
   models with an eye merge calibration; merged sets 30 fps when the profile asked for more),

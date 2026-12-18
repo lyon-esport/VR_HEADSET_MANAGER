@@ -21,6 +21,7 @@ export const PROFILES = {
 	kiosks: "profiles/vrhm-kiosks",
 	views: "profiles/vrhm-views",
 	settings: "profiles/vrhm-settings",
+	refresh: "profiles/vrhm-refresh",
 	sound: "profiles/vrhm-sound",
 	groups: "profiles/vrhm-groups",
 	talk: "profiles/vrhm-talk",

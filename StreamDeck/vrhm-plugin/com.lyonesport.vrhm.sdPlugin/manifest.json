@@ -1,6 +1,6 @@
 {
 	"Name": "VR Headset Manager",
-	"Version": "1.1.3.0",
+	"Version": "1.1.4.0",
 	"Author": "Lyon e-Sport",
 	"Actions": [
 		{
@@ -94,7 +94,8 @@
 		{ "Name": "profiles/vrhm-settings", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
 		{ "Name": "profiles/vrhm-sound", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
 		{ "Name": "profiles/vrhm-groups", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
-		{ "Name": "profiles/vrhm-talk", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true }
+		{ "Name": "profiles/vrhm-talk", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
+		{ "Name": "profiles/vrhm-refresh", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true }
 	],
 	"Category": "VR Headset Manager",
 	"CategoryIcon": "imgs/plugin/category-icon",

@@ -6,6 +6,7 @@
 #   vrhm-kiosks  : kiosk screens (14 slots + back)
 #   vrhm-views   : capture profile of the selected headset (eyes + views)
 #   vrhm-settings: settings of the selected headset (guardian, double tap, keep awake...)
+#   vrhm-refresh : refresh rates the selected headset supports, current one green
 #   vrhm-sound   : Sound manager of the selected headset (volume, talk, call, mute, mode, STOP ALL)
 #   vrhm-groups  : one key per voice group
 #   vrhm-talk    : talk page of a group or of all headsets
@@ -141,6 +142,20 @@ $set = @{
     '0,2' = SetKey 'reload'
 }
 Save-Profile -FileName 'vrhm-settings' -Name 'VRHM Settings' -Keys $set -ProfileUuid '6F1C2A10-7D3B-4C55-9A61-0E2B5F7A1006'
+
+# --- refresh rate page: opened by REFRESH on the settings page --------------------------------
+# One key per rate the headset supports (slot 1..9, in the headset's order), the current one green;
+# a press sets it. A slot past the supported list draws an empty key. Bottom row left empty.
+$rate = @{ '0,0' = SetKey 'back' }
+$slot = 1
+for ($r = 0; $r -lt 2; $r++) {
+    for ($c = 0; $c -lt 5; $c++) {
+        if ($r -eq 0 -and $c -eq 0) { continue }
+        $rate["$c,$r"] = New-Key -Uuid "$P.setting" -Name 'Headset setting' -Settings @{ key = 'rate'; slot = $slot }
+        $slot++
+    }
+}
+Save-Profile -FileName 'vrhm-refresh' -Name 'VRHM Refresh rate' -Keys $rate -ProfileUuid '6F1C2A10-7D3B-4C55-9A61-0E2B5F7A100A'
 
 # --- sound manager: three small pages (few keys, one word each) ------------------------------
 # vrhm-sound : opened by SOUND on the headset page, acts on that headset.

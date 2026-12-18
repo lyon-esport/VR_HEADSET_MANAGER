@@ -6,7 +6,7 @@
 
 import streamDeck, { action } from "@elgato/streamdeck";
 import { displayName, post } from "../api";
-import { KeyCtx, VrhmAction } from "../common";
+import { KeyCtx, PROFILES, VrhmAction, switchTo } from "../common";
 import { C, ICONS, face } from "../render";
 import { type Headset, store } from "../store";
 
@@ -20,9 +20,11 @@ type SettingKey =
 	| "refreshRate"
 	| "updates"
 	| "reapply"
-	| "reload";
+	| "reload"
+	| "rate"
+	| "back";
 
-type Settings = { key?: SettingKey };
+type Settings = { key?: SettingKey; slot?: number | string };
 
 type Def = {
 	label: string;
@@ -115,7 +117,7 @@ const DEFS: Record<SettingKey, Def> = {
 		text: (v) => `${v} Hz`,
 		on: () => false,
 		next: (v, raw) => {
-			const list = asList(raw?.refreshRates).map(Number).filter((n) => Number.isFinite(n));
+			const list = rates(raw);
 			if (!list.length) return undefined;
 			const i = list.indexOf(Number(v));
 			return list[(i + 1) % list.length];
@@ -149,7 +151,15 @@ const DEFS: Record<SettingKey, Def> = {
 		icon: ICONS.refresh,
 		text: () => "RELOAD",
 	},
+	// refresh rate page keys: drawn and pressed apart (see draw / press)
+	rate: { label: "", icon: ICONS.hz },
+	back: { label: "", icon: ICONS.hz },
 };
+
+/** Refresh rates the headset supports, in its order. */
+function rates(raw: any): number[] {
+	return asList(raw?.refreshRates).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+}
 
 @action({ UUID: "com.lyonesport.vrhm.setting" })
 export class SettingAction extends VrhmAction<Settings> {
@@ -175,9 +185,18 @@ export class SettingAction extends VrhmAction<Settings> {
 
 	protected draw(k: KeyCtx<Settings>): Promise<void> {
 		const h = this.headset();
+		if (this.key(k) === "back") return this.paint(k, face({ bg: C.idle, main: "BACK" }));
 		if (!h) return this.paint(k, face({ bg: C.server }));
 		const d = DEFS[this.key(k)];
 		const busy = store.busy.has(k.action.id);
+		const key = this.key(k);
+		if (key === "rate") {
+			const raw = store.levels.get(h.ID)?.raw;
+			const hz = rates(raw)[Math.round(Number(k.settings.slot)) - 1];
+			if (!hz) return this.paint(k, face({ bg: C.server }));
+			const cur = Number(raw?.refreshRate) === hz;
+			return this.paint(k, face({ bg: cur ? C.online : C.idle, icon: ICONS.hz, main: `${hz} Hz`, bottom: busy ? "..." : undefined }));
+		}
 		if (!d.value) {
 			return this.paint(k, face({ bg: C.idle, top: d.label, icon: d.icon, main: d.text ? d.text(undefined) : "", bottom: busy ? "..." : undefined }));
 		}
@@ -193,9 +212,12 @@ export class SettingAction extends VrhmAction<Settings> {
 
 	protected async press(k: KeyCtx<Settings>): Promise<void> {
 		const h = this.headset();
+		if (this.key(k) === "back") return switchTo(k.action, PROFILES.settings);
 		if (!h || store.busy.has(k.action.id)) return k.action.showAlert();
 		const key = this.key(k);
 		const d = DEFS[key];
+		if (key === "refreshRate") return switchTo(k.action, PROFILES.refresh);
+		if (key === "rate") return this.setRate(k, h);
 		if (key === "reload") {
 			store.busy.add(k.action.id);
 			void this.safeDraw(k);
@@ -234,5 +256,23 @@ export class SettingAction extends VrhmAction<Settings> {
 		// No tick on success: the key itself shows the new value. One-shot actions get one.
 		if (!ok) await k.action.showAlert();
 		else if (!d.value) await k.action.showOk();
+	}
+
+	private async setRate(k: KeyCtx<Settings>, h: Headset): Promise<void> {
+		const raw = store.levels.get(h.ID)?.raw;
+		const hz = rates(raw)[Math.round(Number(k.settings.slot)) - 1];
+		if (!hz || Number(raw?.refreshRate) === hz) return;
+		store.busy.add(k.action.id);
+		void this.safeDraw(k);
+		let ok = false;
+		try {
+			ok = await applySetting("refreshRate")(h, hz);
+			if (ok && raw) raw.refreshRate = hz;
+			if (!ok) streamDeck.logger.warn(`refresh rate ${hz} failed for ${h.Name}`);
+		} finally {
+			store.busy.delete(k.action.id);
+		}
+		store.emit("change");
+		if (!ok) await k.action.showAlert();
 	}
 }

@@ -14,11 +14,16 @@
 				<option value="wideMotion">Hand tracking wide motion on / off</option>
 				<option value="keepAwake">Keep headset awake on / off</option>
 				<option value="sharpening">Image sharpening (off / CAS / MQSR)</option>
-				<option value="refreshRate">Refresh rate (cycle)</option>
+				<option value="refreshRate">Refresh rate (opens the rate page)</option>
 				<option value="updates">OTA updates allowed / blocked</option>
 				<option value="reapply">Re-apply settings after reboot</option>
 				<option value="reload">Reload settings from the headset</option>
+				<option value="rate">Refresh rate page: one rate</option>
+				<option value="back">Refresh rate page: back</option>
 			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Rate number">
+			<sdpi-textfield setting="slot" placeholder="1" pattern="[0-9]*"></sdpi-textfield>
 		</sdpi-item>
 		<p style="font-size:11px;opacity:.7;padding:0 8px">Acts on the selected headset. Most settings last until the headset restarts; turn on "Re-apply after reboot" to keep them.</p>
 		<sdpi-item label="VRHM server">
