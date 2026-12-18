@@ -75,7 +75,7 @@ auto.key
 # BEGIN vrhm-managed scrcpy (Sync-DevBinaryTracking)
 # only the active version is tracked; older folders under sources are ignored
 /sources/scrcpy/*
-!/sources/scrcpy/scrcpy-win64-v5.0.1/
+!/sources/scrcpy/scrcpy-win64-v5.1/
 # END vrhm-managed scrcpy
 START_VR_HEADSET_MANAGER AutoApprove.lnk
 
@@ -87,3 +87,9 @@ START_VR_HEADSET_MANAGER AutoApprove.lnk
 /.dev/
 /.github/
 /docs/adr/
+
+# BEGIN vrhm-managed mediamtx (Sync-DevBinaryTracking)
+# only the active version is tracked; older folders under sources are ignored
+/sources/MediaMTX/*
+!/sources/MediaMTX/mediamtx_v1.22.1_windows_amd64/
+# END vrhm-managed mediamtx

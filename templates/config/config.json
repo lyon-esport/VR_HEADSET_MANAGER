@@ -21,7 +21,9 @@
                       "telemetry_stale_sec":  10,
                       "report_interval_sec":  1,
                       "full_resend_min":  5,
-                      "probe_overrides":  {}
+                      "probe_overrides":  {
+
+                                          }
                   },
     "PTT":  {
                 "enabled":  true,
@@ -35,9 +37,9 @@
                 "headset_mic_source":  "auto",
                 "near_voice_reduction":  true,
                 "listen_agc":  true,
-                "announce_sound": "chime",
-                "conference_start_sound": "builtin:rise",
-                "conference_stop_sound": "builtin:fall",
+                "announce_sound":  "chime",
+                "conference_start_sound":  "builtin:rise",
+                "conference_stop_sound":  "builtin:fall",
                 "conference_max_speakers":  4,
                 "answer_tail_sec":  5,
                 "hotkey":  "Space",
@@ -87,7 +89,7 @@
                                    "applied_file_name":  "vqa_applied.json"
                                },
     "ADB":  {
-                "folder":  "scrcpy\\scrcpy-win64-v5.0.1",
+                "folder":  "scrcpy\\scrcpy-win64-v5.1",
                 "adbPort_default":  5555,
                 "prefer_usb":  true,
                 "wifi_classic_enabled":  true,
@@ -96,7 +98,7 @@
                 "info_source":  "companion"
             },
     "scrcpy":  {
-                   "folder":  "scrcpy\\scrcpy-win64-v5.0.1",
+                   "folder":  "scrcpy\\scrcpy-win64-v5.1",
                    "recordFolder":  "C:\\DATA\\MEDIA\\VR_Records",
                    "recordMinFreeSpaceGB":  5,
                    "defaultFps":  30,
@@ -466,7 +468,7 @@
                    },
     "mediamtx":  {
                      "enabled":  true,
-                     "folder":  "MediaMTX\\mediamtx_v1.20.1_windows_amd64",
+                     "folder":  "MediaMTX\\mediamtx_v1.22.1_windows_amd64",
                      "log_level":  "error",
                      "rtsp_port":  8554,
                      "hls_port":  8888,
@@ -482,7 +484,7 @@
                          "pauseWhenHiddenDelay_sec":  10
                      },
     "ffmpeg":  {
-                   "folder":  "ffmpeg\\ffmpeg-9.0.2",
+                   "folder":  "ffmpeg\\ffmpeg-9.1",
                    "log_level":  "warning"
                },
     "database":  {
@@ -567,9 +569,9 @@
                                                 }
                     },
     "Update":  {
-                    "github_repo":  "lyon-esport/VR_HEADSET_MANAGER",
-                    "dev_branch":  "main",
-                    "health_timeout_sec":  300,
-                    "catalog_cache_min":  10
-                }
+                   "github_repo":  "lyon-esport/VR_HEADSET_MANAGER",
+                   "dev_branch":  "main",
+                   "health_timeout_sec":  300,
+                   "catalog_cache_min":  10
+               }
 }
