@@ -15,20 +15,130 @@
     -Link links the built plugin folder into Stream Deck (developer loop) and restarts it.
     -Deploy copies the built plugin over the INSTALLED copy and restarts it (no dialog, keys kept).
     -SkipPack builds only.
+    -Pages (with -Deploy) also writes the plugin's pages straight into the Stream Deck app, with no
+    install window: Stream Deck copies a plugin's template profiles only at its FIRST install, so an
+    update never adds a new page nor refreshes a changed one. It closes the Stream Deck app, copies
+    the plugin (also when not installed yet), rewrites every VRHM page from the templates in
+    ProfilesV3 (an existing page keeps its folder, a missing one is created) and reopens the app.
 .EXAMPLE
     .\scripts\Build-StreamDeckPlugin.ps1
 .EXAMPLE
     .\scripts\Build-StreamDeckPlugin.ps1 -Version 1.0.1.0 -Link
+.EXAMPLE
+    .\scripts\Build-StreamDeckPlugin.ps1 -Version 1.1.4.2 -Deploy -Pages -SkipPack
 #>
 param(
     [string]$Version = '',
     [string]$WorkDir = (Join-Path $env:LOCALAPPDATA 'VRHM\streamdeck-build'),
     [switch]$Link,
     [switch]$Deploy,
-    [switch]$SkipPack
+    [switch]$SkipPack,
+    [switch]$Pages
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Writes the plugin and its pages straight into the Stream Deck app (see -Pages). The app keeps its
+# profiles in memory and writes them on exit, so it is closed first and reopened at the end.
+function Install-VrhmStreamDeckPages {
+    param([Parameter(Mandatory = $true)][string]$Built)
+    $sd       = Join-Path $env:APPDATA 'Elgato\StreamDeck'
+    $profDir  = Join-Path $sd 'ProfilesV3'
+    $plugDir  = Join-Path $sd ('Plugins\' + $sdName)
+    $utf8     = New-Object System.Text.UTF8Encoding $false
+    $manifest = Get-Content -LiteralPath (Join-Path $Built 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $plugin   = [ordered]@{ Name = $manifest.Name; UUID = 'com.lyonesport.vrhm'; Version = $manifest.Version }
+
+    $app = Get-Process StreamDeck -ErrorAction SilentlyContinue | Select-Object -First 1
+    $exe = if ($app) { $app.Path } else { Join-Path $env:ProgramFiles 'Elgato\StreamDeck\StreamDeck.exe' }
+    if ($app) {
+        Get-Process StreamDeck -ErrorAction SilentlyContinue | Stop-Process -Force
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Process StreamDeck -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+        Start-Sleep -Seconds 2
+    }
+    $pattern = [regex]::Escape($plugDir)
+    Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -match $pattern } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+    # plugin files (logs kept)
+    if (-not (Test-Path -LiteralPath $plugDir)) { [void][System.IO.Directory]::CreateDirectory($plugDir) }
+    foreach ($item in @(Get-ChildItem -LiteralPath $Built)) {
+        if ($item.Name -eq 'logs') { continue }
+        $dest = Join-Path $plugDir $item.Name
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        Copy-Item -LiteralPath $item.FullName -Destination $dest -Recurse -Force
+    }
+    Write-Host "Plugin copied to $plugDir" -ForegroundColor Green
+
+    # existing profiles: VRHM pages by template name, and a Device block to reuse
+    $existing = @{}
+    $devices  = @{}
+    foreach ($dir in @(Get-ChildItem -LiteralPath $profDir -Directory -Filter '*.sdProfile')) {
+        $mf = Join-Path $dir.FullName 'manifest.json'
+        if (-not (Test-Path -LiteralPath $mf)) { continue }
+        try { $m = Get-Content -LiteralPath $mf -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
+        if ($m.Device -and $m.Device.Model -and -not $devices.ContainsKey([string]$m.Device.Model)) { $devices[[string]$m.Device.Model] = $m.Device }
+        if ($m.InstalledByPluginUUID -eq 'com.lyonesport.vrhm' -and $m.PreconfiguredName) { $existing[[string]$m.PreconfiguredName] = $dir.FullName }
+    }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($p in @($manifest.Profiles)) {
+        $name = [string]$p.Name
+        $file = Join-Path $Built ($name + '.streamDeckProfile')
+        if (-not (Test-Path -LiteralPath $file)) { Write-Host "Missing template $file" -ForegroundColor Yellow; continue }
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($file)
+        try {
+            $entry = $zip.Entries | Where-Object { $_.FullName -match '^[^/]+\.sdProfile/manifest\.json$' } | Select-Object -First 1
+            $reader = New-Object System.IO.StreamReader($entry.Open(), $utf8)
+            $tpl = $reader.ReadToEnd() | ConvertFrom-Json
+            $reader.Dispose()
+        } finally { $zip.Dispose() }
+
+        $actions = [ordered]@{}
+        foreach ($prop in $tpl.Actions.PSObject.Properties) {
+            $a = $prop.Value
+            $actions[$prop.Name] = [ordered]@{
+                ActionID    = [guid]::NewGuid().ToString()
+                LinkedTitle = $false
+                Name        = $a.Name
+                Plugin      = $plugin
+                Resources   = $null
+                Settings    = $a.Settings
+                State       = 0
+                States      = @([ordered]@{ FontFamily = ''; FontSize = 16; FontStyle = ''; FontUnderline = $false; OutlineThickness = 2; ShowTitle = $true; TitleAlignment = 'bottom'; TitleColor = '#ffffff' })
+                UUID        = $a.UUID
+            }
+        }
+        $device = $devices[[string]$tpl.DeviceModel]
+        if (-not $device) { $device = [ordered]@{ Model = [string]$tpl.DeviceModel; UUID = '' } }
+
+        $target = $existing[$name]
+        if ($target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        else { $target = Join-Path $profDir ([guid]::NewGuid().ToString().ToUpper() + '.sdProfile') }
+        $page  = [guid]::NewGuid().ToString()
+        $empty = [guid]::NewGuid().ToString()
+        foreach ($g in @($page, $empty)) { [void][System.IO.Directory]::CreateDirectory((Join-Path $target ('Profiles\' + $g.ToUpper() + '\Images'))) }
+        $pageDoc  = [ordered]@{ Controllers = @([ordered]@{ Actions = $actions; Type = 'Keypad' }); Icon = ''; Name = '' }
+        $emptyDoc = [ordered]@{ Controllers = @([ordered]@{ Actions = $null; Type = 'Keypad' }); Icon = ''; Name = '' }
+        $top = [ordered]@{
+            Device                = $device
+            InstalledByPluginUUID = 'com.lyonesport.vrhm'
+            Name                  = $tpl.Name
+            Pages                 = [ordered]@{ Current = $page; Default = $empty; Pages = @($page) }
+            PreconfiguredName     = $name
+            ReadOnly              = $false
+            Version               = '3.0'
+        }
+        [System.IO.File]::WriteAllText((Join-Path $target ('Profiles\' + $page.ToUpper() + '\manifest.json')), ($pageDoc | ConvertTo-Json -Depth 20 -Compress), $utf8)
+        [System.IO.File]::WriteAllText((Join-Path $target ('Profiles\' + $empty.ToUpper() + '\manifest.json')), ($emptyDoc | ConvertTo-Json -Depth 20 -Compress), $utf8)
+        [System.IO.File]::WriteAllText((Join-Path $target 'manifest.json'), ($top | ConvertTo-Json -Depth 20 -Compress), $utf8)
+        Write-Host ("Page {0} -> {1}" -f $tpl.Name, (Split-Path -Leaf $target)) -ForegroundColor Green
+    }
+
+    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe; Write-Host 'Stream Deck app reopened' -ForegroundColor Green }
+    else { Write-Host "Reopen the Stream Deck app ($exe not found)" -ForegroundColor Yellow }
+}
 $root    = Split-Path -Parent $PSScriptRoot
 $src     = Join-Path $root 'StreamDeck\vrhm-plugin'
 $sdName  = 'com.lyonesport.vrhm.sdPlugin'
@@ -109,7 +219,9 @@ try {
 
     # 6. deploy over the installed copy (no Stream Deck dialog): copy the built folder into
     # %APPDATA%\Elgato\StreamDeck\Plugins\<uuid>.sdPlugin (its logs\ kept), then restart the plugin.
-    if ($Deploy) {
+    if ($Deploy -and $Pages) {
+        Install-VrhmStreamDeckPages -Built (Join-Path $WorkDir $sdName)
+    } elseif ($Deploy) {
         $installed = Join-Path $env:APPDATA ('Elgato\StreamDeck\Plugins\' + $sdName)
         if (-not (Test-Path -LiteralPath $installed)) {
             Write-Host "Not installed yet: open $outFile once, then use -Deploy." -ForegroundColor Yellow
