@@ -215,6 +215,18 @@
         pointer-events: none;
         transform-origin: top left;
       }
+
+      /* ?fs=1 fallback when the browser refuses full screen without a click (see autoFullscreen) */
+      #fs-prompt {
+        position: fixed; inset: 0; z-index: 1000; cursor: pointer;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(0, 0, 0, .35);
+      }
+      #fs-prompt .fs-prompt-box {
+        padding: 14px 22px; border-radius: 8px; background: rgba(0, 0, 0, .75);
+        color: #e6edf3; font: 16px 'Segoe UI', Arial, sans-serif; text-align: center;
+      }
+      #fs-prompt .fs-prompt-box span { display: block; margin-top: 4px; font-size: 12px; color: #9fb3c8; }
     </style>
   </head>
   <body>
@@ -753,7 +765,43 @@
             toggleTimer();
           }
         }
+
+        // ?fs=1 = opened by the Video Monitor "Open fullscreen" button: go full screen on arrival.
+        if (!inIframe && noOverlayQ.get('fs') === '1') { autoFullscreen(); }
       });
+
+      // Browsers refuse requestFullscreen() without a click/key press in THIS page (the click
+      // in the Video Monitor tab does not carry over). It succeeds with no click only when the
+      // site holds Chrome/Edge's "automatic full screen" permission (policy
+      // AutomaticFullscreenAllowedForUrls). Otherwise a full-page prompt turns the first click
+      // anywhere (or any key but Escape) into full screen; Escape keeps the windowed tab.
+      function autoFullscreen() {
+        var el = document.documentElement;
+        if (!el.requestFullscreen || document.fullscreenElement) return;
+        el.requestFullscreen().catch(function() {
+          if (document.getElementById('fs-prompt')) return;
+          var prompt = document.createElement('div');
+          prompt.id = 'fs-prompt';
+          prompt.innerHTML = '<div class="fs-prompt-box">Click anywhere for full screen' +
+            '<span>Esc to stay in the window</span></div>';
+          function done() {
+            document.removeEventListener('keydown', onKey, true);
+            if (prompt.parentNode) prompt.parentNode.removeChild(prompt);
+          }
+          function goFull(e) {
+            if (e) { e.preventDefault(); e.stopPropagation(); }
+            el.requestFullscreen().catch(function() {});
+            done();
+          }
+          function onKey(e) {
+            if (e.key === 'Escape') { done(); return; }
+            goFull(e);
+          }
+          prompt.addEventListener('click', goFull);
+          document.addEventListener('keydown', onKey, true);
+          document.body.appendChild(prompt);
+        });
+      }
 
       // ---- Action buttons ----
       function toggleFullscreen() {
