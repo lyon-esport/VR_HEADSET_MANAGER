@@ -255,6 +255,49 @@ function Resolve-AdbToolsRouteDevice {
     return @{ Ok = $true; Device = $device; Model = [string]$device.Model; Usb = $true }
 }
 
+# API: POST /api/install-ohb  body (optional): {"id":<headsetId>}  - downloads the latest OpenHaptic Bridge
+# release APK from GitHub (Internet required, never shipped with VRHM) and installs or updates it. Manual
+# only, no auto-update (OHB updates itself). With an id it acts on that headset over its own ADB link;
+# without one, on the USB-cabled headset (Resolve-AdbToolsRouteDevice).
+function Invoke-RouteInstallohb {
+    # POST /api/install-ohb
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    $claimed  = $false
+    try {
+        $hsId = 0
+        try {
+            $body = Read-RequestBody -Request $request -Response $response -MaxBytes 4096
+            if ($body) { $json = $body | ConvertFrom-Json; [void][int]::TryParse([string]$json.id, [ref]$hsId) }
+        } catch {}
+        $r = Resolve-AdbToolsRouteDevice -Id $hsId
+        if (-not $r.Ok) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = $r.Error }
+        } else {
+            # adb install over USB: keep the USB watcher off the transport while it runs.
+            if ($r.Usb) { Set-UsbBusy -Seconds 240; $claimed = $true }
+            $brand = [string]$r.Brand
+            if (-not $brand) { try { if ($r.Device.PSObject.Properties['Brand']) { $brand = [string]$r.Device.Brand } } catch { } }
+            $res = Install-OhbApp -Device $r.Device -Brand $brand -adb $adbPath
+            Send-JsonResponse -Response $response -Body @{
+                ok          = [bool]$res.Ok
+                model       = [string]$r.Model
+                reinstalled = [bool]$res.Reinstalled
+                version     = [string]$res.Version
+                steps       = @($res.Steps)
+                error       = [string]$res.Error
+            }
+        }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        if ($claimed) { Set-UsbBusy -Seconds 10 }
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: POST /api/installvrhmcompanion  body (optional): {"id":<headsetId>}  - installs and provisions
 # the VRHM Companion app (ADR-0042), the recommended cable-free-ADB-at-boot agent. With an id it acts on
 # that headset over its own ADB link; without one, on the USB-cabled headset. Mirrors /api/installadbautoenable.
@@ -314,6 +357,10 @@ function Invoke-RouteHeadsetadbtoolsstatus {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = $r.Error }
         } else {
             $apps = @(Get-HeadsetAdbToolsStatus -Device $r.Device -adb $adbPath -Brand ([string]$r.Brand))
+            # OpenHaptic Bridge: optional, downloaded from its GitHub release (modules\ohb_install.ps1).
+            if (Get-Command Get-OhbToolStatus -ErrorAction SilentlyContinue) {
+                try { $apps += Get-OhbToolStatus -Device $r.Device -adb $adbPath } catch { }
+            }
             foreach ($a in $apps) {
                 $a.versionState = Get-CompanionVersionState -Installed ([string]$a.installedVersion) -Available ([string]$a.availableVersion)
             }

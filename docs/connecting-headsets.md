@@ -70,6 +70,15 @@ As soon as a registered headset is reachable (USB or WiFi), VRHM compares its Co
 - **Companion attached to another VRHM server:** it is never touched. A notice with an **Adopt** button appears at the bottom of its capture tile and in its Connectivity tab (console: key **C**). Adopting attaches it to this server and updates it.
 - **ADB Auto Enable** (the former helper app) is no longer installed. VRHM removes it from a headset once the Companion works there.
 
+### OpenHaptic Bridge (optional, Internet required)
+
+[OpenHaptic Bridge](https://github.com/lyon-esport/OpenHaptic-Bridge) (OHB) drives Bluetooth haptic devices (bHaptics vests, ProTube guns...) from the headset and reports their battery to VRHM. It is a separate project and is **not shipped with VRHM**: the server downloads the APK of its latest GitHub release when you install it, so the VRHM PC needs Internet access at that moment.
+
+- **New or USB-plugged headset:** *Manage New Devices* → *OpenHaptic Bridge* → *Install*.
+- **Registered headset:** headset settings → Connectivity → *Headset helper apps* → *Install* (USB or WiFi).
+- **Update** installs the latest release again. There is no automatic install or update: OHB updates itself once installed.
+- The download is kept in `data\ohb\<version>\` and checked against the release checksum. When GitHub cannot be reached, or no public release exists yet, the entry says so and Install is disabled.
+
 ## WiFi ADB modes: classic and TLS
 
 VRHM supports both WiFi modes and uses whichever answers:
