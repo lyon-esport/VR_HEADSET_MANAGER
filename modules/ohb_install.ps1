@@ -253,9 +253,13 @@ function Install-OhbApp {
             & $addStep "allow $op" ($r -ne $false) $(if ($r -ne $false) { 'allowed' } else { 'left to the app' })
         } catch { & $addStep "allow $op" $false $_.Exception.Message }
     }
+    # Start through the launcher intent (the activity class may move between OHB versions). adb exits 0
+    # even when the start fails, so the output is read: 'Error', 'No activities found' or 'aborted' = failed.
     try {
-        $r = Invoke-AdbCmd -Device $Device -Command "am start -n `"$pkg/.MainActivity`"" -ShellScript -adb $adb -SilentOnFail
-        & $addStep 'start' ($r -ne $false) $(if ($r -ne $false) { 'started' } else { 'am start failed' })
+        $r = Invoke-AdbCmd -Device $Device -Command "monkey -p $pkg -c android.intent.category.LAUNCHER 1" -ShellScript -adb $adb -SilentOnFail
+        $txt = if ($r -eq $false) { '' } else { (@($r) -join ' ') }
+        $started = ($r -ne $false) -and ($txt -notmatch 'Error|No activities found|aborted')
+        & $addStep 'start' $started $(if ($started) { 'started' } elseif ($txt) { $txt } else { 'start failed' })
     } catch { & $addStep 'start' $false $_.Exception.Message }
 
     $result.Ok = $true
