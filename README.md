@@ -44,8 +44,8 @@ It is built for **VR arcades, XR events and VR showrooms** — and any venue wit
 
 ## Quick start
 
-1. Download the [latest release](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases) and unzip it (keep `VR_HEADSET_MANAGER` in the folder name).
-2. Run **`START_VR_HEADSET_MANAGER.exe`**. The first-run wizard sets the ports, downloads FFmpeg and configures the Windows Firewall (one admin prompt).
+1. Download the [latest release](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases) and unzip it (keep `VR_HEADSET_MANAGER` in the folder name). Take `VR_HEADSET_MANAGER.v<version>.zip` (net install: scrcpy, MediaMTX and FFmpeg are downloaded at the first start, in the versions of the release) or `VR_HEADSET_MANAGER.v<version>.full.zip` (everything included, for a PC without internet).
+2. Run **`START_VR_HEADSET_MANAGER.exe`**. The first-run wizard sets the ports, gets FFmpeg and configures the Windows Firewall (one admin prompt).
 3. Open the web interface — the address is shown at the top of the console, by default **`http://<your-pc-ip>:8080`**.
 4. Put your headset in **Developer Mode**, plug it in over USB and open **Headset Settings → Add New Headset**.
 5. The capture starts on its own (auto-restart is on by default) — the headset appears on the **Video Monitor** page.

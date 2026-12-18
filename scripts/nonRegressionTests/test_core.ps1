@@ -100,6 +100,8 @@ function Initialize-TestRun {
         TestModeSwitch   = $false
         MaxModeSwitches  = 2
         DisabledUsb      = (New-Object System.Collections.Generic.List[string])
+        # Net package provisioning result (Install-SandboxReleaseBinaries), read by section 10.
+        ReleaseBinaries  = $null
     }
     return $global:TestRun
 }

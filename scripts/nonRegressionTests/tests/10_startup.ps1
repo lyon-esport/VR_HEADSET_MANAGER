@@ -47,6 +47,46 @@ Invoke-RegressionTest -Name 'Shipped config template parses' -Test {
     Add-TestEvidence ("mediamtx.folder = {0}" -f $cfg.mediamtx.folder)
 }
 
+Invoke-RegressionTest -Name 'Release package and pinned binaries (ADR-0058)' -Test {
+    # release.json "binaries" pins the exact scrcpy / MediaMTX / ffmpeg builds; a net package ships
+    # none of them (downloaded at first start), a full package ships exactly those folders.
+    $relPath = Join-Path $target 'release.json'
+    Assert-FileExists $relPath 'release.json'
+    $rel = Read-JsonFileUtf8 -Path $relPath
+    $cfg = Read-JsonFileUtf8 -Path $paths.TemplateConfig
+    if (-not $rel.PSObject.Properties['binaries'] -or $null -eq $rel.binaries) {
+        Skip-Test 'release.json has no binaries block (built before ADR-0058)'
+        return
+    }
+    $pkg = [string]$rel.package
+    Assert-True ($pkg -in @('net', 'full')) ("release.json package is '{0}', expected net or full" -f $pkg)
+    Add-TestEvidence ("package = {0}" -f $pkg)
+    $want = @{ scrcpy = [string]$cfg.scrcpy.folder; mediamtx = [string]$cfg.mediamtx.folder; ffmpeg = [string]$cfg.ffmpeg.folder }
+    Assert-Equal $cfg.scrcpy.folder $cfg.ADB.folder 'scrcpy.folder vs ADB.folder'
+    foreach ($n in @('scrcpy', 'mediamtx', 'ffmpeg')) {
+        $pin = $rel.binaries.$n
+        Assert-NotNull $pin ("binaries.{0}" -f $n)
+        Assert-Equal (($want[$n]) -replace '/', '\') (([string]$pin.folder) -replace '/', '\') ("binaries.{0}.folder vs the template" -f $n)
+        Assert-True ([string]$pin.url -match '^https://github\.com/') ("binaries.{0}.url is not an official GitHub download: {1}" -f $n, $pin.url)
+        Assert-True ([string]$pin.sha256 -match '^[0-9a-f]{64}$') ("binaries.{0}.sha256 is not a SHA-256" -f $n)
+        Add-TestEvidence ("{0,-8} {1,-8} {2}" -f $n, $pin.version, $pin.url)
+    }
+    $shipped = @($rel.files | ForEach-Object { [string]$_.path } | Where-Object { $_ -match '^(?i)sources/(scrcpy|mediamtx|ffmpeg)/' })
+    $tops = @($shipped | ForEach-Object { ($_ -split '/')[0..2] -join '/' } | Select-Object -Unique)
+    Add-TestEvidence ("binary folders shipped: {0}" -f $(if ($tops.Count) { $tops -join ', ' } else { 'none' }))
+    if ($pkg -eq 'net') {
+        Assert-True ($shipped.Count -eq 0) ("a net package ships binaries: {0}" -f ($tops -join ', '))
+        $rb = $global:TestRun.ReleaseBinaries
+        if ($rb) {
+            Add-TestEvidence ("first-start download: installed [{0}], failed [{1}]" -f (@($rb.Installed) -join ', '), ((@($rb.Failed) | ForEach-Object { $_.Name + ': ' + $_.Error }) -join '; '))
+            Assert-True (@($rb.Failed).Count -eq 0) 'a pinned binary could not be downloaded'
+        }
+    } else {
+        $expected = @($want.Values | ForEach-Object { 'sources/' + (($_ -replace '\\', '/').ToLowerInvariant()) }) | Sort-Object
+        Assert-Equal ($expected -join ',') ((@($tops | ForEach-Object { $_.ToLowerInvariant() }) | Sort-Object) -join ',') 'binary folders of the full package'
+    }
+}
+
 Invoke-RegressionTest -Name 'scrcpy.exe exists where the shipped config points' -Test {
     $cfg = Read-JsonFileUtf8 -Path $paths.TemplateConfig
     $exe = Join-Path (Join-Path $paths.SourcesFolder $cfg.scrcpy.folder) 'scrcpy.exe'

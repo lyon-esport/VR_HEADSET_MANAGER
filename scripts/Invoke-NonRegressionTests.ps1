@@ -534,6 +534,10 @@ $keepAppRunning = $false
 $summaryShown = $false
 try {
     # --- Preconditions and sandbox provisioning -----------------------------
+    # Net package: fetch the pinned scrcpy / MediaMTX / ffmpeg first, as a real first start does.
+    if (Get-Command Install-SandboxReleaseBinaries -ErrorAction SilentlyContinue) {
+        [void](Install-SandboxReleaseBinaries -TargetRoot $target)
+    }
     if (Get-Command Test-SandboxPreconditions -ErrorAction SilentlyContinue) {
         if (-not (Test-SandboxPreconditions -TargetRoot $target)) {
             Write-Host ''

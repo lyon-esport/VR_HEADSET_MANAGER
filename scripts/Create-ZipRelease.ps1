@@ -49,9 +49,25 @@
 .PARAMETER NotesFile
     Text/markdown file whose content becomes release.json "notes" (UTF-8).
 
+.PARAMETER Package
+    Net | Full | Both (default Both). ADR-0058.
+      Net  = <folder>.v<version>.zip: no scrcpy, MediaMTX or ffmpeg. The app downloads the builds
+             pinned in release.json "binaries" (official URL + SHA-256) at its first start. This is
+             the zip the in-app updater takes (release.json zipName), so an older updater keeps working.
+      Full = <folder>.v<version>.full.zip: the same files plus scrcpy, MediaMTX and ffmpeg
+             (ffmpeg.exe, ffprobe.exe, LICENSE, README.txt with the GPL source link), for a PC
+             without internet.
+    Both packages carry the same "binaries" block. The official zips are downloaded once into
+    .dev\binary-cache\ and their main files must be byte-identical to the dev folders under sources\
+    (the builds that were tested), else the build stops.
+
+.PARAMETER AllowBinaryMismatch
+    Build even when a pinned official file differs from the dev folder (prints a warning).
+
 .NOTES
-    release.json is written at the top folder of the zip and a copy with zipName/zipSha256/zipSize is
-    written beside the zip as <zip name without .zip>.release.json.
+    release.json is written at the top folder of each zip and a copy with zipName/zipSha256/zipSize
+    (the net zip when built) and "packages" (name/sha256/size of each zip) is written beside the zip
+    as <folder>.v<version>.release.json.
 
 .EXAMPLE
     .\Create-ZipRelease.ps1
@@ -69,7 +85,10 @@ param(
     [string]$Base = "",
     [string]$MinUpgradeFrom = "",
     [string[]]$Breaking = @(),
-    [string]$NotesFile = ""
+    [string]$NotesFile = "",
+    [ValidateSet('Net', 'Full', 'Both')]
+    [string]$Package = 'Both',
+    [switch]$AllowBinaryMismatch
 )
 
 Set-StrictMode -Version Latest
@@ -205,14 +224,21 @@ if (Test-Path -LiteralPath $toolboxBuildScript) {
 }
 Write-Host ""
 
-# --- ZIP PATH ---
-$zipName = "$folderName.v$Version.zip"
-$zipPath = Join-Path $outputDir $zipName
-if (Test-Path -LiteralPath $zipPath) {
-    Write-Host "  WARNING: $zipName already exists." -ForegroundColor Yellow
+# --- ZIP PATHS ---
+# Net keeps the historical name, so release.json zipName and the updater of an older release
+# (which downloads the asset named in zipName) take it unchanged. Full adds ".full".
+$buildNet  = ($Package -in @('Net', 'Both'))
+$buildFull = ($Package -in @('Full', 'Both'))
+$zipName     = "$folderName.v$Version.zip"
+$zipPath     = Join-Path $outputDir $zipName
+$fullZipName = "$folderName.v$Version.full.zip"
+$fullZipPath = Join-Path $outputDir $fullZipName
+foreach ($zp in @(@($buildNet, $zipPath), @($buildFull, $fullZipPath))) {
+    if (-not $zp[0] -or -not (Test-Path -LiteralPath $zp[1])) { continue }
+    Write-Host ("  WARNING: {0} already exists." -f (Split-Path -Leaf $zp[1])) -ForegroundColor Yellow
     $answer = (Read-Host "  Overwrite? [Y/N]").Trim().ToUpper()
     if ($answer -ne 'Y') { Write-Host "  Aborted." -ForegroundColor Red; exit 0 }
-    Remove-Item -LiteralPath $zipPath -Force
+    Remove-Item -LiteralPath $zp[1] -Force
 }
 
 # --- PARSE .releaseinclude ---
@@ -223,6 +249,8 @@ if (-not (Test-Path -LiteralPath $releaseIncludeModule)) {
     exit 1
 }
 . $releaseIncludeModule
+# Pinned-binary helpers shared with the app (Get-ReleaseBinaryDownload, Expand-ReleaseBinaryZip, ...).
+. (Join-Path $projectRoot "modules\binary_updates.ps1")
 
 $releaseIncludePath = Join-Path $PSScriptRoot ".releaseinclude"
 if (-not (Test-Path -LiteralPath $releaseIncludePath)) {
@@ -248,9 +276,100 @@ Write-Host "  Including : $($included.Count) files" -ForegroundColor White
 Write-Host "  Excluding : $skipped files" -ForegroundColor DarkGray
 Write-Host ""
 
+# --- PINNED BINARIES (release.json "binaries", ADR-0058) ---
+# The template config IS the config of a fresh install, so its folders name the versions.
+Write-Host "[ Pinned binaries ]" -ForegroundColor Gray
+$templateCfg = (Get-Content -LiteralPath (Join-Path $projectRoot 'templates\config\config.json') -Raw -Encoding UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+$cacheDir = Join-Path $projectRoot '.dev\binary-cache'
+if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+$pinFiles = @{
+    scrcpy   = @('scrcpy.exe', 'adb.exe', 'scrcpy-server')
+    mediamtx = @('mediamtx.exe')
+    ffmpeg   = @('ffmpeg.exe', 'ffprobe.exe')
+}
+$binaries = [ordered]@{}
+$binaryExtract = @{}      # name -> extracted official folder (used for the full zip)
+foreach ($bn in @('scrcpy', 'mediamtx', 'ffmpeg')) {
+    $folderValue = [string]$templateCfg.$bn.folder
+    $dl = Get-ReleaseBinaryDownload -Binary $bn -Folder $folderValue
+    if (-not $dl) {
+        Write-Host "  ERROR: templates\config\config.json $bn.folder '$folderValue' carries no version." -ForegroundColor Red
+        exit 1
+    }
+    $cacheZip = Join-Path $cacheDir $dl.Asset
+    if (-not (Test-Path -LiteralPath $cacheZip -PathType Leaf)) {
+        Write-Host ("  Downloading {0}" -f $dl.Url) -ForegroundColor DarkGray
+        $d = Save-BinaryDownloadFile -Url $dl.Url -OutFile $cacheZip -Description ("Downloading {0}" -f $dl.Asset)
+        if (-not $d.Ok) { Write-Host "  ERROR: download failed: $($d.Error)" -ForegroundColor Red; exit 1 }
+    }
+    $zipSha = Get-BinaryFileSha256 -Path $cacheZip
+    $exDir = Join-Path $cacheDir ([System.IO.Path]::GetFileNameWithoutExtension($dl.Asset))
+    if (Test-Path -LiteralPath $exDir) { Remove-Item -LiteralPath $exDir -Recurse -Force }
+    Expand-ReleaseBinaryZip -Binary $bn -ZipPath $cacheZip -Destination $exDir
+    $binaryExtract[$bn] = $exDir
+    $devDir = Join-Path (Join-Path $projectRoot 'sources') $dl.Folder
+    $hashes = [ordered]@{}
+    foreach ($pf in $pinFiles[$bn]) {
+        $official = Join-Path $exDir $pf
+        if (-not (Test-Path -LiteralPath $official -PathType Leaf)) { Write-Host "  ERROR: $($dl.Asset) has no $pf" -ForegroundColor Red; exit 1 }
+        $h = Get-BinaryFileSha256 -Path $official
+        $hashes[$pf] = $h
+        $devFile = Join-Path $devDir $pf
+        $devHash = if (Test-Path -LiteralPath $devFile -PathType Leaf) { Get-BinaryFileSha256 -Path $devFile } else { '' }
+        if ($devHash -ne $h) {
+            $why = if ($devHash) { 'differs from' } else { 'is missing in' }
+            if ($AllowBinaryMismatch) {
+                Write-Host "  WARNING: official $bn $pf $why sources\$($dl.Folder) (the tested build)." -ForegroundColor Yellow
+            } else {
+                Write-Host "  ERROR: official $bn $pf $why sources\$($dl.Folder) (the tested build). Pass -AllowBinaryMismatch to build anyway." -ForegroundColor Red
+                exit 1
+            }
+        }
+    }
+    $binaries[$bn] = [ordered]@{
+        version = $dl.Version
+        folder  = $dl.Folder
+        asset   = $dl.Asset
+        url     = $dl.Url
+        sha256  = $zipSha
+        size    = [long](Get-Item -LiteralPath $cacheZip).Length
+        files   = $hashes
+    }
+    Write-Host ("  {0,-9} {1,-8} {2}  sha256 {3}" -f $bn, $dl.Version, $dl.Asset, $zipSha.Substring(0, 16)) -ForegroundColor White
+}
+# GPL notice beside the ffmpeg build shipped in the full package.
+$ffReadme = @(
+    "FFmpeg $($binaries['ffmpeg'].version) - essentials build by Gyan Doshi (https://www.gyan.dev/ffmpeg/builds/)",
+    "Shipped unmodified in the VR HEADSET MANAGER full package. Licensed under the GNU GPL v3 (see LICENSE).",
+    "Official archive: $($binaries['ffmpeg'].url)",
+    "SHA-256 of that archive: $($binaries['ffmpeg'].sha256)",
+    "Source code: https://github.com/GyanD/codexffmpeg/releases/tag/$($binaries['ffmpeg'].version) and https://ffmpeg.org/download.html"
+) -join "`r`n"
+[System.IO.File]::WriteAllText((Join-Path $binaryExtract['ffmpeg'] 'README.txt'), $ffReadme + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Host ""
+
+# Files of each package: Rel (path under the app folder) + Source (file on disk).
+$toolboxRelativePathLocal = $toolboxRelativePath
+$baseEntries = [System.Collections.Generic.List[object]]::new()
+foreach ($file in $included) {
+    $rel = $file.FullName.Substring($projectRoot.Length + 1)
+    $src = if ($rel -eq $toolboxRelativePathLocal -and $stampedToolboxExePath) { $stampedToolboxExePath } else { $file.FullName }
+    $baseEntries.Add(@{ Rel = $rel; Source = $src })
+}
+$isBinaryRel = { param($r) ($r -match '^(?i)sources\\(scrcpy|MediaMTX)\\') }
+$netEntries  = @($baseEntries | Where-Object { -not (& $isBinaryRel $_.Rel) })
+$fullEntries = [System.Collections.Generic.List[object]]::new()
+foreach ($e in $baseEntries) { if (-not (& $isBinaryRel $e.Rel)) { $fullEntries.Add($e) } }
+foreach ($bn in @('scrcpy', 'mediamtx', 'ffmpeg')) {
+    $exDir = $binaryExtract[$bn]
+    foreach ($bf in @(Get-ChildItem -LiteralPath $exDir -Recurse -File)) {
+        $sub = $bf.FullName.Substring($exDir.Length + 1)
+        $fullEntries.Add(@{ Rel = ('sources\' + $binaries[$bn].folder + '\' + $sub); Source = $bf.FullName })
+    }
+}
+
 # --- MANIFEST HELPERS (release.json) ---
 $utf8NoBom     = New-Object System.Text.UTF8Encoding($false)
-$manifestFiles = [System.Collections.Generic.List[object]]::new()
 
 function Get-BytesSha256Hex {
     param([byte[]]$Bytes)
@@ -290,6 +409,7 @@ try {
 }
 
 function New-ReleaseManifestObject {
+    param([string]$PackageName, $Files)
     return [ordered]@{
         schema         = 1
         app            = 'VRHM'
@@ -301,104 +421,104 @@ function New-ReleaseManifestObject {
         commit         = $gitCommit
         dirty          = $gitDirty
         createdAt      = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        package        = $PackageName
+        binaries       = $binaries
         breaking       = @($Breaking)
         notes          = $releaseNotes
-        files          = @($manifestFiles | Sort-Object path)
+        files          = @($Files | Sort-Object path)
     }
 }
 
-# --- CREATE ZIP ---
-Write-Host "[ Creating zip: $zipName ]" -ForegroundColor Gray
-$zip     = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
-$counter = 0
-try {
-    foreach ($file in $included) {
-        $rel       = $file.FullName.Substring($projectRoot.Length + 1)
-        $entryName = "$folderName\$rel"
-        $entry     = $zip.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
-        # The toolbox exe gets the release-stamped copy when the restamp above succeeded, so the
-        # shipped binary's file properties match this release's version. Everything else - and
-        # the toolbox exe itself when restamping was unavailable - is read straight off disk.
-        $sourcePath = if ($rel -eq $toolboxRelativePath -and $stampedToolboxExePath) {
-            $stampedToolboxExePath
-        } else {
-            $file.FullName
+# Writes one release zip: every entry (hashing the exact bytes packed), the synthetic version.txt
+# and release.json (lists every file but itself). Returns the manifest.
+function New-ReleaseZipPackage {
+    param([string]$Path, [string]$PackageName, $Entries)
+    $name = Split-Path -Leaf $Path
+    Write-Host "[ Creating zip: $name ]" -ForegroundColor Gray
+    $files = [System.Collections.Generic.List[object]]::new()
+    $zip = [System.IO.Compression.ZipFile]::Open($Path, [System.IO.Compression.ZipArchiveMode]::Create)
+    $n = 0
+    try {
+        foreach ($e in $Entries) {
+            $entry = $zip.CreateEntry("$folderName\$($e.Rel)", [System.IO.Compression.CompressionLevel]::Optimal)
+            $es   = $entry.Open()
+            $fs   = [System.IO.File]::OpenRead($e.Source)
+            $sha  = [System.Security.Cryptography.SHA256]::Create()
+            $size = [long]0
+            $buf  = New-Object byte[] 262144
+            while (($r = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                $es.Write($buf, 0, $r)
+                [void]$sha.TransformBlock($buf, 0, $r, $null, 0)
+                $size += $r
+            }
+            [void]$sha.TransformFinalBlock($buf, 0, 0)
+            $files.Add([pscustomobject][ordered]@{
+                path   = $e.Rel.Replace('\', '/')
+                sha256 = (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
+                size   = $size
+            })
+            $sha.Dispose(); $fs.Dispose(); $es.Dispose()
+            $n++
+            if ($n % 200 -eq 0) { Write-Host "  ... $n / $(@($Entries).Count) files" -ForegroundColor DarkGray }
         }
-        # Copy while hashing the exact bytes that go into the zip (release.json files[]).
-        $es   = $entry.Open()
-        $fs   = [System.IO.File]::OpenRead($sourcePath)
-        $sha  = [System.Security.Cryptography.SHA256]::Create()
-        $size = [long]0
-        $buf  = New-Object byte[] 262144
-        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
-            $es.Write($buf, 0, $n)
-            [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
-            $size += $n
-        }
-        [void]$sha.TransformFinalBlock($buf, 0, 0)
-        $manifestFiles.Add([pscustomobject][ordered]@{
-            path   = $rel.Replace('\', '/')
-            sha256 = (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
-            size   = $size
-        })
-        $sha.Dispose()
-        $fs.Dispose()
-        $es.Dispose()
-        $counter++
-        if ($counter % 200 -eq 0) {
-            Write-Host "  ... $counter / $($included.Count) files" -ForegroundColor DarkGray
-        }
-    }
-
-    # Synthetic version.txt (not written to disk)
-    $vEntry  = $zip.CreateEntry("$folderName\version.txt")
-    $vStream = $vEntry.Open()
-    $vBytes  = [System.Text.Encoding]::UTF8.GetBytes($Version)
-    $vStream.Write($vBytes, 0, $vBytes.Length)
-    $vStream.Dispose()
-    $manifestFiles.Add([pscustomobject][ordered]@{
-        path   = 'version.txt'
-        sha256 = Get-BytesSha256Hex -Bytes $vBytes
-        size   = [long]$vBytes.Length
-    })
-
-    # release.json (self-update manifest, spec S2) - lists every file above except itself
-    $manifest = New-ReleaseManifestObject
-    $manifestBytes = $utf8NoBom.GetBytes((ConvertTo-Json -InputObject $manifest -Depth 6))
-    $mEntry  = $zip.CreateEntry("$folderName\release.json")
-    $mStream = $mEntry.Open()
-    $mStream.Write($manifestBytes, 0, $manifestBytes.Length)
-    $mStream.Dispose()
-
-} finally {
-    $zip.Dispose()
+        $vEntry  = $zip.CreateEntry("$folderName\version.txt")
+        $vStream = $vEntry.Open()
+        $vBytes  = [System.Text.Encoding]::UTF8.GetBytes($Version)
+        $vStream.Write($vBytes, 0, $vBytes.Length)
+        $vStream.Dispose()
+        $files.Add([pscustomobject][ordered]@{ path = 'version.txt'; sha256 = Get-BytesSha256Hex -Bytes $vBytes; size = [long]$vBytes.Length })
+        $m = New-ReleaseManifestObject -PackageName $PackageName -Files $files
+        $mBytes  = $utf8NoBom.GetBytes((ConvertTo-Json -InputObject $m -Depth 8))
+        $mEntry  = $zip.CreateEntry("$folderName\release.json")
+        $mStream = $mEntry.Open()
+        $mStream.Write($mBytes, 0, $mBytes.Length)
+        $mStream.Dispose()
+    } finally { $zip.Dispose() }
+    $info = Get-Item -LiteralPath $Path
+    Write-Host ("  {0} files + version.txt packed, {1} MB" -f $n, [math]::Round($info.Length / 1MB, 1)) -ForegroundColor White
+    return $m
 }
 
-# Copy of the manifest beside the zip, with the zip identity (release asset)
-$zipInfo = Get-Item -LiteralPath $zipPath
-$manifest['zipName']   = $zipName
-$manifest['zipSha256'] = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
-$manifest['zipSize']   = [long]$zipInfo.Length
-$assetPath = Join-Path $outputDir ([System.IO.Path]::GetFileNameWithoutExtension($zipName) + '.release.json')
-[System.IO.File]::WriteAllBytes($assetPath, $utf8NoBom.GetBytes((ConvertTo-Json -InputObject $manifest -Depth 6)))
-Write-Host "  Manifest : $assetPath" -ForegroundColor White
+# --- CREATE ZIPS ---
+$packages = [ordered]@{}
+$netManifest = $null; $fullManifest = $null
+if ($buildNet) {
+    $netManifest = New-ReleaseZipPackage -Path $zipPath -PackageName 'net' -Entries $netEntries
+    $packages['net'] = [ordered]@{ name = $zipName; sha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower(); size = [long](Get-Item -LiteralPath $zipPath).Length }
+}
+if ($buildFull) {
+    $fullManifest = New-ReleaseZipPackage -Path $fullZipPath -PackageName 'full' -Entries $fullEntries
+    $packages['full'] = [ordered]@{ name = $fullZipName; sha256 = (Get-FileHash -LiteralPath $fullZipPath -Algorithm SHA256).Hash.ToLower(); size = [long](Get-Item -LiteralPath $fullZipPath).Length }
+}
 
-$zipSizeMB = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
+# Copy of the manifest beside the zips (release asset "release.json"): zipName/zipSha256/zipSize name
+# the zip the in-app updater downloads (net when built), "packages" lists both.
+$manifest = if ($netManifest) { $netManifest } else { $fullManifest }
+$updKey = if ($packages.Contains('net')) { 'net' } else { 'full' }
+$manifest['zipName']   = $packages[$updKey].name
+$manifest['zipSha256'] = $packages[$updKey].sha256
+$manifest['zipSize']   = $packages[$updKey].size
+$manifest['packages']  = $packages
+$assetPath = Join-Path $outputDir ("$folderName.v$Version.release.json")
+[System.IO.File]::WriteAllBytes($assetPath, $utf8NoBom.GetBytes((ConvertTo-Json -InputObject $manifest -Depth 8)))
 Write-Host ""
-Write-Host "  $counter files + version.txt packed." -ForegroundColor White
-Write-Host "  Output : $zipPath" -ForegroundColor White
-Write-Host "  Size   : $zipSizeMB MB" -ForegroundColor White
+Write-Host "  Manifest : $assetPath" -ForegroundColor White
+foreach ($k in $packages.Keys) {
+    Write-Host ("  {0,-4} : {1}  ({2} MB)" -f $k, (Join-Path $outputDir $packages[$k].name), [math]::Round($packages[$k].size / 1MB, 1)) -ForegroundColor White
+}
 Write-Host ""
 
 $extractDir = ""
 if ($Unzip -or $TestApp -or $Version -match 'TEST') {
-    $extractDir = Join-Path $outputDir ([System.IO.Path]::GetFileNameWithoutExtension($zipName))
     Write-Host "[ Extracting release for testing ]" -ForegroundColor Yellow
-    Write-Host "  $extractDir" -ForegroundColor White
-    if (Test-Path -LiteralPath $extractDir) {
-        Remove-Item -LiteralPath $extractDir -Recurse -Force
+    foreach ($k in $packages.Keys) {
+        $zp = Join-Path $outputDir $packages[$k].name
+        $ed = Join-Path $outputDir ([System.IO.Path]::GetFileNameWithoutExtension($packages[$k].name))
+        if (-not $extractDir) { $extractDir = $ed }
+        Write-Host "  $ed" -ForegroundColor White
+        if (Test-Path -LiteralPath $ed) { Remove-Item -LiteralPath $ed -Recurse -Force }
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zp, $ed)
     }
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)
     Write-Host "  Extracted." -ForegroundColor Green
     Write-Host ""
 }

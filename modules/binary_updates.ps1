@@ -705,11 +705,9 @@ function Resolve-MissingBinary {
                 continue
             }
             Write-Host (" " + ((Get-MessageString -Key 'Binaries.Downloading') -f $Binary))
-            $res = switch ($Binary) {
-                'scrcpy'   { Update-ScrcpyBinary   -SourcesFolder $sources }
-                'mediamtx' { Update-MediaMtxBinary -SourcesFolder $sources }
-                'ffmpeg'   { Update-FfmpegBinary   -SourcesFolder $sources }
-            }
+            # A release installs the version it was built with (release.json "binaries");
+            # only a dev tree (no manifest) falls back to the latest GitHub release.
+            $res = Install-ReleaseOrLatestBinary -Binary $Binary -SourcesFolder $sources
             if (-not $res -or -not $res.Success) {
                 $why = if ($res -and $res.Error) { $res.Error } else { 'unknown error' }
                 Write-Host (" " + ((Get-MessageString -Key 'Binaries.DownloadFailed') -f $why)) -ForegroundColor Red
@@ -771,4 +769,294 @@ function Resolve-MissingBinary {
             return @{ Ok = $true; Action = 'path'; Folder = $rel; Error = $null }
         }
     }
+}
+
+
+###############################################################
+# Release-pinned binaries (net install / full install, ADR-0058)
+# A release records in release.json "binaries" the exact scrcpy, MediaMTX and ffmpeg it was
+# built and tested with: version, folder (relative to sources\), the official download URL,
+# the SHA-256 of that download and the SHA-256 of the main files inside it. A NET release zip
+# ships none of the three; the app downloads exactly those builds (Install-ReleaseBinaries at
+# startup, Invoke-AppUpgradeSteps after an update, the first-run wizard and the missing-binary
+# prompt). A FULL release zip ships them. The "update to latest" buttons of the config page
+# keep using the Update-*Binary functions above.
+###############################################################
+
+# The three pinned programs: parent folder under sources\, the files that must exist in a
+# working folder, the config keys that select it and the GitHub repository of the official build.
+function Get-ReleaseBinarySpec {
+    param([Parameter(Mandatory = $true)][ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary)
+    switch ($Binary) {
+        'scrcpy'   { return @{ Name = 'scrcpy';   Parent = 'scrcpy';   Required = @('scrcpy.exe', 'adb.exe'); ConfigPaths = @('scrcpy.folder', 'ADB.folder'); Repo = 'Genymobile/scrcpy' } }
+        'mediamtx' { return @{ Name = 'mediamtx'; Parent = 'MediaMTX'; Required = @('mediamtx.exe');           ConfigPaths = @('mediamtx.folder');             Repo = 'bluenviron/mediamtx' } }
+        'ffmpeg'   { return @{ Name = 'ffmpeg';   Parent = 'ffmpeg';   Required = @('ffmpeg.exe');             ConfigPaths = @('ffmpeg.folder');               Repo = 'GyanD/codexffmpeg' } }
+    }
+}
+
+# Pure. Official download of one version: @{Version;Folder;Url;Asset} from a folder value of the
+# config template (e.g. 'scrcpy\scrcpy-win64-v5.1'), or $null when the folder name carries no version.
+# Example: Get-ReleaseBinaryDownload -Binary ffmpeg -Folder 'ffmpeg\ffmpeg-9.1'
+function Get-ReleaseBinaryDownload {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary,
+        [Parameter(Mandatory = $true)][string]$Folder
+    )
+    $leaf = Split-Path -Path ($Folder -replace '/', '\') -Leaf
+    switch ($Binary) {
+        'scrcpy' {
+            if ($leaf -notmatch '^scrcpy-win64-v(\d+(?:\.\d+){1,2})$') { return $null }
+            $v = $Matches[1]; $asset = "scrcpy-win64-v$v.zip"
+            return @{ Version = $v; Folder = "scrcpy\$leaf"; Asset = $asset; Url = "https://github.com/Genymobile/scrcpy/releases/download/v$v/$asset" }
+        }
+        'mediamtx' {
+            if ($leaf -notmatch '^mediamtx_v(\d+(?:\.\d+){1,2})_windows_amd64$') { return $null }
+            $v = $Matches[1]; $asset = "mediamtx_v$($v)_windows_amd64.zip"
+            return @{ Version = $v; Folder = "MediaMTX\$leaf"; Asset = $asset; Url = "https://github.com/bluenviron/mediamtx/releases/download/v$v/$asset" }
+        }
+        'ffmpeg' {
+            if ($leaf -notmatch '^ffmpeg-(\d+(?:\.\d+){1,2})$') { return $null }
+            $v = $Matches[1]; $asset = "ffmpeg-$v-essentials_build.zip"
+            return @{ Version = $v; Folder = "ffmpeg\$leaf"; Asset = $asset; Url = "https://github.com/GyanD/codexffmpeg/releases/download/$v/$asset" }
+        }
+    }
+}
+
+# The "binaries" block of the release.json at the install root: hashtable name -> pin object
+# (version, folder, url, asset, sha256, size, files), or $null in a dev tree / older release
+# without the block. Never throws.
+# Example: $pins = Get-ReleaseBinaryPins; if ($pins) { $pins['scrcpy'].version }
+function Get-ReleaseBinaryPins {
+    param([string]$Root = $global:ScriptPath)
+    try {
+        if ([string]::IsNullOrWhiteSpace($Root)) { return $null }
+        $path = Join-Path $Root 'release.json'
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+        $m = (Get-Content -LiteralPath $path -Raw -Encoding UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+        if ($null -eq $m -or -not $m.PSObject.Properties['binaries'] -or $null -eq $m.binaries) { return $null }
+        $out = @{}
+        foreach ($name in @('scrcpy', 'mediamtx', 'ffmpeg')) {
+            $p = $m.binaries.PSObject.Properties[$name]
+            if ($null -eq $p -or $null -eq $p.Value) { continue }
+            $pin = $p.Value
+            if (-not $pin.folder -or -not $pin.url -or -not $pin.sha256) { continue }
+            $out[$name] = $pin
+        }
+        if ($out.Count -eq 0) { return $null }
+        return $out
+    } catch { return $null }
+}
+
+# SHA-256 of a file, lowercase hex, or '' when unreadable.
+function Get-BinaryFileSha256 {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        $s = [System.Security.Cryptography.SHA256]::Create()
+        $fs = [System.IO.File]::OpenRead($Path)
+        try { return (($s.ComputeHash($fs) | ForEach-Object { $_.ToString('x2') }) -join '') }
+        finally { $fs.Dispose(); $s.Dispose() }
+    } catch { return '' }
+}
+
+# Downloads -Url to -OutFile (BITS when the service is not disabled, else WebClient, TLS 1.2).
+# Returns @{Ok;Error}; never throws.
+function Save-BinaryDownloadFile {
+    param([Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$OutFile, [string]$Description = 'Downloading...')
+    try {
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+        if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+        $bitsOk = $false
+        try {
+            $bits = Get-Service -Name BITS -ErrorAction Stop
+            if ($bits.Status -eq 'Running' -or $bits.StartType -ne 'Disabled') {
+                Start-BitsTransfer -Source $Url -Destination $OutFile -Description $Description -ErrorAction Stop
+                $bitsOk = $true
+            }
+        } catch { $bitsOk = $false }
+        if (-not $bitsOk) {
+            $wc = [System.Net.WebClient]::new()
+            try { $wc.Headers.Add('User-Agent', 'VR-Headset-Manager'); $wc.DownloadFile($Url, $OutFile) } finally { $wc.Dispose() }
+        }
+        if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf)) { return @{ Ok = $false; Error = 'Download produced no file.' } }
+        return @{ Ok = $true; Error = $null }
+    } catch {
+        if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+        return @{ Ok = $false; Error = $_.Exception.Message }
+    }
+}
+
+# Extracts the official zip of -Binary into -Destination (which must not exist), in the layout the
+# app uses: scrcpy flattened (no top folder), mediamtx as is, ffmpeg = bin\ffmpeg.exe + bin\ffprobe.exe
+# + LICENSE only. Throws on error.
+function Expand-ReleaseBinaryZip {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary,
+        [Parameter(Mandatory = $true)][string]$ZipPath,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $destFull = [System.IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $files = @($zip.Entries | Where-Object { $_.FullName -notmatch '[\\/]$' })
+        $strip = ''
+        if ($Binary -eq 'scrcpy') {
+            $firsts = @($files | ForEach-Object { ($_.FullName -replace '\\', '/').Split('/')[0] } | Select-Object -Unique)
+            $allDeep = (@($files | Where-Object { ($_.FullName -replace '\\', '/') -notmatch '/' }).Count -eq 0)
+            if ($firsts.Count -eq 1 -and $allDeep) { $strip = $firsts[0] + '/' }
+        }
+        foreach ($e in $files) {
+            $rel = $e.FullName -replace '\\', '/'
+            if ($Binary -eq 'ffmpeg') {
+                if ($rel -match '/bin/(ffmpeg|ffprobe)\.exe$') { $rel = $Matches[1] + '.exe' }
+                elseif ($rel -match '^[^/]+/LICENSE$') { $rel = 'LICENSE' }
+                else { continue }
+            } elseif ($strip -and $rel.StartsWith($strip)) { $rel = $rel.Substring($strip.Length) }
+            if ($rel -eq '') { continue }
+            $target = [System.IO.Path]::GetFullPath((Join-Path $Destination ($rel -replace '/', '\')))
+            if (-not $target.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe path in archive: $($e.FullName)" }
+            $tdir = Split-Path -Path $target -Parent
+            if (-not (Test-Path -LiteralPath $tdir)) { New-Item -ItemType Directory -Path $tdir -Force | Out-Null }
+            $in = $e.Open()
+            try { $out = [System.IO.File]::Create($target); try { $in.CopyTo($out) } finally { $out.Dispose() } } finally { $in.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+
+# Installs one pinned binary into sources\<pin.folder>: downloads the official zip, refuses it
+# when its SHA-256 differs from the pin, extracts to a temporary sibling folder, checks the
+# required files and the pinned file hashes, then renames the folder into place. A folder that
+# already holds the required files is kept as is. Returns @{Success;Version;Folder;Error;Downloaded}.
+# Example: Install-PinnedBinary -Binary scrcpy -Pin (Get-ReleaseBinaryPins)['scrcpy']
+function Install-PinnedBinary {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary,
+        [Parameter(Mandatory = $true)]$Pin,
+        [string]$SourcesFolder = (Join-Path $global:ScriptPath 'sources')
+    )
+    $spec = Get-ReleaseBinarySpec -Binary $Binary
+    $fail = { param($e) return @{ Success = $false; Version = $null; Folder = $null; Error = $e; Downloaded = $false } }
+    $zipPath = $null; $tmp = $null
+    try {
+        $folder = ([string]$Pin.folder) -replace '/', '\'
+        $version = [string]$Pin.version
+        $url = [string]$Pin.url
+        $want = ([string]$Pin.sha256).ToLowerInvariant()
+        if ($folder -notmatch ('^' + [regex]::Escape($spec.Parent) + '\\[^\\]+$')) { return (& $fail "Pinned folder '$folder' is not under sources\$($spec.Parent)\") }
+        if ($url -notmatch '^(https|file)://') { return (& $fail "Pinned URL is not https: $url") }
+        if ($want -notmatch '^[0-9a-f]{64}$') { return (& $fail 'Pinned SHA-256 is not valid.') }
+        $dest = Join-Path $SourcesFolder $folder
+        $missing = @($spec.Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dest $_) -PathType Leaf) })
+        if ($missing.Count -eq 0) { return @{ Success = $true; Version = $version; Folder = $folder; Error = $null; Downloaded = $false } }
+
+        $parent = Split-Path -Path $dest -Parent
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        $zipPath = Join-Path $parent ('.download_' + (Split-Path -Path $dest -Leaf) + '.zip')
+        $d = Save-BinaryDownloadFile -Url $url -OutFile $zipPath -Description ("Downloading {0} {1}..." -f $Binary, $version)
+        if (-not $d.Ok) { return (& $fail ("Download of {0} {1} failed: {2}" -f $Binary, $version, $d.Error)) }
+        $got = Get-BinaryFileSha256 -Path $zipPath
+        if ($got -ne $want) { return (& $fail ("SHA-256 mismatch for {0} {1}: expected {2}, got {3}." -f $Binary, $version, $want, $got)) }
+
+        $tmp = Join-Path $parent ('.partial_' + (Split-Path -Path $dest -Leaf))
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+        Expand-ReleaseBinaryZip -Binary $Binary -ZipPath $zipPath -Destination $tmp
+        $absent = @($spec.Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $tmp $_) -PathType Leaf) })
+        if ($absent.Count -gt 0) { return (& $fail ("The {0} {1} archive has no {2}." -f $Binary, $version, ($absent -join ', '))) }
+        if ($Pin.PSObject.Properties['files'] -and $null -ne $Pin.files) {
+            foreach ($fp in $Pin.files.PSObject.Properties) {
+                $fh = Get-BinaryFileSha256 -Path (Join-Path $tmp ($fp.Name -replace '/', '\'))
+                if ($fh -ne ([string]$fp.Value).ToLowerInvariant()) { return (& $fail ("File hash mismatch for {0} in {1} {2}." -f $fp.Name, $Binary, $version)) }
+            }
+        }
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        Move-Item -LiteralPath $tmp -Destination $dest
+        $tmp = $null
+        return @{ Success = $true; Version = $version; Folder = $folder; Error = $null; Downloaded = $true }
+    } catch {
+        return (& $fail $_.Exception.Message)
+    } finally {
+        if ($zipPath -and (Test-Path -LiteralPath $zipPath)) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
+        if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# One download for the first-run wizard and the missing-binary prompt: the version pinned by this
+# release when release.json has one, else (dev tree, older release) the latest GitHub release
+# through Update-*Binary. Same result shape as Update-*Binary: @{Success;Version;Folder;Error}.
+# Example: $r = Install-ReleaseOrLatestBinary -Binary ffmpeg
+function Install-ReleaseOrLatestBinary {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary,
+        [string]$SourcesFolder = (Join-Path $global:ScriptPath 'sources')
+    )
+    $pins = Get-ReleaseBinaryPins -Root (Split-Path -Path $SourcesFolder -Parent)
+    if ($pins -and $pins.ContainsKey($Binary)) { return (Install-PinnedBinary -Binary $Binary -Pin $pins[$Binary] -SourcesFolder $SourcesFolder) }
+    switch ($Binary) {
+        'scrcpy'   { return (Update-ScrcpyBinary   -SourcesFolder $SourcesFolder) }
+        'mediamtx' { return (Update-MediaMtxBinary -SourcesFolder $SourcesFolder) }
+        'ffmpeg'   { return (Update-FfmpegBinary   -SourcesFolder $SourcesFolder) }
+    }
+}
+
+# Startup half of the net install (main process, before Test-RequiredBinaries): for each binary
+# pinned in release.json whose configured folder lacks its program, downloads the pinned build.
+# scrcpy / mediamtx: installed when the configured folder is missing (fresh net install, or an
+# update by an older updater that removed the previous version); the config is switched to the
+# pinned folder when it pointed elsewhere. ffmpeg: only when the config points at the pinned folder
+# itself (a fresh install); an operator's own ffmpeg is never replaced (ADR-0058).
+# -ConfigPath: the config to read (default config\config.json, else the template). -NoConfigSwitch:
+# never write the config (harness provisioning). Returns @{Installed;Switched;Failed}; never throws.
+# Example: $r = Install-ReleaseBinaries; $r.Failed
+function Install-ReleaseBinaries {
+    param(
+        [string]$Root = $global:ScriptPath,
+        [string]$ConfigPath = '',
+        [switch]$NoConfigSwitch
+    )
+    $res = @{ Installed = @(); Switched = @(); Failed = @() }
+    try {
+        $pins = Get-ReleaseBinaryPins -Root $Root
+        if (-not $pins) { return $res }
+        if (-not $ConfigPath) {
+            $ConfigPath = Join-Path (Join-Path $Root 'config') 'config.json'
+            if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { $ConfigPath = Join-Path (Join-Path (Join-Path $Root 'templates') 'config') 'config.json' }
+        }
+        $cfg = $null
+        if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) { $cfg = (Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json }
+        $sources = Join-Path $Root 'sources'
+        foreach ($name in @('scrcpy', 'mediamtx', 'ffmpeg')) {
+            if (-not $pins.ContainsKey($name)) { continue }
+            $pin = $pins[$name]
+            $spec = Get-ReleaseBinarySpec -Binary $name
+            $pinFolder = ([string]$pin.folder) -replace '/', '\'
+            $cfgFolder = ''
+            if ($cfg) {
+                $node = $cfg
+                foreach ($part in ($spec.ConfigPaths[0] -split '\.')) { if ($null -ne $node) { $node = $node.$part } }
+                if ($null -ne $node) { $cfgFolder = ([string]$node) -replace '/', '\' }
+            }
+            if (-not $cfgFolder) { $cfgFolder = $pinFolder }
+            $cfgAbs = if ([System.IO.Path]::IsPathRooted($cfgFolder)) { $cfgFolder } else { Join-Path $sources $cfgFolder }
+            $present = (@($spec.Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $cfgAbs $_) -PathType Leaf) }).Count -eq 0)
+            if ($present) { continue }
+            if ($name -eq 'ffmpeg' -and $cfgFolder -ne $pinFolder) { continue }
+            $msgTxt = "Downloading {0} {1} for this release (first start)..." -f $name, $pin.version
+            if (Get-Command -Name Write-Log -ErrorAction SilentlyContinue) { Write-Log $msgTxt -Level INFO } else { Write-Host $msgTxt }
+            $r = Install-PinnedBinary -Binary $name -Pin $pin -SourcesFolder $sources
+            if (-not $r.Success) {
+                $res.Failed += @{ Name = $name; Error = $r.Error }
+                if (Get-Command -Name Write-Log -ErrorAction SilentlyContinue) { Write-Log ("Release binary {0} not installed: {1}" -f $name, $r.Error) -Level WARNING }
+                continue
+            }
+            $res.Installed += $name
+            if ($cfgFolder -ne $pinFolder -and -not $NoConfigSwitch -and (Get-Command -Name Set-BinaryFolderConfig -ErrorAction SilentlyContinue)) {
+                try { Set-BinaryFolderConfig -ConfigPaths $spec.ConfigPaths -RelativeFolder $pinFolder; $res.Switched += $name }
+                catch { $res.Failed += @{ Name = $name; Error = 'config switch: ' + $_.Exception.Message } }
+            }
+        }
+    } catch {
+        $res.Failed += @{ Name = '*'; Error = $_.Exception.Message }
+    }
+    return $res
 }

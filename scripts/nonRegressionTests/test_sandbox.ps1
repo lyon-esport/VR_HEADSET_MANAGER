@@ -415,6 +415,62 @@ function Get-VrmProcessInventory {
 # ---------------------------------------------------------------------------
 # Preconditions
 # ---------------------------------------------------------------------------
+function Install-SandboxReleaseBinaries {
+    <#
+    .SYNOPSIS
+        Net release package (ADR-0058): downloads the scrcpy / MediaMTX / ffmpeg builds pinned in the
+        target's release.json, with the TARGET's own Install-ReleaseBinaries (the code a real first
+        start runs), before the preconditions look for adb.exe. No-op for a full package, a dev tree
+        or a target whose binaries are already there. Returns the result object (Installed, Failed)
+        or $null; stored in $global:TestRun.ReleaseBinaries for section 10. Never throws.
+    #>
+    param([Parameter(Mandatory = $true)][string]$TargetRoot)
+
+    $result = $null
+    try {
+        $relPath = Join-Path $TargetRoot 'release.json'
+        if (-not (Test-Path -LiteralPath $relPath -PathType Leaf)) { return $null }
+        $rel = Read-JsonFileUtf8 -Path $relPath
+        if ($null -eq $rel -or -not $rel.PSObject.Properties['binaries'] -or $null -eq $rel.binaries) { return $null }
+        $pkg = if ($rel.PSObject.Properties['package']) { [string]$rel.package } else { '' }
+        Write-Host ''
+        Write-Host ("=== Release binaries ({0} package) ===" -f $(if ($pkg) { $pkg } else { 'unknown' })) -ForegroundColor Cyan
+
+        $scratch = Join-Path $env:TEMP ('vrm_nrt_bin_' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+        $runner = Join-Path $scratch 'runner.ps1'
+        $outFile = Join-Path $scratch 'out.json'
+        $runnerText = @'
+param([string]$TargetRoot, [string]$OutFile)
+$ErrorActionPreference = 'Continue'
+$global:ScriptPath = $TargetRoot
+. (Join-Path $TargetRoot 'modules\binary_updates.ps1')
+$tpl = Join-Path $TargetRoot 'templates\config\config.json'
+$r = Install-ReleaseBinaries -Root $TargetRoot -ConfigPath $tpl -NoConfigSwitch
+$o = [PSCustomObject]@{ Installed = @($r.Installed); Failed = @($r.Failed | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; Error = $_.Error } }) }
+[System.IO.File]::WriteAllText($OutFile, ($o | ConvertTo-Json -Depth 5 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+'@
+        Write-TextFileNoBom -Path $runner -Content $runnerText
+        try {
+            $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $runner + '"'),
+                    '-TargetRoot', ('"' + $TargetRoot + '"'), '-OutFile', ('"' + $outFile + '"')) -WindowStyle Hidden -PassThru
+            if (-not $proc.WaitForExit(900 * 1000)) { try { $proc.Kill() } catch { }; throw 'timed out after 900 s' }
+            if (Test-Path -LiteralPath $outFile) { $result = (Get-Content -LiteralPath $outFile -Raw -Encoding UTF8) | ConvertFrom-Json }
+        } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+
+        if ($null -eq $result) { Write-Host '  [FAIL] the provisioning child produced no result' -ForegroundColor Red }
+        else {
+            foreach ($n in @($result.Installed)) { Write-Host ("  [PASS] {0} downloaded (pinned build, SHA-256 checked)" -f $n) -ForegroundColor Green }
+            foreach ($fl in @($result.Failed)) { Write-Host ("  [FAIL] {0}: {1}" -f $fl.Name, $fl.Error) -ForegroundColor Red }
+            if (@($result.Installed).Count -eq 0 -and @($result.Failed).Count -eq 0) { Write-Host '  [PASS] pinned binaries already present' -ForegroundColor Green }
+        }
+    } catch {
+        Write-Host ("  [FAIL] release binaries: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    }
+    if ($global:TestRun) { $global:TestRun.ReleaseBinaries = $result }
+    return $result
+}
+
 function Test-SandboxPreconditions {
     <#
     .SYNOPSIS

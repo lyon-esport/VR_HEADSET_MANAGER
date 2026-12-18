@@ -153,7 +153,8 @@ try {
             'modules/a.ps1' = @{ sha256 = (Get-TextSha $oldA); size = 5 }
             'modules/same.ps1' = @{ sha256 = (Get-TextSha $same); size = 4 }
             'modules/gone.ps1' = @{ sha256 = (Get-TextSha $gone); size = 4 }
-            'config/old.json' = @{ sha256 = (Get-TextSha 'x'); size = 1 } } }
+            'config/old.json' = @{ sha256 = (Get-TextSha 'x'); size = 1 }
+            'sources/scrcpy/scrcpy-win64-v5.0.1/adb.exe' = @{ sha256 = (Get-TextSha 'adb'); size = 3 } } }
     [System.IO.File]::WriteAllText((Join-Path $fake 'data\update\installed.json'), ($inst | ConvertTo-Json -Depth 6), $enc)
 
     $newA = 'new a'; $newB = 'brand new'; $cfgNew = 'cfg new'
@@ -184,7 +185,7 @@ try {
     Assert-Case 'stage: copy = changed + new + version.txt + release.json' ((($cp | Sort-Object) -join ',') -eq 'modules/a.ps1,modules/new.ps1,release.json,version.txt') ($cp -join ',')
     Assert-Case 'stage: unchanged file not copied' ($cp -notcontains 'modules/same.ps1')
     Assert-Case 'stage: protected config excluded from copy' ($cp -notcontains 'config/config.json')
-    Assert-Case 'stage: delete = gone.ps1 only (config/old.json protected)' ((@($job.delete) -join ',') -eq 'modules/gone.ps1') (@($job.delete) -join ',')
+    Assert-Case 'stage: delete = gone.ps1 only (config/old.json protected, old scrcpy folder kept, ADR-0058)' ((@($job.delete) -join ',') -eq 'modules/gone.ps1') (@($job.delete) -join ',')
     Assert-Case 'stage: top folder flattened' (Test-Path -LiteralPath (Join-Path $job.stageRoot 'modules\a.ps1'))
     $chain = Get-Content -LiteralPath (Join-Path $fake 'data\update\chain.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Case 'stage: chain.json target, no remaining hops' ($chain.target -eq '2026-11.RC1.1' -and @($chain.hops).Count -eq 0)
@@ -545,6 +546,99 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $tmp4) { Remove-Item -LiteralPath $tmp4 -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# ------------------------------------------------------------------ ADR-0058 release-pinned binaries (net / full packages)
+. (Join-Path $root 'modules\binary_updates.ps1')
+Assert-Case 'binpath: scrcpy / mediamtx files are binary paths' ((Test-AppUpdateBinaryPath -Path 'sources/scrcpy/scrcpy-win64-v5.0.1/adb.exe') -and (Test-AppUpdateBinaryPath -Path 'sources\MediaMTX\mediamtx_v1.20.1_windows_amd64\mediamtx.exe'))
+Assert-Case 'binpath: other sources / modules are not' (-not (Test-AppUpdateBinaryPath -Path 'sources/sqlite/x.dll') -and -not (Test-AppUpdateBinaryPath -Path 'modules/x.ps1') -and -not (Test-AppUpdateBinaryPath -Path 'sources/scrcpy'))
+$dS = Get-ReleaseBinaryDownload -Binary scrcpy -Folder 'scrcpy\scrcpy-win64-v5.1'
+$dM = Get-ReleaseBinaryDownload -Binary mediamtx -Folder 'MediaMTX\mediamtx_v1.22.1_windows_amd64'
+$dF = Get-ReleaseBinaryDownload -Binary ffmpeg -Folder 'ffmpeg\ffmpeg-9.1'
+Assert-Case 'pin url: scrcpy official asset' ($dS.Url -eq 'https://github.com/Genymobile/scrcpy/releases/download/v5.1/scrcpy-win64-v5.1.zip' -and $dS.Version -eq '5.1')
+Assert-Case 'pin url: mediamtx official asset' ($dM.Url -eq 'https://github.com/bluenviron/mediamtx/releases/download/v1.22.1/mediamtx_v1.22.1_windows_amd64.zip')
+Assert-Case 'pin url: ffmpeg gyan essentials asset' ($dF.Url -eq 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' -and $dF.Folder -eq 'ffmpeg\ffmpeg-9.1')
+Assert-Case 'pin url: folder without version = null' ($null -eq (Get-ReleaseBinaryDownload -Binary scrcpy -Folder 'scrcpy\custom'))
+
+$tmp6 = Join-Path ([System.IO.Path]::GetTempPath()) ('vrhm_pins_' + [guid]::NewGuid().ToString('N'))
+try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $enc6 = New-Object System.Text.UTF8Encoding($false)
+    $srcDir = Join-Path $tmp6 'zipsrc'
+    $app6 = Join-Path $tmp6 'app'
+    foreach ($d in 'config', 'templates\config', 'data\update', 'sources') { New-Item -ItemType Directory -Path (Join-Path $app6 $d) -Force | Out-Null }
+    # Fake official archives: scrcpy wrapped in one top folder, ffmpeg in bin\ with extra files.
+    $sTop = Join-Path $srcDir 's\scrcpy-win64-v9.9'
+    New-Item -ItemType Directory -Path $sTop -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $sTop 'scrcpy.exe'), 'S', $enc6)
+    [System.IO.File]::WriteAllText((Join-Path $sTop 'adb.exe'), 'A', $enc6)
+    $sZip = Join-Path $tmp6 'scrcpy-win64-v9.9.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $srcDir 's'), $sZip)
+    $fTop = Join-Path $srcDir 'f\ffmpeg-9.9-essentials_build'
+    New-Item -ItemType Directory -Path (Join-Path $fTop 'bin'), (Join-Path $fTop 'doc') -Force | Out-Null
+    foreach ($n in 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'bin\ffplay.exe', 'LICENSE', 'doc\x.html') { [System.IO.File]::WriteAllText((Join-Path $fTop $n), $n, $enc6) }
+    $fZip = Join-Path $tmp6 'ffmpeg-9.9-essentials_build.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $srcDir 'f'), $fZip)
+    $sSha = Get-BinaryFileSha256 -Path $sZip
+    $fSha = Get-BinaryFileSha256 -Path $fZip
+    $aSha = Get-BinaryFileSha256 -Path (Join-Path $sTop 'adb.exe')
+    $sUrl = ([System.Uri]$sZip).AbsoluteUri
+    $fUrl = ([System.Uri]$fZip).AbsoluteUri
+    $src6 = Join-Path $app6 'sources'
+
+    $bad = [pscustomobject]@{ version = '9.9'; folder = 'scrcpy\scrcpy-win64-v9.9'; url = $sUrl; sha256 = ('0' * 64) }
+    $rb = Install-PinnedBinary -Binary scrcpy -Pin $bad -SourcesFolder $src6
+    Assert-Case 'pinned install: SHA-256 mismatch refused, nothing left' (-not $rb.Success -and $rb.Error -like '*SHA-256 mismatch*' -and -not (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9')) -and @(Get-ChildItem -LiteralPath (Join-Path $src6 'scrcpy') -Force).Count -eq 0) ("$($rb.Error)")
+    $badF = [pscustomobject]@{ version = '9.9'; folder = 'scrcpy\scrcpy-win64-v9.9'; url = $sUrl; sha256 = $sSha; files = [pscustomobject]@{ 'adb.exe' = ('1' * 64) } }
+    $rbf = Install-PinnedBinary -Binary scrcpy -Pin $badF -SourcesFolder $src6
+    Assert-Case 'pinned install: inner file hash mismatch refused' (-not $rbf.Success -and $rbf.Error -like '*File hash mismatch*' -and -not (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9')))
+    $outside = [pscustomobject]@{ version = '9.9'; folder = 'MediaMTX\x'; url = $sUrl; sha256 = $sSha }
+    Assert-Case 'pinned install: folder outside its parent refused' (-not (Install-PinnedBinary -Binary scrcpy -Pin $outside -SourcesFolder $src6).Success)
+
+    $good = [pscustomobject]@{ version = '9.9'; folder = 'scrcpy\scrcpy-win64-v9.9'; url = $sUrl; sha256 = $sSha; files = [pscustomobject]@{ 'adb.exe' = $aSha } }
+    $rg = Install-PinnedBinary -Binary scrcpy -Pin $good -SourcesFolder $src6
+    Assert-Case 'pinned install: verified and flattened' ($rg.Success -and $rg.Downloaded -and (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9\adb.exe')) -and $rg.Folder -eq 'scrcpy\scrcpy-win64-v9.9') ("$($rg.Error)")
+    $rg2 = Install-PinnedBinary -Binary scrcpy -Pin $good -SourcesFolder $src6
+    Assert-Case 'pinned install: present folder kept, no download' ($rg2.Success -and -not $rg2.Downloaded)
+
+    $fPin = [pscustomobject]@{ version = '9.9'; folder = 'ffmpeg\ffmpeg-9.9'; url = $fUrl; sha256 = $fSha }
+    $rf = Install-PinnedBinary -Binary ffmpeg -Pin $fPin -SourcesFolder $src6
+    $fNames = @(Get-ChildItem -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9') -File | ForEach-Object { $_.Name } | Sort-Object) -join ','
+    Assert-Case 'pinned install: ffmpeg = ffmpeg.exe, ffprobe.exe, LICENSE only' ($rf.Success -and $fNames -eq 'ffmpeg.exe,ffprobe.exe,LICENSE') $fNames
+
+    # Startup provisioning: scrcpy config folder gone (removed by an older updater) -> pinned build
+    # installed; ffmpeg pointing at the operator's own folder -> never replaced.
+    Remove-Item -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9') -Recurse -Force
+    $rel6 = [ordered]@{ version = '2026-12.RC9'; package = 'net'; binaries = [ordered]@{
+        scrcpy = [ordered]@{ version = '9.9'; folder = 'scrcpy\scrcpy-win64-v9.9'; url = $sUrl; sha256 = $sSha }
+        ffmpeg = [ordered]@{ version = '9.9'; folder = 'ffmpeg\ffmpeg-9.8'; url = $fUrl; sha256 = $fSha } } }
+    [System.IO.File]::WriteAllText((Join-Path $app6 'release.json'), ($rel6 | ConvertTo-Json -Depth 6), $enc6)
+    $pins6 = Get-ReleaseBinaryPins -Root $app6
+    Assert-Case 'pins: read from release.json' ($pins6 -and $pins6.ContainsKey('scrcpy') -and $pins6['scrcpy'].version -eq '9.9')
+    Assert-Case 'pins: none in a tree without release.json' ($null -eq (Get-ReleaseBinaryPins -Root (Join-Path $tmp6 'zipsrc')))
+    $cfg6 = Join-Path $app6 'config\config.json'
+    [System.IO.File]::WriteAllText($cfg6, '{"scrcpy":{"folder":"scrcpy\\scrcpy-win64-v5.0.1"},"ADB":{"folder":"scrcpy\\scrcpy-win64-v5.0.1"},"ffmpeg":{"folder":"ffmpeg\\ffmpeg-7.0"}}', $enc6)
+    $ir = Install-ReleaseBinaries -Root $app6 -ConfigPath $cfg6 -NoConfigSwitch
+    Assert-Case 'startup: missing scrcpy folder -> pinned build installed' ((@($ir.Installed) -join ',') -eq 'scrcpy' -and (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9\scrcpy.exe'))) ("installed $(@($ir.Installed) -join ','), failed $((@($ir.Failed) | ForEach-Object { $_.Error }) -join ';')")
+    Assert-Case "startup: operator's own ffmpeg never replaced" (-not (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.8')))
+    $ir2 = Install-ReleaseBinaries -Root $app6 -ConfigPath $cfg6 -NoConfigSwitch
+    Assert-Case 'startup: second run is clean' (@($ir2.Failed).Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\.download_scrcpy-win64-v9.9.zip')))
+
+    # First start after an update from RC1 (older updater deleted scrcpy 5.0.1, net zip shipped none):
+    # the upgrade step downloads the pinned scrcpy then switches the config to it.
+    Remove-Item -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9') -Recurse -Force
+    [System.IO.File]::WriteAllText((Join-Path $app6 'version.txt'), '2026-12.RC9', $enc6)
+    [System.IO.File]::WriteAllText((Join-Path $app6 'data\update\applied.json'), '{"lastVersion":"2026-12.RC1","steps":[]}', $enc6)
+    [System.IO.File]::WriteAllText((Join-Path $app6 'templates\config\config.json'), '{"scrcpy":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ADB":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ffmpeg":{"folder":"ffmpeg\\ffmpeg-7.0"}}', $enc6)
+    $global:T55Switched = @()
+    function Set-ScrcpyAdbFolderConfig { param([string]$RelativeFolder) $global:T55Switched += $RelativeFolder }
+    $up6 = Invoke-AppUpgradeSteps -Root $app6 -ConfigPath $cfg6 -NoReload
+    Assert-Case 'upgrade RC1 -> net: pinned scrcpy downloaded and switched' ($up6.Ran -and (@($up6.Switched) -contains 'scrcpy') -and ($global:T55Switched -contains 'scrcpy\scrcpy-win64-v9.9') -and (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9\adb.exe'))) ("switched $(@($up6.Switched) -join ','), error $($up6.Error)")
+}
+finally {
+    Remove-Item -Path Function:\Set-ScrcpyAdbFolderConfig -ErrorAction SilentlyContinue
+    Remove-Variable -Name T55Switched -Scope Global -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $tmp6) { Remove-Item -LiteralPath $tmp6 -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # ------------------------------------------------------------------ (later tasks append sections here)

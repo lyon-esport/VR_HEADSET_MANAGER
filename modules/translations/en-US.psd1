@@ -354,7 +354,7 @@
     Binaries = @{
         MissingTitle   = "Missing program file: {0}"
         MissingPath    = "Expected at: {0}"
-        OptDownload    = "[1] Download the latest version from the internet (default)"
+        OptDownload    = "[1] Download it from the internet: the version of this release, or the latest one (default)"
         OptPath        = "[2] Select the path of an existing copy"
         OptStop        = "[3] Stop the application"
         Choice         = "Your choice (Enter = 1)"

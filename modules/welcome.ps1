@@ -88,6 +88,16 @@ function Start-WelcomeBrowserLauncher {
 function Invoke-FfmpegDownload {
     param([string]$SourcesFolder)
 
+    # Full release package: the pinned ffmpeg is already in sources\, nothing to ask.
+    $pins = Get-ReleaseBinaryPins -Root (Split-Path -Path $SourcesFolder -Parent)
+    if ($pins -and $pins.ContainsKey('ffmpeg')) {
+        $bundled = ([string]$pins['ffmpeg'].folder) -replace '/', '\'
+        if (Test-Path -LiteralPath (Join-Path (Join-Path $SourcesFolder $bundled) 'ffmpeg.exe') -PathType Leaf) {
+            Write-Host ("  ffmpeg {0} is included in this package: sources\{1}" -f $pins['ffmpeg'].version, $bundled) -ForegroundColor Green
+            return $bundled
+        }
+    }
+
     Write-Host ""
     Write-Host "  [1] Download automatically from GitHub (recommended)" -ForegroundColor White
     Write-Host "  [2] Set path to an existing ffmpeg.exe" -ForegroundColor White
@@ -122,9 +132,10 @@ function Invoke-FfmpegDownload {
     }
 
     Write-Host ""
-    Write-WizardAction "Querying GitHub API for latest ffmpeg release (this may take a few seconds)..."
+    # A release downloads the ffmpeg it was tested with (release.json "binaries", SHA-256 checked);
+    # a dev tree takes the latest GitHub release.
     Write-WizardAction "Downloading ffmpeg (this can take 1-2 minutes)..."
-    $result = Update-FfmpegBinary -SourcesFolder $SourcesFolder
+    $result = Install-ReleaseOrLatestBinary -Binary ffmpeg -SourcesFolder $SourcesFolder
     if ($result.Success) {
         Write-Host "  ffmpeg installed to: sources\$($result.Folder)" -ForegroundColor Green
         return $result.Folder

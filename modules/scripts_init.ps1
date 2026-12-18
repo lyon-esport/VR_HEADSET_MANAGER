@@ -695,6 +695,17 @@ if (-not $global:IsWebServerProcess -and -not $global:IsDashboardProcess -and -n
     # Fail fast if a required binary (adb/scrcpy always, mediamtx/ffmpeg only when
     # restreaming is enabled) is missing - continuing would just fail later with a
     # confusing error deep inside firewall setup, ADB, or scrcpy launch.
+    # Net release package (ADR-0058): first download the scrcpy / MediaMTX / ffmpeg builds this
+    # release pins in release.json when their folder is missing. No-op in a dev tree or a full package.
+    if (Get-Command Install-ReleaseBinaries -ErrorAction SilentlyContinue) {
+        try {
+            $relBin = Install-ReleaseBinaries -ConfigPath $global:configFilePath
+            if (@($relBin.Installed).Count -gt 0) {
+                Write-Log ("Release binaries installed: {0}" -f (@($relBin.Installed) -join ', ')) -Level SUCCESS
+                Get-Config -ConfigFilePath $global:configFilePath | Out-Null
+            }
+        } catch { Write-Log ("Release binaries check failed: " + $_.Exception.Message) -Level WARNING }
+    }
     $binaryCheck = Test-RequiredBinaries
     if (-not $binaryCheck.Ok) {
         # S8-7: offer download / select path / stop for each missing binary instead of exiting.

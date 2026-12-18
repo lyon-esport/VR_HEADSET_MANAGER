@@ -39,7 +39,14 @@ The more headsets you capture — and the more viewers watch the restreams — t
 
 ## Install and first run
 
-1. **Download** the [latest release](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases) and **unzip** it anywhere on your machine (keep `VR_HEADSET_MANAGER` in the folder name).
+1. **Download** the [latest release](https://github.com/lyon-esport/VR_HEADSET_MANAGER/releases) and **unzip** it anywhere on your machine (keep `VR_HEADSET_MANAGER` in the folder name). Each release has two packages:
+
+   | Package | File | Contents |
+   |---|---|---|
+   | **Net install** (recommended) | `VR_HEADSET_MANAGER.v<version>.zip` | The application only. At its first start it downloads the exact scrcpy, MediaMTX and FFmpeg versions this release was tested with, from their official GitHub releases, and checks each download against the SHA-256 recorded in the release. Needs internet on the first start. |
+   | **Full** | `VR_HEADSET_MANAGER.v<version>.full.zip` | The application plus scrcpy (with adb), MediaMTX and FFmpeg. For a PC without internet. |
+
+   Both packages install the same versions. The tool versions are listed in the release notes and in `release.json` (`binaries`).
 
 2. **Run `START_VR_HEADSET_MANAGER.exe`** (double-click). It starts PowerShell with the correct execution policy and launches the manager. On first start, the **Setup Wizard** welcomes you:
 
@@ -52,7 +59,7 @@ The more headsets you capture — and the more viewers watch the restreams — t
    1. **Recording folder** — where scrcpy saves screen recordings
    2. **Web server port** — default `8080`
    3. **MediaMTX streaming ports** — defaults RTSP `8554` / HLS `8888` / WebRTC `8889` / API `9997`
-   4. **FFmpeg** — downloaded automatically from GitHub (recommended), or point to an existing `ffmpeg.exe`
+   4. **FFmpeg** — already included in the full package; otherwise downloaded automatically from GitHub (recommended, the version of this release), or point to an existing `ffmpeg.exe`
    5. **System authorizations** — ⚠️ a **User Account Control (admin) prompt appears once** to register:
       - Windows Firewall rules so `adb.exe` can talk to the headsets
       - Windows Firewall rules so MediaMTX can restream on the network
@@ -77,9 +84,13 @@ The more headsets you capture — and the more viewers watch the restreams — t
 5. Continue with [Getting started](getting-started.md) to add your first headset.
 
 > [!NOTE]
-> If a program VRHM needs (scrcpy/adb, MediaMTX, FFmpeg) is missing at startup, the console offers to **download the latest version** or to **point to an existing folder** instead of stopping. Each of them can also be updated, or rolled back to an older installed version, from **Config → App Configuration → Advanced**; the change applies at the next application restart.
+> With the net install package, the first start downloads scrcpy/adb and MediaMTX (and FFmpeg, from the wizard) by itself. If one of them is still missing at startup (no internet), the console offers to **download the version of this release** or to **point to an existing folder** instead of stopping; the full package avoids this on an offline PC. Each of them can also be updated, or rolled back to an older installed version, from **Config → App Configuration → Advanced**; the change applies at the next application restart.
 
 ## Updating
+
+The in-app update (**Config → App Configuration → Updates**) downloads the net install package. On the first start of the new version, VRHM downloads the scrcpy and MediaMTX versions of that release (SHA-256 checked) and switches to them; the previous versions stay on disk until then, so a failed download keeps the app running on them. FFmpeg is never changed by an update: update it from **Bundled programs** if you want the new version. On a PC without internet, upload the full package with **Install from zip file(s)** instead.
+
+To update by hand:
 
 1. Quit VR HEADSET MANAGER (`0` in the console, or **Config → Help & Diagnostics → Shutdown Application** in the web UI).
 2. Unzip the new release into a **new folder**.

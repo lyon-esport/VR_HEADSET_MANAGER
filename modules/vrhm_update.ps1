@@ -315,6 +315,20 @@ function Test-AppUpdateProtectedPath {
     return $false
 }
 
+function Test-AppUpdateBinaryPath {
+    <#
+    .SYNOPSIS
+        $true for a file of a versioned scrcpy / MediaMTX folder under sources\ (ADR-0058). The updater
+        copies such files (a full package or a zip upload brings them) but never deletes them.
+    .EXAMPLE
+        Test-AppUpdateBinaryPath -Path 'sources/scrcpy/scrcpy-win64-v5.0.1/adb.exe'   # True
+    #>
+    [CmdletBinding()]
+    param([string]$Path)
+    $p = ($Path -replace '\\', '/').TrimStart('/').ToLowerInvariant()
+    return ($p -match '^sources/(scrcpy|mediamtx)/[^/]+/')
+}
+
 function Save-UpdateDownload {
     <#
     .SYNOPSIS
@@ -1187,6 +1201,9 @@ function Start-AppUpdate {
         foreach ($k in ($oldFiles.Keys | Sort-Object)) {
             if ($newFiles.ContainsKey($k)) { continue }
             if (Test-AppUpdateProtectedPath -Path $k) { $dropped++; continue }
+            # Versioned binary folders are never deleted by an update (ADR-0058): a net package
+            # ships none, and the running version must stay until the pinned one is installed.
+            if (Test-AppUpdateBinaryPath -Path $k) { $dropped++; continue }
             [void]$delete.Add($k)
         }
         if ($dropped -gt 0) { Write-UpdateLog ("Update: {0} protected path(s) excluded from the job." -f $dropped) 'INFO' }
@@ -2084,7 +2101,17 @@ function Invoke-AppUpgradeSteps {
                 try {
                     $cf = [string](& $pin.Get $cfg); $tf = [string](& $pin.Get $tpl)
                     if (-not $cf -or -not $tf -or $cf -eq $tf) { continue }
-                    if (-not (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $Root 'sources') $tf) $pin.Exe) -PathType Leaf)) { continue }
+                    $tExe = Join-Path (Join-Path (Join-Path $Root 'sources') $tf) $pin.Exe
+                    if (-not (Test-Path -LiteralPath $tExe -PathType Leaf) -and (Get-Command -Name Install-PinnedBinary -ErrorAction SilentlyContinue)) {
+                        # Net package (ADR-0058): fetch the build this release pins before switching to it.
+                        $relPins = Get-ReleaseBinaryPins -Root $Root
+                        if ($relPins -and $relPins.ContainsKey($pin.Name) -and ((([string]$relPins[$pin.Name].folder) -replace '/', '\') -eq ($tf -replace '/', '\'))) {
+                            $ip = Install-PinnedBinary -Binary $pin.Name -Pin $relPins[$pin.Name] -SourcesFolder (Join-Path $Root 'sources')
+                            if ($ip.Success) { Write-UpdateLog ("Upgrade: {0} {1} downloaded to sources\{2}" -f $pin.Name, $ip.Version, $ip.Folder) 'INFO' }
+                            else { Write-UpdateLog ("Upgrade: {0} download failed, kept {1}: {2}" -f $pin.Name, $cf, $ip.Error) 'WARNING' }
+                        }
+                    }
+                    if (-not (Test-Path -LiteralPath $tExe -PathType Leaf)) { continue }
                     $cv = Get-UpgradeFolderVersion -Binary $pin.Name -Folder $cf
                     $tv = Get-UpgradeFolderVersion -Binary $pin.Name -Folder $tf
                     if (-not $tv) { continue }

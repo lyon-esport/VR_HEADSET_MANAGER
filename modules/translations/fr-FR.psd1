@@ -353,7 +353,7 @@
     Binaries = @{
         MissingTitle   = "Fichier programme manquant : {0}"
         MissingPath    = "Attendu a : {0}"
-        OptDownload    = "[1] Telecharger la derniere version sur internet (defaut)"
+        OptDownload    = "[1] Le telecharger sur internet : la version de cette release, ou la derniere (defaut)"
         OptPath        = "[2] Choisir le chemin d'une copie existante"
         OptStop        = "[3] Arreter l'application"
         Choice         = "Votre choix (Entree = 1)"
