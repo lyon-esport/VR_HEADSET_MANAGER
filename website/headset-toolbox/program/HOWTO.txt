@@ -13,12 +13,20 @@ on the network and shows a menu:
   [1] Headset Toolbox  - onboard a USB headset
   [2] Kiosk Agent      - turn this PC into a managed Chrome kiosk
   [3] Change server    - search again or type an address
+  [4] Stream Deck      - install the VRHM Stream Deck plugin on this PC
   [0] Quit
 
 Of the files in this folder, only Start-VrhmToolbox.ps1 is a starting point.
-VrhmKioskAgent.ps1, VrhmHeadsetOnboard.ps1 and VrhmServerDiscovery.ps1 are
-parts of it: run on their own, they print a notice and start
-Start-VrhmToolbox.ps1 for you.
+VrhmKioskAgent.ps1, VrhmHeadsetOnboard.ps1, VrhmStreamDeck.ps1 and
+VrhmServerDiscovery.ps1 are parts of it: run on their own, they print a
+notice and start Start-VrhmToolbox.ps1 for you.
+
+Option [4] needs only the Elgato Stream Deck app (7.1 or newer) on this PC.
+It downloads the plugin from the server, opens it in Stream Deck (click
+INSTALL in the Stream Deck window), then sets the plugin's VRHM server to the
+server this toolbox uses. Cancelled by mistake? Answer R to get the install
+window again, or C to go back to the menu. No admin rights needed. Run it again after a VRHM
+update to update the plugin, or to point the plugin at another server.
 
 
 2. COMMAND LINE
@@ -26,6 +34,7 @@ Start-VrhmToolbox.ps1 for you.
 Switches (same for the exe and for Start-VrhmToolbox.ps1):
   -kiosk            go straight to the kiosk agent
   -toolbox          go straight to the headset toolbox
+  -streamdeck       go straight to the Stream Deck plugin install
   -autodiscover     search the network again, then show the menu
   -vrhm_ip <addr>   use this server: ip, ip:port or http://host:port
                     (skips the network search)

@@ -20,7 +20,7 @@ class VrhmToolboxLauncher
         string entryPs1 = Path.Combine(subDir, "Start-VrhmToolbox.ps1");
         string cachePath = Path.Combine(subDir, "vrhm_server_cache.json");
 
-        // The embedded files: the four scripts plus the operator's HOWTO.txt.
+        // The embedded files: the five scripts plus the operator's HOWTO.txt.
         // adb.exe is deliberately NOT in this list. It is downloaded from the
         // VRHM server on first use, so this binary stays small and adb never
         // drifts from the version the server itself runs.
@@ -29,6 +29,7 @@ class VrhmToolboxLauncher
             "VrhmServerDiscovery.ps1",
             "VrhmHeadsetOnboard.ps1",
             "VrhmKioskAgent.ps1",
+            "VrhmStreamDeck.ps1",
             "HOWTO.txt"
         };
 

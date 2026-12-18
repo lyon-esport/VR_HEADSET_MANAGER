@@ -11,6 +11,7 @@
                                  server-side WiFi push, WiFi ADB app install)
       [2] Kiosk Agent          - turn this PC into a managed Chrome kiosk
       [3] Change VRHM server   - search again, or type an address
+      [4] Stream Deck plugin   - install the VRHM plugin in the Stream Deck app
 
     Nothing about a server is ever baked in: the toolbox scans the LAN, confirms
     a candidate really is a VR HEADSET MANAGER server (GET /api/version answering
@@ -22,7 +23,7 @@
     was never downloaded and no server can be reached.
 
     This script depends on nothing from the VR HEADSET MANAGER project other
-    than the three files next to it, so the whole folder can be copied anywhere.
+    than the four files next to it, so the whole folder can be copied anywhere.
     It is also perfectly runnable on its own from PowerShell or the ISE.
 
 .PARAMETER autodiscover
@@ -35,6 +36,10 @@
 .PARAMETER toolbox
     Go straight to the Headset Toolbox. Discovery runs first when no server is
     known.
+
+.PARAMETER streamdeck
+    Go straight to the Stream Deck plugin install. Discovery runs first when no
+    server is known.
 
 .PARAMETER vrhm_ip
     Force the server address, bypassing the cache and the scan. Accepts "ip",
@@ -67,6 +72,7 @@ param(
     [switch]$autodiscover,
     [switch]$kiosk,
     [switch]$toolbox,
+    [switch]$streamdeck,
     [string]$vrhm_ip = "",
     [int]$vrhm_port = 0,
 
@@ -94,7 +100,7 @@ param(
 # Everything that genuinely needs a throw passes -ErrorAction Stop explicitly.
 $script:ToolFolder = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 
-# The three files below are libraries. Run on their own (ISE F5, right-click
+# The four files below are libraries. Run on their own (ISE F5, right-click
 # Run) they forward to this script; the marker tells them they are being loaded
 # from here instead. It is global because the ISE runs scripts in the global
 # scope, and it is removed right away so a later direct run still forwards.
@@ -103,6 +109,7 @@ try {
     . (Join-Path $script:ToolFolder 'VrhmServerDiscovery.ps1')
     . (Join-Path $script:ToolFolder 'VrhmHeadsetOnboard.ps1')
     . (Join-Path $script:ToolFolder 'VrhmKioskAgent.ps1')
+    . (Join-Path $script:ToolFolder 'VrhmStreamDeck.ps1')
 } finally {
     Remove-Variable -Name VrhmToolboxLoadingLibraries -Scope Global -ErrorAction SilentlyContinue
 }
@@ -225,6 +232,7 @@ function Show-VrhmMenu {
     }
     Write-Host "  [2] Kiosk Agent          - turn this PC into a Chrome kiosk"
     Write-Host "  [3] Change VRHM server   - search again / enter an address"
+    Write-Host "  [4] Stream Deck plugin   - install it in this PC's Stream Deck app"
     Write-Host "  [0] Quit"
     Write-Host ""
     Write-Host "  Close the app with [0], or by pressing Ctrl + C at any time" -ForegroundColor DarkGray
@@ -252,6 +260,11 @@ try {
     if ($toolbox) {
         Show-VrhmBanner -Server $server | Out-Null
         Invoke-VrhmHeadsetOnboarding -ServerUrl $server.Url
+        return
+    }
+    if ($streamdeck) {
+        Show-VrhmBanner -Server $server | Out-Null
+        Install-VrhmStreamDeckPlugin -ServerUrl $server.Url -ToolFolder $script:ToolFolder
         return
     }
 
@@ -283,6 +296,10 @@ try {
                 $server = Resolve-VrhmServer -ForcedIp '' -ForcedPort $server.Port -IgnoreCache -AlwaysPrompt
                 break
             }
+            '^4$' {
+                Install-VrhmStreamDeckPlugin -ServerUrl $server.Url -ToolFolder $script:ToolFolder
+                break
+            }
             '^(0|q|quit|exit)$' {
                 # Same end state as Ctrl+C: the finally below runs Stop-VrhmToolbox,
                 # so the adb server, the kiosk browser, the port forward and the
@@ -293,7 +310,7 @@ try {
                 break
             }
             default {
-                Write-Host "Type 1, 2, 3 or 0 - or press Ctrl + C to close the toolbox." -ForegroundColor Yellow
+                Write-Host "Type 1, 2, 3, 4 or 0 - or press Ctrl + C to close the toolbox." -ForegroundColor Yellow
             }
         }
 

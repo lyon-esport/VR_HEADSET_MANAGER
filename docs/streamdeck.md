@@ -6,6 +6,15 @@ from any other PC on the network.
 
 ## Install
 
+**On a PC that has only the Stream Deck app** (no VRHM), the easiest way is the
+**VRHM Headset Toolbox** (`VRHM-Headset-Toolbox.exe`, from the *+ add new headset* panel or the
+Kiosk Screens page): option **[4] Stream Deck plugin** (or `VRHM-Headset-Toolbox.exe -streamdeck`)
+downloads the plugin from the server, opens it in Stream Deck (click **Install**), and sets the
+**VRHM server** of the plugin to that server, so step 4 below is done for you. Run it again after
+a VRHM update to update the plugin.
+
+By hand:
+
 1. Open the web interface, **Help** page, *Documentation & Resources*, and download
    **Stream Deck plugin** (`VRHM-StreamDeck.streamDeckPlugin`).
 2. Double-click the file. Stream Deck (7.1 or newer) asks to install the plugin and its
