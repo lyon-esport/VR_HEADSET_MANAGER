@@ -437,6 +437,7 @@
             <th>Remaining Time</th>
             <th>Ctrl L</th>
             <th>Ctrl R</th>
+            <th>Accessories</th>
             <th>Temp</th>
             <th>CPU</th>
             <th>Model</th>
@@ -445,7 +446,7 @@
           </tr>
         </thead>
         <tbody id="table-body">
-          <tr><td colspan="18" id="empty-msg">Loading...</td></tr>
+          <tr><td colspan="19" id="empty-msg">Loading...</td></tr>
         </tbody>
       </table>
     </div>
@@ -630,7 +631,7 @@
     function renderTable(rows) {
       var body = document.getElementById('table-body');
       if (!rows.length) {
-        body.innerHTML = '<tr><td colspan="18" id="empty-msg">' +
+        body.innerHTML = '<tr><td colspan="19" id="empty-msg">' +
           '<div class="empty-title">No headsets found in the known headsets list.</div>' +
           '<div><a class="empty-add-btn" href="headsets_settings.html#manage">' +
             '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
@@ -690,11 +691,7 @@
         var ctrlRTip = r['ctrl_right_state'] ? ('Right controller: ' + r['ctrl_right_state']) : '';
         return '<tr data-ping="' + pingStr + '" data-scrcpy="' + scrcpyStr + '">' +
           '<td>' + esc(r['id'] || '') + '</td>' +
-          '<td><button type="button" class="mon-name-btn" data-settings-headset="' + dn + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button>' +
-            // One small icon per accessory that is connected to this headset and up (headset reachable).
-            Accessories.render((pingOk || adbOk) && Array.isArray(r['accessories'])
-              ? r['accessories'].filter(function(a) { return a && (a.connected === true || a.connected === 'true' || a.connected === 1); })
-              : [], { headsetId: r['id'], variant: 'icons' }) + '</td>' +
+          '<td><button type="button" class="mon-name-btn" data-settings-headset="' + dn + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button></td>' +
           '<td style="font-family:monospace;font-size:12px">' + esc(r['ip_address'] || '') + '</td>' +
           '<td class="center">' + pill(pingOk ? 'OK' : 'KO', pingOk ? 'pill-green' : 'pill-red') + '</td>' +
           '<td class="center">' + pill(adbOk  ? ('OK' + (r['adb_transport'] ? ' ' + r['adb_transport'] + (r['adb_transport'] === 'WiFi' && r['adb_wifi_mode'] ? ' (' + r['adb_wifi_mode'] + ')' : '') : '')) : 'KO', adbOk  ? 'pill-green' : 'pill-red') + '</td>' +
@@ -706,6 +703,10 @@
           '<td style="color:#888;font-size:12px">' + esc(timeCell) + '</td>' +
           '<td title="' + esc(ctrlLTip) + '">' + metricButton(r, 'ctrl_left', r['battery_ctrl_left']) + '</td>' +
           '<td title="' + esc(ctrlRTip) + '">' + metricButton(r, 'ctrl_right', r['battery_ctrl_right']) + '</td>' +
+          // One small icon per accessory that is connected to this headset and up (headset reachable).
+          '<td class="center">' + (Accessories.render((pingOk || adbOk) && Array.isArray(r['accessories'])
+            ? r['accessories'].filter(function(a) { return a && (a.connected === true || a.connected === 'true' || a.connected === 1); })
+            : [], { headsetId: r['id'], variant: 'icons' }) || '<span style="color:#333">-</span>') + '</td>' +
           '<td>' + metricButton(r, 'temp', r['temp']) + '</td>' +
           '<td>' + metricButton(r, 'cpu_temp', r['cpu_temp']) + '</td>' +
           '<td style="color:#666" title="' + esc(modelTip) + '">' + esc(r['model'] || '-') + (r['refresh_hz'] ? ' <span style="font-size:11px">' + esc(r['refresh_hz']) + ' Hz' + (r['refresh_forced_hz'] ? ' (forced)' : '') + '</span>' : '') + '</td>' +
