@@ -525,6 +525,7 @@ $script:SlowRoutes = @{
     '/api/installadbwifiapk'             = $true
     '/api/installadbautoenable'          = $true   # adb install + grants + tcpip, ~15 s
     '/api/installvrhmcompanion'          = $true   # adb install + grants + provision + tcpip, ~20 s
+    '/api/install-ohb'                   = $true   # GitHub download + adb install + grants
     '/api/headset-adb-tools-status'      = $true   # 2x dumpsys package over adb
     '/api/headset-companion-reattach'    = $true   # adb settoken + companion /settings
     '/api/headset-companion-approve'     = $true   # companion HTTP /status + /approve/trust (T4.2)
@@ -832,6 +833,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/installadbwifiapk',                 'Invoke-RouteInstalladbwifiapk')
     ,@('POST',  '/api/installadbautoenable',              'Invoke-RouteInstalladbautoenable')
     ,@('POST',  '/api/installvrhmcompanion',              'Invoke-RouteInstallvrhmcompanion')
+    ,@('POST',  '/api/install-ohb',                       'Invoke-RouteInstallohb')
     ,@('GET',   '/api/headset-adb-tools-status',          'Invoke-RouteHeadsetadbtoolsstatus')
     ,@('POST',  '/api/headset-companion-reattach',        'Invoke-RouteHeadsetcompanionreattach')
     ,@('POST',  '/api/headset-companion-autoupdate',      'Invoke-RouteHeadsetcompanionautoupdate')   # per-headset switch (ADR-0054), database only

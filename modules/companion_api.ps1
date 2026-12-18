@@ -972,7 +972,8 @@ function Uninstall-HeadsetAdbTool {
         [Parameter(Mandatory)][string]$Pkg,
         [string]$adb = $global:adbPath
     )
-    if ($Pkg -ne $global:CompanionPackageName -and $Pkg -ne $global:ADBAutoEnablePackageName) {
+    # The managed helper apps: VRHM Companion, ADB Auto Enable, OpenHaptic Bridge (modules\ohb_install.ps1).
+    if ($Pkg -ne $global:CompanionPackageName -and $Pkg -ne $global:ADBAutoEnablePackageName -and $Pkg -ne 'fr.lyonesport.openhaptic') {
         return @{ Ok = $false; Error = ((Get-CompanionText -Key 'UninstallRefused' -Fallback 'Refused: {0} is not a managed headset ADB tool') -f $Pkg) }
     }
     try {

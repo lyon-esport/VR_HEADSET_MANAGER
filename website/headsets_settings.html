@@ -1231,7 +1231,7 @@
               <div id="adv-approve-body" style="width:100%;font-size:.8rem;"></div>
             </div>
             <div class="adv-field adv-field-col" style="width:100%">
-              <label title="The VRHM Companion app of this headset (re-enables ADB after a reboot, reports battery and apps). Acts on THIS headset over its own ADB link (USB or WiFi).">Headset helper apps</label>
+              <label title="The VRHM Companion app of this headset (re-enables ADB after a reboot, reports battery and apps) and the optional OpenHaptic Bridge app (haptic devices, downloaded from its GitHub release: Internet required). Acts on THIS headset over its own ADB link (USB or WiFi).">Headset helper apps</label>
               <div id="adv-adbtools-body" style="width:100%;font-size:.8rem;"></div>
             </div>
           </div>
@@ -1385,6 +1385,18 @@
 
     function esc(s) {
       return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+    // OpenHaptic Bridge project page; the helper-app lists link the app name to it.
+    var OHB_HOMEPAGE = 'https://github.com/lyon-esport/OpenHaptic-Bridge';
+    // Link to a helper app's project page (https only). labelHtml is already escaped.
+    function helperAppLink(url, labelHtml) {
+      if (!/^https:\/\//.test(String(url || ''))) return labelHtml;
+      return '<a href="' + esc(url).replace(/"/g, '&quot;') + '" target="_blank" rel="noopener noreferrer" title="Open the project page on GitHub" style="color:inherit;text-decoration:underline">' + labelHtml + '</a>';
+    }
+    // "Internet required" tag for apps downloaded from the internet, never shipped with VRHM.
+    function internetTagHtml() {
+      return '<span title="Downloaded from the internet when installed, not shipped with VRHM" style="display:inline-block;font-size:10px;font-weight:600;padding:1px 6px;border-radius:8px;color:#b45309;background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.4);text-transform:none;letter-spacing:0;vertical-align:middle">Internet required</span>';
     }
 
     function toDisplayName(name) {
@@ -3531,22 +3543,33 @@
 
       function renderApps(apps) {
         if (!apps || !apps.length) { body.innerHTML = '<span style="color:var(--muted,#888)">No helper apps reported.</span>'; return; }
-        var bothInstalled = apps.filter(function(a) { return a.installed; }).length > 1;
+        var bothInstalled = apps.filter(function(a) { return a.installed && (a.key === 'companion' || a.key === 'autoenable'); }).length > 1;
         var html = '';
         if (bothInstalled) {
           html += '<div style="color:#c90;margin-bottom:6px">ADB Auto Enable is replaced by the VRHM Companion: both act on the same ADB setting at boot. It is removed automatically once the Companion answers this server.</div>';
         }
         apps.forEach(function(a) {
           var name = esc(a.name || a.key || a.packageName || '');
+          if (a.homepage) name = helperAppLink(a.homepage, name);
           var tag = a.recommended ? ' <span style="color:#4a9">(recommended)</span>' : '';
+          if (a.internet) tag += ' ' + internetTagHtml();
           var ver = a.installed
             ? ('installed ' + esc(a.installedVersion || '?') + (a.upgrade ? (' - update available (' + esc(a.availableVersion || '?') + ')') : ''))
             : 'not installed';
+          if (a.key === 'ohb') {
+            if (a.availableVersion) ver += ' - latest release ' + esc(a.availableVersion);
+            else if (a.releaseError) ver += '<br><span style="color:#c66">' + esc(a.releaseError) + '</span>';
+          }
           html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--card-border)">';
           html += '<span>' + name + tag + '<br><span style="color:var(--muted,#888)">' + ver + '</span></span>';
           html += '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">';
+          var noRelease = (a.key === 'ohb' && !a.availableVersion);
           if (!a.installed) {
-            html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Install</button>';
+            html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem"' + (noRelease ? ' disabled' : '') + '>Install</button>';
+          } else if (a.key === 'ohb') {
+            // Manual only: Update forces the latest GitHub release (OHB also updates itself).
+            html += '<button class="hs-adv-btn" data-at-install="ohb" style="font-size:.78rem"' + (noRelease ? ' disabled' : '') + '>' + (a.upgrade ? ('Update to ' + esc(a.availableVersion)) : 'Update') + '</button>';
+            html += '<button class="hs-adv-btn" data-at-uninstall="' + esc(a.packageName) + '" style="font-size:.78rem">Uninstall</button>';
           } else {
             if (a.upgrade) { html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Upgrade to ' + esc(a.availableVersion || '?') + '</button>'; }
             if (!a.upgrade && !a.retired) { html += '<button class="hs-adv-btn" data-at-install="' + esc(a.key) + '" style="font-size:.78rem">Reinstall</button>'; }
@@ -3578,10 +3601,10 @@
         var ins = e.target.closest('[data-at-install]');
         if (ins) {
           var key = ins.dataset.atInstall;
-          var ep = (key === 'companion') ? '/api/installvrhmcompanion' : '/api/installadbautoenable';
+          var ep = (key === 'companion') ? '/api/installvrhmcompanion' : (key === 'ohb' ? '/api/install-ohb' : '/api/installadbautoenable');
           var lbl = ins.textContent;
           Array.prototype.forEach.call(body.querySelectorAll('button'), function(b) { b.disabled = true; });
-          ins.textContent = 'Installing...';
+          ins.textContent = (key === 'ohb') ? 'Downloading and installing...' : 'Installing...';
           fetch(ep, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: parseInt(_advId, 10) })
@@ -4373,6 +4396,13 @@
                     '<span><strong>VRHM Companion app</strong><br><span style="font-size:11px;opacity:0.6">Install, update or remove it. A registered headset gets it automatically.</span></span>' +
                   '</button>';
           html += '</div>';
+          // OpenHaptic Bridge (optional, downloaded from its GitHub release: never shipped with VRHM).
+          html += '<div class="ndm-section"><div class="ndm-section-label">' + helperAppLink(OHB_HOMEPAGE, 'OpenHaptic Bridge') + ' ' + internetTagHtml() + '</div>';
+          html += '<button class="ndm-action-btn" id="ndm-btn-ohb">' +
+                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+                    '<span><strong>Install OpenHaptic Bridge</strong><br><span style="font-size:11px;opacity:0.6">Optional: haptic vests and guns (bHaptics, ProTube...). Install or update it from its latest GitHub release.</span></span>' +
+                  '</button>';
+          html += '</div>';
 
         } else {
           // No USB detected
@@ -4416,6 +4446,8 @@
         if (installBtn) installBtn.addEventListener('click', function() { renderNdmStep('installing', { reinstall: false }); submitInstallAdbWifiApk(); });
         var adbToolsBtn = document.getElementById('ndm-btn-adb-tools');
         if (adbToolsBtn) adbToolsBtn.addEventListener('click', function() { renderNdmStep('adb-tools'); });
+        var ohbBtn = document.getElementById('ndm-btn-ohb');
+        if (ohbBtn) ohbBtn.addEventListener('click', function() { renderNdmStep('adb-tools'); });
         var reinstallBtn = document.getElementById('ndm-btn-reinstall');
         if (reinstallBtn) reinstallBtn.addEventListener('click', function() { renderNdmStep('installing', { reinstall: true }); submitInstallAdbWifiApk(); });
         document.getElementById('ndm-btn-add-manual').addEventListener('click', function() { _ndmIp = ''; renderNdmStep('add-ip'); });
@@ -4558,7 +4590,7 @@
             var apps = j.apps || [];
             var installed = {};
             apps.forEach(function(a) { installed[a.key] = a.installed; });
-            var bothInstalled = apps.length === 2 && apps[0].installed && apps[1].installed;
+            var bothInstalled = apps.filter(function(a) { return a.installed && (a.key === 'companion' || a.key === 'autoenable'); }).length > 1;
             var h = '';
             if (bothInstalled) {
               h += '<div class="wifi-step-row" style="color:#f59e0b;align-items:flex-start;gap:8px">' + _warnSvg +
@@ -4568,12 +4600,22 @@
               var ver = a.installed ? ('installed v' + esc(a.installedVersion)) : 'not installed';
               var avail = a.availableVersion ? ('available v' + esc(a.availableVersion)) : '';
               var badge = a.recommended ? '<span style="font-size:10px;color:#2563eb;margin-left:6px">recommended</span>'
-                                        : '<span style="font-size:10px;opacity:0.6;margin-left:6px">' + (a.retired ? 'replaced by the VRHM Companion' : 'secondary') + '</span>';
-              h += '<div class="ndm-section"><div class="ndm-section-label">' + esc(a.name) + badge + '</div>';
+                        : (a.optional ? '<span style="font-size:10px;opacity:0.6;margin-left:6px">optional</span>'
+                                      : '<span style="font-size:10px;opacity:0.6;margin-left:6px">' + (a.retired ? 'replaced by the VRHM Companion' : 'secondary') + '</span>');
+              if (a.internet) badge += ' ' + internetTagHtml();
+              var appName = a.homepage ? helperAppLink(a.homepage, esc(a.name)) : esc(a.name);
+              h += '<div class="ndm-section"><div class="ndm-section-label">' + appName + badge + '</div>';
               h += '<div style="font-size:12px;margin-bottom:8px;color:' + (a.installed ? '#22c55e' : '#888') + '">' + ver +
                    (avail ? ' <span style="opacity:0.6;color:#888">(' + avail + ')</span>' : '') + '</div>';
+              if (a.releaseError) h += '<div style="font-size:11px;margin:-4px 0 8px;color:#ef4444">' + esc(a.releaseError) + '</div>';
               h += '<div style="display:flex;gap:8px;flex-wrap:wrap">';
-              if (!a.installed) {
+              var ohbNoRel = (a.key === 'ohb' && !a.availableVersion);
+              if (a.key === 'ohb') {
+                // Manual only: Install, or Update to force the latest GitHub release.
+                var ohbLbl = !a.installed ? 'Install' : (a.upgrade ? ('Update to v' + esc(a.availableVersion)) : 'Update');
+                h += '<button class="pm-btn tool-install" data-k="ohb" style="color:#2563eb;border-color:rgba(37,99,235,0.35)"' + (ohbNoRel ? ' disabled' : '') + '>' + ohbLbl + '</button>';
+                if (a.installed) h += '<button class="pm-btn tool-uninstall" data-p="' + esc(a.packageName) + '" data-n="' + esc(a.name) + '" style="color:#ef4444;border-color:rgba(239,68,68,0.35)">Uninstall</button>';
+              } else if (!a.installed) {
                 h += '<button class="pm-btn tool-install" data-k="' + a.key + '" style="color:#2563eb;border-color:rgba(37,99,235,0.35)">Install</button>';
               } else if (a.upgrade) {
                 h += '<button class="pm-btn tool-install" data-k="' + a.key + '" style="color:#2563eb;border-color:rgba(37,99,235,0.35)">Upgrade to v' + esc(a.availableVersion) + '</button>';
@@ -4590,6 +4632,7 @@
             Array.prototype.forEach.call(document.querySelectorAll('.tool-install'), function(btn) {
               btn.addEventListener('click', function() {
                 var k = btn.getAttribute('data-k');
+                if (k === 'ohb') { renderNdmStep('installing', { kind: 'ohb', reinstall: installed['ohb'] }); submitInstallOhb(); return; }
                 var other = (k === 'companion') ? 'autoenable' : 'companion';
                 if (k !== 'companion' && installed[other] && !confirm('The other ADB enabler is already installed. Running both apps can cause conflicts (both toggle wireless debugging at boot). Install this one as well?')) return;
                 if (k === 'companion') { renderNdmStep('installing', { kind: 'companion', reinstall: installed['companion'] }); submitInstallVrhmCompanion(); }
@@ -4612,9 +4655,14 @@
       } else if (step === 'installing') {
         var isComp = data && data.kind === 'companion';
         var isAe = data && data.kind === 'autoenable';
-        _ndmSetTitle(isComp ? 'Install VRHM Companion' : (isAe ? 'Install ADB auto-enable app' : 'Install ADB WiFi App'));
+        var isOhb = data && data.kind === 'ohb';
+        _ndmSetTitle(isOhb ? 'Install OpenHaptic Bridge' : (isComp ? 'Install VRHM Companion' : (isAe ? 'Install ADB auto-enable app' : 'Install ADB WiFi App')));
         var isReinstall = data && data.reinstall;
-        if (isComp || isAe) {
+        if (isOhb) {
+          body.innerHTML =
+            '<div class="wifi-step-row">' + _spinSvg + (isReinstall ? 'Updating' : 'Installing') + ' OpenHaptic Bridge... this may take ~30 seconds.</div>' +
+            '<div class="wifi-hint">The latest release is downloaded from GitHub (Internet required), installed and started.</div>';
+        } else if (isComp || isAe) {
           var appLabel = isComp ? 'VRHM Companion' : 'ADB auto-enable app';
           body.innerHTML =
             '<div class="wifi-step-row">' + _spinSvg + (isReinstall ? 'Reinstalling' : 'Installing') + ' ' + appLabel + '... this may take ~20 seconds.</div>' +
@@ -4627,12 +4675,14 @@
       // -- Install APK: success -----------------------------------------------
       } else if (step === 'success-install') {
         var isCompOk = data && data.kind === 'companion';
-        _ndmSetTitle(isCompOk ? 'Install VRHM Companion' : ((data && data.kind === 'autoenable') ? 'Install ADB auto-enable app' : 'Install ADB WiFi App'));
-        if (isCompOk || (data && data.kind === 'autoenable')) {
+        var isOhbOk = data && data.kind === 'ohb';
+        _ndmSetTitle(isOhbOk ? 'Install OpenHaptic Bridge' : (isCompOk ? 'Install VRHM Companion' : ((data && data.kind === 'autoenable') ? 'Install ADB auto-enable app' : 'Install ADB WiFi App')));
+        if (isCompOk || isOhbOk || (data && data.kind === 'autoenable')) {
           var stepsHtml = ((data.steps || []).map(function(s) {
             return '<div style="font-size:11px;color:' + ((s.Ok !== undefined ? s.Ok : s.ok) ? '#22c55e' : '#ef4444') + '">' + ((s.Ok !== undefined ? s.Ok : s.ok) ? '&#10003; ' : '&#10007; ') + esc(s.Name || s.name) + ' - ' + esc(s.Detail || s.detail || '') + '</div>';
           }).join(''));
-          var doneHint = isCompOk ? 'Cable-free ADB will come back by itself at every boot.' : 'WiFi ADB over TLS will be re-enabled at every boot.';
+          var doneHint = isOhbOk ? ('OpenHaptic Bridge ' + esc(data.version || '') + ' is ready. Pair the haptic devices in the app on the headset; it updates itself from now on.')
+                       : (isCompOk ? 'Cable-free ADB will come back by itself at every boot.' : 'WiFi ADB over TLS will be re-enabled at every boot.');
           body.innerHTML =
             '<div class="wifi-step-row" style="color:#22c55e">' + _checkSvg + (data.reinstalled ? 'Reinstalled' : 'Installed') + ' on <strong>' + esc(data.model || 'Headset') + '</strong>.</div>' +
             '<div style="margin:6px 0">' + stepsHtml + '</div>' +
@@ -4721,6 +4771,16 @@
         .then(function(r) { return r.json(); })
         .then(function(j) {
           if (j.ok) { j.kind = 'autoenable'; renderNdmStep('success-install', j); }
+          else      { renderNdmStep('error', { error: j.error || 'Install failed.' }); }
+        })
+        .catch(function() { renderNdmStep('error', { error: 'Could not communicate with server.' }); });
+    }
+
+    function submitInstallOhb() {
+      fetch('/api/install-ohb', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(function(r) { return r.json(); })
+        .then(function(j) {
+          if (j.ok) { j.kind = 'ohb'; renderNdmStep('success-install', j); }
           else      { renderNdmStep('error', { error: j.error || 'Install failed.' }); }
         })
         .catch(function() { renderNdmStep('error', { error: 'Could not communicate with server.' }); });
