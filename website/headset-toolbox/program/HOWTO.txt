@@ -25,8 +25,10 @@ Option [4] needs only the Elgato Stream Deck app (7.1 or newer) on this PC.
 It downloads the plugin from the server, opens it in Stream Deck (click
 INSTALL in the Stream Deck window), then sets the plugin's VRHM server to the
 server this toolbox uses. Cancelled by mistake? Answer R to get the install
-window again, or C to go back to the menu. No admin rights needed. Run it again after a VRHM
-update to update the plugin, or to point the plugin at another server.
+window again, or C to go back to the menu. When this PC already has the same
+version, it offers R to reinstall it (keys and settings are kept). No admin
+rights needed. Run it again after a VRHM update to update the plugin, or to
+point the plugin at another server.
 
 
 2. COMMAND LINE

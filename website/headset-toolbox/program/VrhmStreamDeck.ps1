@@ -226,6 +226,58 @@ function Wait-VrhmStreamDeckInstall {
     return 'timeout'
 }
 
+function Update-VrhmStreamDeckPluginFiles {
+    <#
+    .SYNOPSIS
+    Reinstalls the SAME plugin version over the installed copy (Stream Deck refuses it with
+    "AlreadyInstalled" and shows no window), keeping its settings and keys. Returns $true on success.
+    .DESCRIPTION
+    Extracts the package next to the toolbox, copies the files over
+    %APPDATA%\Elgato\StreamDeck\Plugins\com.lyonesport.vrhm.sdPlugin (its logs\ kept), then stops
+    the plugin process: Stream Deck relaunches it from the refreshed folder. Same method as
+    scripts\Build-StreamDeckPlugin.ps1 -Deploy. No admin rights needed.
+    .EXAMPLE
+    Update-VrhmStreamDeckPluginFiles -PackagePath "$PSScriptRoot\VRHM-StreamDeck.streamDeckPlugin"
+    #>
+    param([Parameter(Mandatory = $true)][string]$PackagePath)
+    $installed = Get-VrhmStreamDeckPluginFolder
+    if (-not (Test-Path -LiteralPath $installed)) { return $false }
+    $tmp = Join-Path (Split-Path -Parent $PackagePath) ('sd_reinstall_' + [guid]::NewGuid().ToString('N'))
+    try {
+        Write-Host "Reinstalling the plugin files..." -ForegroundColor Cyan
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($PackagePath, $tmp)
+        $built = Get-ChildItem -LiteralPath $tmp -Directory | Where-Object { $_.Name -like '*.sdPlugin' } | Select-Object -First 1
+        if (-not $built) { throw 'no .sdPlugin folder in the package' }
+        foreach ($item in @(Get-ChildItem -LiteralPath $built.FullName)) {
+            if ($item.Name -eq 'logs') { continue }
+            $dest = Join-Path $installed $item.Name
+            if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction Stop }
+            Copy-Item -LiteralPath $item.FullName -Destination $dest -Recurse -Force -ErrorAction Stop
+        }
+        # Stream Deck relaunches the plugin from the refreshed folder once its process ends.
+        $pattern = [regex]::Escape($installed)
+        $old = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $pattern })
+        foreach ($p in $old) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        $oldIds = @($old | ForEach-Object { $_.ProcessId })
+        $deadline = (Get-Date).AddSeconds(30)
+        $new = $null
+        while (-not $new -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            $new = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -match $pattern -and $oldIds -notcontains $_.ProcessId } | Select-Object -First 1
+        }
+        if ($new) { Write-Host "Plugin reinstalled and restarted." -ForegroundColor Green }
+        else { Write-Host "Plugin files reinstalled; restart the Stream Deck app if the keys stay blank." -ForegroundColor Yellow }
+        return $true
+    } catch {
+        Write-Host "Could not reinstall the plugin files: $($_.Exception.Message)" -ForegroundColor Red
+        return $false
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Install-VrhmStreamDeckPlugin {
     <#
     .SYNOPSIS
@@ -271,6 +323,13 @@ function Install-VrhmStreamDeckPlugin {
 
     if ($newVer -and $oldVer -eq $newVer) {
         Write-Host "The plugin is already up to date." -ForegroundColor Green
+        $answer = Read-Host "[R] Reinstall it   [Enter] Keep it and only set the server"
+        if ($answer -match '^\s*r') {
+            if (-not (Update-VrhmStreamDeckPluginFiles -PackagePath $package)) {
+                Write-Host "Reinstall failed. Quit Stream Deck, then run this option again." -ForegroundColor Red
+                return
+            }
+        }
     } else {
         while ($true) {
             $result = Wait-VrhmStreamDeckInstall -PackagePath $package -ExpectedVersion $newVer
