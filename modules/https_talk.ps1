@@ -540,6 +540,8 @@ public sealed class VrhmTalkTlsProxy
         {
             case "connection": case "keep-alive": case "proxy-connection": case "upgrade": case "te":
             case "expect": case "forwarded": case "host": return true;
+            // Set by this proxy only: a client-sent value must never reach the server.
+            case "x-forwarded-for": case "x-forwarded-proto": return true;
         }
         return name.StartsWith("x-forwarded-", StringComparison.OrdinalIgnoreCase);
     }

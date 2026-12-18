@@ -847,6 +847,18 @@ $ps = Get-VoiceRemotePtt -Operator 'deck' -PageState ([PSCustomObject]@{ joined 
 Assert-Case 'page state: reported state is read back' ($ps.State -and $ps.State.joined.type -eq 'group' -and $ps.State.joined.id -eq 1 -and $ps.State.muted -and $ps.State.mode -eq 'phone')
 Assert-Case 'page state: none for another operator' ($null -eq (Get-VoiceRemotePtt -Operator 'nobody').State)
 Assert-Case 'page state: unchanged state is not rewritten' (-not (Set-VoicePageState -Path (ConvertTo-VoiceOperatorPath -Operator 'deck') -State @{ joined = @{ type = 'group'; id = 1 }; muted = $true; mode = 'phone'; talking = $false }))
+# ---- operator of the calling computer ----
+Assert-Case 'host key: ::1 and 127.0.0.1 are the same host' ((ConvertTo-VoiceHostKey '::1') -eq '127.0.0.1' -and (ConvertTo-VoiceHostKey '127.0.0.1') -eq '127.0.0.1')
+Assert-Case 'host key: IPv4-mapped IPv6 becomes IPv4' ((ConvertTo-VoiceHostKey '::ffff:192.168.1.20') -eq '192.168.1.20')
+Assert-Case 'host key: not an address is empty' ((ConvertTo-VoiceHostKey 'evil.example') -eq '' -and (ConvertTo-VoiceHostKey '') -eq '')
+Assert-Case 'my operator: none recorded answers an empty name' ((Get-VoiceMyOperator -ClientIp '10.9.9.9').Operator -eq '')
+[void](Get-VoiceRemotePtt -Operator 'Merlin' -PageId 'pgA1' -ClientIp '::1' -Device 'devA')
+$mo = Get-VoiceMyOperator -ClientIp '127.0.0.1'
+Assert-Case 'my operator: the page poll records its computer (::1 = 127.0.0.1)' ($mo.Ok -and $mo.Operator -eq 'Merlin' -and $mo.Device -eq 'devA' -and $mo.Connected)
+[void](Get-VoiceRemotePtt -Operator 'Arthur' -PageId 'pgB1' -ClientIp '192.168.1.50')
+Assert-Case 'my operator: another computer keeps its own operator' ((Get-VoiceMyOperator -ClientIp '192.168.1.50').Operator -eq 'Arthur' -and (Get-VoiceMyOperator -ClientIp '127.0.0.1').Operator -eq 'Merlin')
+[void](Get-VoiceRemotePtt -Operator 'Nobody' -ClientIp '127.0.0.1')
+Assert-Case 'my operator: a poll without pageId does not record' ((Get-VoiceMyOperator -ClientIp '127.0.0.1').Operator -eq 'Merlin')
 # ---- sounds (pure parts) ----
 Assert-Case 'sound format: ID3 is mp3' ((Get-VoiceSoundFormat -Head ([byte[]](0x49,0x44,0x33,4,0,0,0,0,0,0,0,0))) -eq 'mp3')
 Assert-Case 'sound format: RIFF WAVE is wav' ((Get-VoiceSoundFormat -Head ([System.Text.Encoding]::ASCII.GetBytes('RIFF1234WAVE'))) -eq 'wav')

@@ -32,6 +32,7 @@ $script:VoicePttMaxTalkSec       = 600             # an operator entry older tha
 $script:VoiceOperatorSafetyNetSec = 660            # operator entry this old is dropped by maintenance (and its headsets stopped): the Companion ends a talk by itself after maxTalkSec (600 s)
 $script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
 $script:VoicePageStateKey        = 'voice_page_state'   # app_kv key: what the owner Talk page of each operator is doing (joined, muted, mode)
+$script:VoicePageHostKey         = 'voice_page_hosts'   # app_kv key: client address -> operator of the last Talk page seen from it
 $script:VoiceRemoteActions       = @('down', 'up', 'hold', 'join', 'leave', 'mute', 'unmute', 'phone', 'walkie')
 $script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
 $script:VoiceRemoteMaxAgeSec     = 30              # a remote command older than this is dropped
@@ -1560,6 +1561,55 @@ function Read-VoiceRemoteDoc {
     return $doc
 }
 
+# Pure. One form per host for a client address: IPv4-mapped IPv6 to IPv4, ::1 to 127.0.0.1; '' when not an address.
+# Example: ConvertTo-VoiceHostKey -Address '::ffff:192.168.1.20'   # -> 192.168.1.20
+function ConvertTo-VoiceHostKey {
+    param([string]$Address)
+    $ip = $null
+    if (-not [System.Net.IPAddress]::TryParse(([string]$Address).Trim(), [ref]$ip)) { return '' }
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    if ([System.Net.IPAddress]::IsLoopback($ip)) { return '127.0.0.1' }
+    if ($ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) { $ip.ScopeId = 0 }
+    return $ip.ToString()
+}
+
+# Records that a Talk page of -Operator (browser -Device) polled from -ClientIp (written with the page registration,
+# at most every 4 s per page). Entries older than a day are dropped. Returns `$true when written.
+# Example: Set-VoicePageHost -ClientIp '192.168.1.20' -Operator 'Merlin' -Device 'k1abc123'
+function Set-VoicePageHost {
+    param([Parameter(Mandatory)][string]$ClientIp, [string]$Operator = '', [string]$Device = '')
+    $key = ConvertTo-VoiceHostKey -Address $ClientIp
+    if (-not $key -or [string]::IsNullOrWhiteSpace($Operator)) { return $false }
+    try {
+        $hostKey = $key; $hostEntry = [ordered]@{ operator = $Operator; device = $Device; at = (Get-VoiceNowText) }
+        Invoke-DbTransaction -Script {
+            $doc = @{}
+            $raw = Get-DbKeyValue -Key $script:VoicePageHostKey
+            if ($raw) { foreach ($p in $raw.PSObject.Properties) { if ((Get-VoiceAgeSec -Stamp ([string]$p.Value.at)) -le 86400) { $doc[$p.Name] = $p.Value } } }
+            $doc[$hostKey] = $hostEntry
+            Set-DbKeyValue -Key $script:VoicePageHostKey -Value $doc -Depth 4
+        } | Out-Null
+        return $true
+    } catch { Write-Log ("Set-VoicePageHost failed: {0}" -f $_.Exception.Message) -Level WARNING; return $false }
+}
+
+# The operator of the most recent Talk page seen from a client address (the operator name belongs to the computer):
+# @{ Ok; Operator; Device; Connected; At }. Operator '' when none; Connected = that page polled in the last 30 s.
+# Example: Get-VoiceMyOperator -ClientIp '127.0.0.1'
+function Get-VoiceMyOperator {
+    param([string]$ClientIp = '127.0.0.1')
+    $r = @{ Ok = $true; Operator = ''; Device = ''; Connected = $false; At = '' }
+    try {
+        $key = ConvertTo-VoiceHostKey -Address $ClientIp
+        $raw = Get-DbKeyValue -Key $script:VoicePageHostKey
+        if (-not $key -or -not $raw -or -not $raw.PSObject.Properties[$key]) { return $r }
+        $e = $raw.$key
+        $r.Operator = [string]$e.operator; $r.Device = [string]$e.device; $r.At = [string]$e.at
+        $r.Connected = ((Get-VoiceAgeSec -Stamp $r.At) -le 30)
+    } catch { $r.Ok = $false }
+    return $r
+}
+
 # What the owner Talk page of an operator path is doing, as it last reported: @{ joined = @{type;id} or `$null; muted;
 # mode = phone|walkie; talking; at }, or `$null when no page reported in the last 30 s. Example: Get-VoicePageState -Path 'ptt/op-manu'
 function Get-VoicePageState {
@@ -1678,7 +1728,7 @@ function Send-VoiceRemotePtt {
 # of ANY operator. Ok is $false (and Error set) when the queue could not be read; never throws.
 # Example: Get-VoiceRemotePtt -Operator 'manu' -AfterSeq 1765700000000 -PageId 'k1abc'
 function Get-VoiceRemotePtt {
-    param([string]$Operator = '', [long]$AfterSeq = 0, [string]$PageId = '', $PageState = $null)
+    param([string]$Operator = '', [long]$AfterSeq = 0, [string]$PageId = '', $PageState = $null, [string]$ClientIp = '', [string]$Device = '')
     $path = ConvertTo-VoiceOperatorPath -Operator $Operator
     $result = @{ Ok = $true; Error = ''; Seq = [long]0; Path = $path; Pages = @(); Commands = @(); State = $null }
     if ($PageState) { [void](Set-VoicePageState -Path $path -State $PageState) }
@@ -1698,6 +1748,7 @@ function Get-VoiceRemotePtt {
                         $d2.Pages[$remotePath][$remotePage] = $remoteNow
                         Save-VoiceRemoteDoc -Doc $d2
                     } | Out-Null
+                    if ($ClientIp) { [void](Set-VoicePageHost -ClientIp $ClientIp -Operator $Operator -Device $Device) }
                     if (-not $doc.Pages.ContainsKey($path)) { $doc.Pages[$path] = @{} }
                     $doc.Pages[$path][$PageId] = $nowMs
                 } catch {

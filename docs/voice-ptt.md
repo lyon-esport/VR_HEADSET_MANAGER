@@ -70,6 +70,7 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/ptt/stop` | priority | `{operator, target?:{type,id}}` (idempotent; with no recorded session the stop is still sent to the target, else to all headsets). |
 | `POST /api/voice/remote-ptt` | priority | `{operator, action, holdId, target:{type,id,announce?}}` -> `{ok, seq, path, error}`. Remote control of the Talk page open under that operator name (Stream Deck), see *Remote control API*. `action`: `down` / `hold` / `up` (held talk), or the one-shot `join`, `leave`, `mute`, `unmute`, `phone`, `walkie`. `target` required for `down` and `join`; holdId 8-64 letters, digits, dashes (any unique id for a one-shot). 409 when disabled (`down`, `join`). |
 | `GET /api/voice/remote-ptt?operator=&after=&pageId=&state=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}], state}`: the queued remote commands of that operator, the live Talk pages, and `state` = what the owner page does (`{joined:{type,id}\|null, muted, mode:'phone'\|'walkie', talking, at}`, null when no page reported in 30 s). The owner page sends its own `state` (JSON) with this poll; a remote reads it with only `operator`. 500 when the queue cannot be read. |
+| `GET /api/voice/my-operator` | fast | -> `{ok, operator, device, connected, at}`: the operator name of the Talk page last seen from the calling computer (see *Remote control API*); `operator` '' when none. |
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. With `on: false, ifUnused: true` the listen goes on when another page still plays it. |
 | `POST /api/voice/enabled` | slow | `{headsetId, enabled}`: push to talk on / off for one headset. Answers `{ok, enabled, applied, error}`; `applied` = the headset took it now, otherwise it is sent when the headset reports. |
@@ -263,6 +264,10 @@ Answer: `{"ok":true,"seq":1797554300123,"path":"ptt/op-manu","error":""}`; 409 `
 What the page does now: `GET /api/voice/remote-ptt?operator=Manu` ->
 `{"ok":true,"path":"ptt/op-manu","pages":["k1abc"],"commands":[],"state":{"joined":{"type":"group","id":1},"muted":false,"mode":"phone","talking":true,"at":"2026-12-18T01:40:02Z"},"seq":1797554300123}`
 (`state` null = no Talk page open under that name). Who talks and who is heard: `GET /api/voice/state`. Without a Talk page (no microphone in the browser), `POST /api/voice/ptt/start` / `stop` with a PC push (console) and `POST /api/voice/listen` remain.
+
+**Which operator is this computer?** The operator name belongs to the computer, so a Stream Deck on it does not ask for one: `GET /api/voice/my-operator` ->
+`{"ok":true,"operator":"Merlin","device":"k1abc123","connected":true,"at":"2026-12-18T01:40:02Z"}`
+= the operator of the Talk page most recently open on the same computer (same client address; `::1` and `127.0.0.1` count as one host). `connected` = that page polled in the last 30 s; `{"ok":true,"operator":"",...}` when no Talk page was ever open there (entries are kept one day). Each Talk page records its address with its remote poll (`GET /api/voice/remote-ptt` with `pageId`). Through the HTTPS port the address is the real client one: the TLS front drops any `X-Forwarded-For` / `X-Forwarded-Proto` a client sends and sets its own, and the server trusts that header only on a request coming from loopback. Stored in app_kv `voice_page_hosts`. Console: `Get-VoiceMyOperator -ClientIp '127.0.0.1'`.
 
 Backend: `Send-VoiceRemotePtt` (queue), `Get-VoiceRemotePtt` (read, with `-PageState`), `Get-VoicePageState` / `Set-VoicePageState`.
 

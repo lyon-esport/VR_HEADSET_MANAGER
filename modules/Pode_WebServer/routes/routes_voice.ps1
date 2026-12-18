@@ -28,6 +28,21 @@ function Read-VoiceRouteJson {
     return $json
 }
 
+# Address of the computer that asks: the socket peer, or for a request relayed by our own HTTPS proxy (it arrives
+# from loopback) the X-Forwarded-For it sets (the proxy drops any client-sent one). Example: Get-VoiceRouteClientIp -Request $request
+function Get-VoiceRouteClientIp {
+    param([Parameter(Mandatory = $true)] $Request)
+    $peer = ''
+    try { $peer = [string]$Request.RemoteEndPoint.Address } catch { }
+    $key = ConvertTo-VoiceHostKey -Address $peer
+    if ($key -eq '127.0.0.1') {
+        $fwd = ([string]$Request.Headers['X-Forwarded-For']).Split(',')[0].Trim()
+        $fk = ConvertTo-VoiceHostKey -Address $fwd
+        if ($fk) { return $fk }
+    }
+    return $key
+}
+
 # Id of the browser that asks: header X-VRHM-Device (sent by voice_client.js on every call), '' when absent.
 function Get-VoiceRouteDevice {
     param([Parameter(Mandatory = $true)] $Request)
@@ -418,7 +433,7 @@ function Invoke-RouteVoiceRemotePttGet {
         $state = $null
         $stateText = [string]$request.QueryString['state']
         if ($stateText -and $stateText.Length -le 300) { try { $state = $stateText | ConvertFrom-Json } catch { $state = $null } }
-        $r = Get-VoiceRemotePtt -Operator $op -AfterSeq $after -PageId ([string]$request.QueryString['pageId']) -PageState $state
+        $r = Get-VoiceRemotePtt -Operator $op -AfterSeq $after -PageId ([string]$request.QueryString['pageId']) -PageState $state -ClientIp (Get-VoiceRouteClientIp -Request $request) -Device (Get-VoiceRouteDevice -Request $request)
         if (-not $r.Ok) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'queue unreadable' } -StatusCode 500
             return
@@ -908,6 +923,21 @@ function Invoke-RouteVoiceSoundPlay {
         if (-not $scoped.Ok) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$scoped.Error } -StatusCode 403; return }
         $r = Send-VoiceSound -Kind announce -TargetType $scoped.Type -TargetId ([int]$scoped.Id)
         Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; played = [bool]$r.Played; durationSec = $r.DurationSec; leadMs = [int]$script:VoiceSoundLeadMs; error = [string]$r.Error }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: GET /api/voice/my-operator -> {ok, operator, device, connected, at}. The operator name of the Talk page last seen
+# from the calling computer (a Stream Deck on the same PC needs no name of its own); operator '' when none,
+# connected = that page polled in the last 30 s. Get-VoiceMyOperator in the console.
+function Invoke-RouteVoiceMyOperator {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $r = Get-VoiceMyOperator -ClientIp (Get-VoiceRouteClientIp -Request $Context.Request)
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; operator = [string]$r.Operator; device = [string]$r.Device; connected = [bool]$r.Connected; at = [string]$r.At } -StatusCode $(if ($r.Ok) { 200 } else { 500 })
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally { Close-HttpResponse -Response $response }
