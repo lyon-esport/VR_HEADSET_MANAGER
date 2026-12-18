@@ -44,7 +44,7 @@ Player voice
 | `announce_sound` | `chime` | Sound the headsets play before an Announce: `none`, `chime` (the two tones of the headset app), `builtin:<id>` or `custom:<id>` (see *Sounds*). Read at each Announce. |
 | `conference_start_sound` | `builtin:rise` | Sound the players (and the Talk pages that joined) hear when a conference starts: `none`, `builtin:<id>` or `custom:<id>`. |
 | `conference_stop_sound` | `builtin:fall` | Same, just before a conference stops. |
-| `answer_tail_sec` | 5 | No longer used by the pages (captures now stay joined until *Leave call*). Kept for older configs. |
+| `answer_tail_sec` | 0 | Walkie-talkie (Talk page and capture pages): the players stay heard this long after the release, once they went quiet (0 to 60). 0 = they are heard only while *Hold to talk* is held. Sent to the pages as `answerTailSec`. CLI: Voice menu, option T. |
 | `headset_mic_source` | `auto` | Who sends the headset microphone: `auto` (Companion app, scrcpy when it cannot), `companion` or `scrcpy`. |
 | `latch_mode` | false | Call mode of a browser where nobody chose one yet: false = walkie-talkie, true = phone call. |
 | `hotkey` | Space | Talk page key: walkie-talkie = held to talk, phone call = press to mute / unmute. A `KeyboardEvent.code` (`Space`, `F9`, `KeyT`, `Numpad0`...); a value typed by hand (`t`, `F9`) still works. Set on the config page with *Set key* + a key press (`website/assets/hotkey.js`): Tab, Escape, F5, F11, F12 and keys held with Ctrl / Alt / Windows are refused (the Talk page ignores those). |
@@ -67,6 +67,7 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/groups/members` | fast | `{groupId, headsetIds[]}` -> `{ok, count, moved:[{headsetId, fromGroupId}], error}`: replace the member set; a listed headset in another group is moved. |
 | `POST /api/voice/groups/member` | fast | `{groupId, headsetId, action: 'add'\|'remove'}` -> `{ok, movedFrom, error}` (drag and drop). `add` moves the headset out of its old group (`movedFrom` = that group id, 0 = none). |
 | `POST /api/voice/ptt/start` | priority | `{operator, target:{type:'headset'\|'group'\|'all', id, announce?}}` -> `{ok, path, error, results:[{headsetId,name,ok,error,ms}]}`. 409 when disabled. |
+| `POST /api/voice/ready` | slow | `{operator, voiceId, headsetIds:[ids], on}` -> `{ok, path, ready:[ids], error}`: keeps the voice path of this page ready (silent) on those headsets so a press is heard at once (`Set-VoiceReady`, ADR-0056). Renewed every 60 s; a link not renewed for 150 s is closed. `on:false` or an empty list releases them (no permission needed, sent as a beacon when the page closes). 409 when push to talk is disabled. |
 | `POST /api/voice/ptt/stop` | priority | `{operator, target?:{type,id}}` (idempotent; with no recorded session the stop is still sent to the target, else to all headsets). |
 | `POST /api/voice/remote-ptt` | priority | `{operator, action, holdId, target:{type,id,announce?}}` -> `{ok, seq, path, error}`. Remote control of the Talk page open under that operator name (Stream Deck), see *Remote control API*. `action`: `down` / `hold` / `up` (held talk), or the one-shot `join`, `leave`, `mute`, `unmute`, `phone`, `walkie`. `target` required for `down` and `join`; holdId 8-64 letters, digits, dashes (any unique id for a one-shot). 409 when disabled (`down`, `join`). |
 | `GET /api/voice/remote-ptt?operator=&after=&pageId=&state=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}], state}`: the queued remote commands of that operator, the live Talk pages, and `state` = what the owner page does (`{joined:{type,id}\|null, muted, mode:'phone'\|'walkie', talking, at}`, null when no page reported in 30 s). The owner page sends its own `state` (JSON) with this poll; a remote reads it with only `operator`. 500 when the queue cannot be read. |
@@ -111,7 +112,7 @@ Bad input answers 400, an unknown group 404, push to talk disabled 409.
 
 ### HTTPS for tablets and phones
 
-The HTTP site is unchanged. The web server process also listens on `PTT.https_port` (module `https_talk.ps1`, ADR-0052) and serves **only the Talk page and what it needs** there. Another page asked on that port is sent back to the HTTP site; any other request is refused.
+The HTTP site is unchanged. The web server process also listens on `PTT.https_port` (module `https_talk.ps1`, ADR-0052) and serves **the whole web UI** there (ADR-0057): every page and route, `/` included, and the WHEP signalling of every MediaMTX stream under `/webrtc/<path>/whep` so the video plays on HTTPS pages. Links are relative, so once on HTTPS a device stays on HTTPS. A capture page opened over plain HTTP from another device reopens itself on the HTTPS port when voice is turned on there. Uploads above 1 MiB are streamed through. The VRHM PC itself (localhost) stays on HTTP.
 
 **What happens on a device**
 
@@ -279,16 +280,22 @@ One place at a time per page: everybody, a group or a headset (`website/assets/v
 * **Start / Stop conference** (group or everybody): the players hear each other. Stop conference takes every operator out of it (each page leaves and shows a toast). A conference is heard only by the operators joined to its place.
 * **Call mode** (`website/assets/call_mode.js`, two icon buttons on the Talk page, in the top bar of the Video Monitor and in the left column of `<name>[video].html`; kept in the browser, the other open pages follow at once) only decides how the microphone works once joined:
   * **Phone call**: the microphone is open while joined (talk source `call`), *Mute* to only listen. Joining starts unmuted. A call ended elsewhere (Stop all, server) leaves the page joined and muted.
-  * **Walkie-talkie**: *Hold to talk* (or the hotkey, or a Stream Deck hold) joins the place and opens the microphone while held: the operator and the players hear each other only while it is held, and the page leaves the place on release. `settings.answerTailSec` (not yet in the config files, default 0) would keep hearing the players until they were quiet that long. A join made in walkie-talkie mode (Stream Deck) ends the same way.
+  * **Walkie-talkie**: *Hold to talk* (or the hotkey, or a Stream Deck hold) joins the place and opens the microphone while held: the operator and the players hear each other only while it is held, and the page leaves the place on release. `PTT.answer_tail_sec` (default 0) keeps hearing the players until they were quiet that long. A join made in walkie-talkie mode (Stream Deck) ends the same way.
 * **Announce** (hold) is unchanged: the players' microphones are muted and they hear only the operator; a phone call goes on after it.
 
 A headset ends a talk by itself 10 minutes after the last request, so the page renews a call every minute (`POST /api/voice/ptt/start` with `renew: true`, no chime). This also brings back a headset that restarted during the call. The answer `gone: true` means the talk is over on the server.
+
+## Instant press (links kept ready)
+
+ADR-0056. While voice is on (the Talk page is open, or voice is turned on on a capture page), the page keeps its voice path ready on the headsets it shows (online, push to talk on, in the operator's place, not in a running conference): `POST /api/voice/ready`, renewed every 60 s. Each headset then plays that path silently (no chime, game not lowered) and the page keeps its microphone open without sending it (the browser shows the microphone as in use; the Talk page says *Ready on N headset(s)*). A press only updates that session on the headset (talk options, chime) and routes the microphone: the voice is heard at once. A release puts the session back to silent instead of stopping it. A headset that does not take it is stopped as before. Closing the page releases everything (beacon); a page that died is cleaned after 150 s. STOP ALL forgets the ready links.
 
 ## Push to talk on the captures
 
 `website/assets/ptt_button.js` puts a *Join call* button at the bottom of each tile of `video_monitor.html` and of the `<name>[video].html` page, with the same operator name, microphone and call mode as the Talk page of that browser. Joined, it shows *Leave call m:ss*, the level of the player and the delivery dot, and a second button next to it: *Mute* (phone call) or *Hold to talk* (walkie-talkie). The player plays in the page (`VoiceClient.playMic`, with the voice of the operator cancelled and the level evened out, `PTT.listen_agc`). A silent stream for 10 s is opened again; a tile gone for 3 s leaves the call.
 
-**Show or hide.** *Talk* in the top bar of the Video Monitor, and the walkie-talkie button in the left column of `<name>[video].html`, show or hide the talk buttons. The choice is kept in the browser. Both only exist while push to talk is enabled.
+**Voice on / off.** *Talk* in the top bar of the Video Monitor, and the walkie-talkie button in the left column of `<name>[video].html`, turn voice on or off on that page. **Off by default**; the choice is kept in the browser. Only when it is on are the talk buttons shown and the links kept ready (ADR-0056). Both only exist while push to talk is enabled.
+
+**Call mode.** Phone call: *Join call* / *Leave call* and *Mute*, as described above. Walkie-talkie: one **Hold to talk** button per tile: the player is heard and the microphone is open only while it is held (`PTT.answer_tail_sec` can keep the player heard after the release).
 
 ## Warning sign of a headset
 

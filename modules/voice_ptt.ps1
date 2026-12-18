@@ -33,6 +33,8 @@ $script:VoiceOperatorSafetyNetSec = 660            # operator entry this old is 
 $script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
 $script:VoicePageStateKey        = 'voice_page_state'   # app_kv key: what the owner Talk page of each operator is doing (joined, muted, mode)
 $script:VoicePageHostKey         = 'voice_page_hosts'   # app_kv key: client address -> operator of the last Talk page seen from it
+$script:VoiceWarmMaxAgeSec       = 150                  # a ready (warm) link not renewed for this long is closed
+$script:VoiceWarmMaxSec          = 900                  # maxSec of a ready session on the headset (each renew extends it)
 $script:VoiceGroupReportDone     = $false               # Write-VoiceGroupMembershipReport ran in this process
 $script:VoiceRemoteActions       = @('down', 'up', 'hold', 'join', 'leave', 'mute', 'unmute', 'phone', 'walkie')
 $script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
@@ -85,7 +87,7 @@ $script:VoiceSettingDefaults = @{
     near_voice_reduction     = $true
     listen_agc               = $true
     conference_max_speakers  = 4
-    answer_tail_sec          = 5
+    answer_tail_sec          = 0
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -916,12 +918,12 @@ function Remove-HeadsetVoiceEnabled {
 # are hashtables of hashtable entries keyed by operator path / headset id / operator path.
 # epoch counts emergency stops (see Stop-VoiceAll). Internal. Example: $s = Get-VoiceStateData; $s.listens.Count
 function Get-VoiceStateData {
-    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{}; micFails = @{} }
+    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{}; micFails = @{}; warm = @{} }
     $raw = $null
     try { $raw = Get-DbKeyValue -Key $script:VoiceStateKey } catch { $raw = $null }
     if (-not $raw) { return $state }
     if ($raw.PSObject.Properties['epoch'] -and $null -ne $raw.epoch) { $state.epoch = [int]$raw.epoch }
-    foreach ($section in @('operators', 'listens', 'pushes', 'stops', 'micFails')) {
+    foreach ($section in @('operators', 'listens', 'pushes', 'stops', 'micFails', 'warm')) {
         $prop = $raw.PSObject.Properties[$section]
         if (-not $prop -or -not $prop.Value) { continue }
         foreach ($p in $prop.Value.PSObject.Properties) {
@@ -1081,11 +1083,20 @@ function Invoke-VoiceStateMaintenance {
         $staleOps = @($state.operators.Keys | Where-Object { (Get-VoiceAgeSec -Stamp ([string]$state.operators[$_].startedAt)) -gt $script:VoiceOperatorSafetyNetSec -or (Test-VoiceEntryExpired -Entry $state.operators[$_]) })
         $deadListens = @($state.listens.Keys | Where-Object { -not (Test-VoiceListenEntryAlive -Entry $state.listens[$_]) })
         $deadPushes = @($state.pushes.Keys | Where-Object { -not (Test-VoiceProcessAlive -ProcessId ([int]$state.pushes[$_].pid) -Name 'ffmpeg' -StartTicks ([long]$state.pushes[$_]['pidStart'])) })
-        if ($staleOps.Count -eq 0 -and $deadListens.Count -eq 0 -and $deadPushes.Count -eq 0) { return 0 }
+        $staleWarm = @($state.warm.Keys | Where-Object { (Get-VoiceAgeSec -Stamp ([string]$state.warm[$_].at)) -gt $script:VoiceWarmMaxAgeSec })
+        foreach ($k in $staleWarm) {
+            $talkIds = @(if ($state.operators[$k]) { @($state.operators[$k].headsetIds) | ForEach-Object { [int]$_ } })
+            $ids = @(@($state.warm[$k].headsetIds) | ForEach-Object { [int]$_ } | Where-Object { $talkIds -notcontains $_ })
+            $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
+            [void](Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = [string]$k })
+            Write-Log ("Voice: ready link {0} not renewed for {1} s, closed on {2} headset(s)" -f $k, $script:VoiceWarmMaxAgeSec, $rows.Count) -Level INFO
+        }
+        if ($staleWarm.Count -gt 0) { $voiceWarm = $staleWarm; Edit-VoiceState -Edit { param($s) foreach ($k in $voiceWarm) { [void]$s.warm.Remove($k) } } }
+        if ($staleOps.Count -eq 0 -and $deadListens.Count -eq 0 -and $deadPushes.Count -eq 0) { return $staleWarm.Count }
         foreach ($k in $staleOps) {
             $ids = @(@($state.operators[$k].headsetIds) | ForEach-Object { [int]$_ })
             $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
-            [void](Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = [string]$k })
+            [void](Send-VoiceStopOrReady -Rows $rows -Path ([string]$k))
             if (Test-VoiceEntryExpired -Entry $state.operators[$k]) { Write-Log ("Voice: sound {0} ended" -f $k) -Level DEBUG }
             else { Write-Log ("Voice: operator session {0} older than {1} s stopped and removed" -f $k, $script:VoiceOperatorSafetyNetSec) -Level WARNING }
         }
@@ -1351,6 +1362,112 @@ function Format-VoiceDeliveryText {
 # ends a talk 10 minutes after the last request), the elapsed time goes on, and a talk that was ended meanwhile is not
 # started again (Gone = $true).
 # Example: Start-VoicePtt -Operator 'manu' -TargetType group -TargetId 2
+# The /voice/play body of an operator talk on -Path. -Ready = the same session kept ready between talks: no chime,
+# the game is not lowered, a long maxSec. A later talk on the same path (same URL, transport and capture policy)
+# updates that live session on the headset instead of opening a new RTSP session, so the voice is heard at once.
+# Pure but for the settings. Example: Get-VoicePlayBody -Path 'ptt/op-manu-ab12cd' -Ready
+function Get-VoicePlayBody {
+    param([Parameter(Mandatory)][string]$Path, [switch]$Ready)
+    $body = @{
+        path         = $Path
+        rtspPort     = [int]$global:mediamtxRtspPort
+        transport    = [string](Get-VoiceSetting -Name 'transport')
+        chime        = [bool](Get-VoiceSetting -Name 'chime')
+        duck         = [bool](Get-VoiceSetting -Name 'duck')
+        duckLevel    = [int](Get-VoiceSetting -Name 'duck_level')
+        minVolumePct = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
+        allowCapture = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
+        jitterMs     = [int](Get-VoiceSetting -Name 'jitter_ms')
+    }
+    if ($Ready) { $body.chime = $false; $body.duck = $false; $body.maxSec = $script:VoiceWarmMaxSec }
+    return $body
+}
+
+# The ids of the headsets where the talk path -Path is kept ready (Set-VoiceReady). Example: Get-VoiceReadyIds -Path $p
+function Get-VoiceReadyIds {
+    param([Parameter(Mandatory)][string]$Path, [hashtable]$State)
+    if (-not $State) { $State = Get-VoiceStateData }
+    $w = $State.warm[$Path]
+    if (-not $w) { return @() }
+    return @(@($w.headsetIds) | ForEach-Object { [int]$_ })
+}
+
+# Ends a talk of -Path on -Rows: a headset where the path is kept ready goes back to its ready session (no game
+# lowering, silence), the others get /voice/stop. A ready headset that does not take it is stopped. Returns the
+# Invoke-CompanionPostMany results of all rows (Key = headset id). Internal.
+# Example: Send-VoiceStopOrReady -Rows $rows -Path 'ptt/op-manu-ab12cd'
+function Send-VoiceStopOrReady {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Rows, [Parameter(Mandatory)][string]$Path, [int[]]$ReachedIds = @())
+    $readyIds = @(Get-VoiceReadyIds -Path $Path)
+    $ready = @(@($Rows) | Where-Object { $readyIds -contains [int]$_.Id })
+    $stop = @(@($Rows) | Where-Object { $readyIds -notcontains [int]$_.Id })
+    $raw = @()
+    if ($ready.Count -gt 0) {
+        $rr = @(Send-VoiceCompanion -Rows $ready -Path '/voice/play' -Body (Get-VoicePlayBody -Path $Path -Ready) -ReachedIds $ReachedIds)
+        $okKeys = @($rr | Where-Object { [int]$_.Status -eq 200 } | ForEach-Object { [string]$_.Key })
+        $raw += @($rr | Where-Object { $okKeys -contains [string]$_.Key })
+        $stop += @($ready | Where-Object { $okKeys -notcontains [string]$_.Id })
+    }
+    if ($stop.Count -gt 0) { $raw += @(Send-VoiceCompanion -Rows $stop -Path '/voice/stop' -Body @{ path = $Path } -ReachedIds $ReachedIds) }
+    return $raw
+}
+
+# Keeps the talk path of an operator page ready on -HeadsetIds (instant press, ADR-0056): each headset plays the
+# path silently (no chime, game not lowered) so a press only updates that session. Call it again within
+# $script:VoiceWarmMaxAgeSec to keep it (the Talk page and the capture pages renew every 60 s); headsets left out
+# are released, -Off releases all. Headsets with push to talk off, in a running conference (a playing operator
+# session lowers the conference) or talking now on this path are not touched. Returns
+# @{ Ok; Disabled; Path; Ready = ids; Results; Error }. Example: Set-VoiceReady -Operator 'Manu' -VoiceId 'ab12cd' -HeadsetIds 9,10
+function Set-VoiceReady {
+    param(
+        [string]$Operator = $script:VoiceOperatorDefault,
+        [string]$VoiceId = '',
+        [int[]]$HeadsetIds = @(),
+        [switch]$Off
+    )
+    $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
+    if (-not [bool](Get-VoiceSetting -Name 'enabled')) {
+        return @{ Ok = $false; Disabled = $true; Path = $path; Ready = @(); Results = @(); Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
+    }
+    try {
+        $state = Get-VoiceStateData
+        $old = @(Get-VoiceReadyIds -Path $path -State $state)
+        $talkIds = @(if ($state.operators[$path]) { @($state.operators[$path].headsetIds) | ForEach-Object { [int]$_ } })
+        $want = @()
+        if (-not $Off -and @($HeadsetIds).Count -gt 0) {
+            $confIds = @()
+            if (Get-Command -Name Get-VoiceConference -ErrorAction SilentlyContinue) {
+                foreach ($c in @(Get-VoiceConference)) { if (-not $c.Waiting) { $confIds += @($c.Headsets | Where-Object { $_.State -in @('ok', 'joining', 'error') } | ForEach-Object { [int]$_.Id }) } }
+            }
+            $want = @(Resolve-VoiceTarget -Type all | Where-Object { $HeadsetIds -contains [int]$_.Id -and $confIds -notcontains [int]$_.Id -and (Get-HeadsetVoiceEnabled -HeadsetId $_.Id) })
+        }
+        $wantIds = @($want | ForEach-Object { [int]$_.Id })
+        $send = @($want | Where-Object { $talkIds -notcontains [int]$_.Id })
+        $results = @()
+        if ($send.Count -gt 0) { $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $send -Path '/voice/play' -Body (Get-VoicePlayBody -Path $path -Ready)) -Rows $send) }
+        $drop = @($old | Where-Object { $wantIds -notcontains $_ -and $talkIds -notcontains $_ })
+        if ($drop.Count -gt 0) {
+            $dropRows = @(Resolve-VoiceTarget -Type all | Where-Object { $drop -contains $_.Id })
+            [void](Send-VoiceCompanion -Rows $dropRows -Path '/voice/stop' -Body @{ path = $path })
+        }
+        $ready = @(@($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId }) + @($wantIds | Where-Object { $talkIds -contains $_ }))
+        $voicePath = $path; $voiceIds = $ready; $voiceOp = [string]$Operator; $voiceNow = Get-VoiceNowText
+        Edit-VoiceState -Edit {
+            param($s)
+            if ($voiceIds.Count -eq 0) { [void]$s.warm.Remove($voicePath) }
+            else { $s.warm[$voicePath] = @{ operator = $voiceOp; headsetIds = $voiceIds; at = $voiceNow } }
+        }
+        $added = @($ready | Where-Object { $old -notcontains $_ })
+        if ($added.Count -gt 0 -or $drop.Count -gt 0) {
+            Write-Log ("Voice: ready link {0} on {1} headset(s) (+{2} -{3})" -f $path, $ready.Count, $added.Count, $drop.Count) -Level INFO
+        }
+        return @{ Ok = $true; Disabled = $false; Path = $path; Ready = $ready; Results = $results; Error = '' }
+    } catch {
+        Write-Log ("Set-VoiceReady failed: {0}" -f $_.Exception.Message) -Level ERROR
+        return @{ Ok = $false; Disabled = $false; Path = $path; Ready = @(); Results = @(); Error = [string]$_.Exception.Message }
+    }
+}
+
 function Start-VoicePtt {
     param(
         [string]$Operator = $script:VoiceOperatorDefault,
@@ -1400,20 +1517,10 @@ function Start-VoicePtt {
             $oldIds = @(@($prev.headsetIds) | Where-Object { $newIds -notcontains [string]$_ } | ForEach-Object { [int]$_ })
             if ($oldIds.Count -gt 0) {
                 $oldRows = @(Resolve-VoiceTarget -Type all | Where-Object { $oldIds -contains $_.Id })
-                [void](Send-VoiceCompanion -Rows $oldRows -Path '/voice/stop' -Body @{ path = $path })
+                [void](Send-VoiceStopOrReady -Rows $oldRows -Path $path)
             }
         }
-        $body = @{
-            path         = $path
-            rtspPort     = [int]$global:mediamtxRtspPort
-            transport    = [string](Get-VoiceSetting -Name 'transport')
-            chime        = [bool](Get-VoiceSetting -Name 'chime')
-            duck         = [bool](Get-VoiceSetting -Name 'duck')
-            duckLevel    = [int](Get-VoiceSetting -Name 'duck_level')
-            minVolumePct = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
-            allowCapture = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
-            jitterMs     = [int](Get-VoiceSetting -Name 'jitter_ms')
-        }
+        $body = Get-VoicePlayBody -Path $path
         if ($Announce) {
             # The headset silences every other voice while an exclusive one plays.
             $body.exclusive = $true; $body.chime = ((Get-VoiceSoundChoice -Kind announce) -eq 'chime'); $body.minVolumePct = [Math]::Max($script:VoiceAnnounceMinVolPct, $body.minVolumePct)
@@ -1442,7 +1549,7 @@ function Start-VoicePtt {
             }
             if ($fence.Fenced) {
                 $undo = @($rows)
-                [void](Send-VoiceCompanion -Rows $undo -Path '/voice/stop' -Body @{ path = $path })
+                [void](Send-VoiceStopOrReady -Rows $undo -Path $path)
                 if ($fence.Stopped) {
                     Write-Log ("Voice: talk '{0}' undone, it was stopped while it started" -f $Operator) -Level INFO
                     return @{ Ok = $false; Disabled = $false; Path = $path; Results = $results; Error = (Get-VoiceText -Key 'TalkStopped' -Fallback 'The talk was stopped while it started.') }
@@ -1501,7 +1608,7 @@ function Stop-VoicePtt {
         $entry = $state.operators[$path]
         if (-not $entry) {
             $rows = if ($PSBoundParameters.ContainsKey('TargetType')) { @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId) } else { @(Resolve-VoiceTarget -Type all) }
-            $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path }) -Rows $rows)
+            $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceStopOrReady -Rows $rows -Path $path) -Rows $rows)
             $bad = @($results | Where-Object { -not $_.ok })
             return @{ Ok = ($bad.Count -eq 0); Stopped = ($results.Count - $bad.Count); Results = $results }
         }
@@ -1511,7 +1618,7 @@ function Stop-VoicePtt {
         $ids = @($ids | Select-Object -Unique)
         $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $ids -contains $_.Id })
         $reachedIds = @(@($entry['reachedIds']) | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
-        $raw = @(Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = $path } -ReachedIds $reachedIds)
+        $raw = @(Send-VoiceStopOrReady -Rows $rows -Path $path -ReachedIds $reachedIds)
         $results = @(ConvertTo-VoiceResults -Raw $raw -Rows $rows)
         $failedIds = @(Get-VoiceStopRetryIds -Raw $raw)
         $voicePath = $path; $voiceFailed = $failedIds
@@ -1535,7 +1642,7 @@ function Stop-VoicePtt {
 # open. Returns @{ Ok; Results; ListensStopped }. Example: Stop-VoiceAll
 function Stop-VoiceAll {
     try {
-        Edit-VoiceState -Edit { param($s) $s.epoch = [int]$s.epoch + 1; $s.operators.Clear() }
+        Edit-VoiceState -Edit { param($s) $s.epoch = [int]$s.epoch + 1; $s.operators.Clear(); $s.warm.Clear() }
         [void](Clear-VoiceConference)
         $rows = @(Resolve-VoiceTarget -Type all)
         $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = '*' }) -Rows $rows)

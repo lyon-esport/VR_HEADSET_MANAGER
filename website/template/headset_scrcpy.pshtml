@@ -337,7 +337,9 @@
 
       // EPS-rendered constants (baked into HTML at generation time)
       var WHEP_HOST = window.location.hostname || 'localhost';
-      var WHEP_URL = 'http://' + WHEP_HOST + ':<%= $mediamtx_webrtc_port %>/<%= $stream_path %>/whep';
+      // Over HTTPS (port 8443, ADR-0057) the signalling goes through the same port under /webrtc: a secure page
+      // cannot call plain HTTP.
+      var WHEP_URL = (location.protocol === 'https:' ? 'https://' + location.host + '/webrtc/' : 'http://' + WHEP_HOST + ':<%= $mediamtx_webrtc_port %>/') + '<%= $stream_path %>/whep';
       // Retry delays when the stream is unavailable. The page is usually loaded a few seconds
       // BEFORE mediamtx has a publisher (it is shown as soon as scrcpy runs), so the first
       // attempts fail with a 404 - retry fast at first, then settle at 5 s.

@@ -477,6 +477,7 @@ $script:SlowRoutes = @{
     '/api/voice/sound'                   = $true   # ffmpeg push + companion HTTP
     '/api/voice/reduce'                  = $true   # companion HTTP to the headsets
     '/api/voice/enabled'                 = $true   # companion HTTP to the headset
+    '/api/voice/ready'                   = $true   # companion HTTP to the headsets kept ready (instant press)
     '/api/voice/delivery'                = $true   # GET /voice/status of each target headset (parallel, <= 800 ms)
     '/api/firewall/blocks'               = $true   # GET: bulk read of the firewall rules through CIM (1-2 s on a cache miss)
     '/api/firewall/blocks/remove'        = $true   # POST: Remove-NetFirewallRule per rule + a fresh read
@@ -923,6 +924,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/groups/member',               'Invoke-RouteVoiceGroupsMember')
     ,@('POST',  '/api/voice/ptt/start',                   'Invoke-RouteVoicePttStart')
     ,@('POST',  '/api/voice/ptt/stop',                    'Invoke-RouteVoicePttStop')
+    ,@('POST',  '/api/voice/ready',                       'Invoke-RouteVoiceReady')
     ,@('POST',  '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttPost')
     ,@('GET',   '/api/voice/remote-ptt',                  'Invoke-RouteVoiceRemotePttGet')
     ,@('POST',  '/api/voice/stop-all',                    'Invoke-RouteVoiceStopAll')

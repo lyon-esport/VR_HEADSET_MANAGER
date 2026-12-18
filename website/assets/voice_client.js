@@ -16,6 +16,9 @@
  * VoiceClient.create(hooks) -> client. hooks: t(key,...), toast(msg,isErr), cfg() (GET /api/voice/config answer),
  * operator() (name), onTalk(), onConn(), onLevel(level 0..1, silentWarning), onDelivery(), onGuard(state);
  * idleCloseMs closes the connection after that long without a talk (0 = never).
+ * Instant press (ADR-0056): vc.ready(ids) keeps the voice path ready on those headsets (POST /api/voice/ready,
+ * renewed every 60 s): the connection stays up, the microphone stays open but sends nothing, and each headset plays
+ * the path silently, so a press is heard at once. vc.ready([]) releases everything.
  * ASCII only.
  */
 (function () {
@@ -25,6 +28,7 @@
   var MIC_SILENT_RMS = 0.01;          // below this RMS (about -40 dBFS) the microphone counts as silent
   var MIC_SILENT_WARN_MS = 2500;      // talking with a silent microphone this long shows the warning
   var CALL_RENEW_MS = 60000, CALL_GONE_POLLS = 6;
+  var READY_RENEW_MS = 60000, READY_DEBOUNCE_MS = 600;
   var DELIVERY_POLL_MS = 500, HEARD_HOLD_MS = 1500;   // a pause between words is not "not heard"
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -242,6 +246,8 @@
     var vc = {
       talk: null,                                  // {key, target, source, pressedAt, sent} while talking
       voiceId: randomId(6),
+      readyIds: [],                                // headsets the voice path is kept ready on (vc.ready)
+      readyOn: [],                                 // the ones the server confirmed
       conn: { status: 'off', pc: null, path: '', location: '', seq: 0, retryN: 0, retryTimer: 0, discTimer: 0, want: false, error: '' },
       mic: { stream: null, opening: false, testing: false, error: '', granted: false, openMs: 0 },
       delivery: { timer: 0, busy: false, byId: {}, heardAt: {}, summary: null },
@@ -360,8 +366,48 @@
     }
     function idleLater() {
       clearTimeout(idleTimer);
-      if (hooks.idleCloseMs) idleTimer = setTimeout(function () { if (!vc.talk) vc.disconnect(); }, hooks.idleCloseMs);
+      if (hooks.idleCloseMs && !vc.readyIds.length) idleTimer = setTimeout(function () { if (!vc.talk && !vc.readyIds.length) vc.disconnect(); }, hooks.idleCloseMs);
     }
+
+    // ---- instant press: links kept ready -------------------------------------------------------------
+    var ready = { timer: 0, debounce: 0, sentKey: '', busy: false, again: false };
+    function readySend() {
+      clearTimeout(ready.debounce); ready.debounce = 0;
+      if (ready.busy) { ready.again = true; return; }
+      var ids = vc.readyIds.slice(), on = ids.length > 0;
+      if (!on && !ready.sentKey) return;
+      if (!hooks.operator()) return;
+      ready.busy = true;
+      ready.sentKey = on ? ids.join(',') : '';
+      api('POST', '/api/voice/ready', { operator: hooks.operator(), voiceId: vc.voiceId, headsetIds: ids, on: on }, 15000).then(function (r) {
+        vc.readyOn = (r.ok && r.data && r.data.ok && on) ? (r.data.ready || []) : [];
+        call('onConn');
+      }).catch(function () {}).then(function () {
+        ready.busy = false;
+        if (ready.again) { ready.again = false; readySend(); }
+      });
+    }
+    // Keeps the voice path ready on these headsets (an empty list releases them). Called again on every change of
+    // the visible headsets; the same list is only renewed every 60 s.
+    vc.ready = function (ids) {
+      ids = (ids || []).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
+      if (!micAvailable() || !hooks.operator()) ids = [];
+      var key = ids.join(',');
+      if (key === vc.readyIds.join(',') && (!ids.length || ready.timer)) return;   // no change
+      vc.readyIds = ids;
+      clearInterval(ready.timer); ready.timer = 0;
+      if (ids.length) {
+        clearTimeout(idleTimer);
+        vc.connect();
+        ready.timer = setInterval(readySend, READY_RENEW_MS);
+        if (mic.granted) micOpen().catch(function () {});
+      } else {
+        vc.readyOn = [];
+        if (!vc.talk && !mic.testing) micClose();
+        idleLater();
+      }
+      if (key !== ready.sentKey) { clearTimeout(ready.debounce); ready.debounce = setTimeout(readySend, READY_DEBOUNCE_MS); }
+    };
     // Opens the connection when it is not up. On a page never clicked the browser may keep the audio
     // suspended: the connection then waits for the first click (or for the first talk).
     vc.connect = function () {
@@ -399,7 +445,7 @@
       return c;
     }
     function stopStream(s) { if (s) s.getTracks().forEach(function (tr) { try { tr.onended = null; tr.stop(); } catch (e) {} }); }
-    function micWanted() { return !!(vc.talk || mic.testing); }
+    function micWanted() { return !!(vc.talk || mic.testing || vc.readyIds.length); }
 
     function micClose() {
       clearInterval(meter.timer); meter.timer = 0;
@@ -477,7 +523,7 @@
 
     // Hold-to-test: shows the level without talking.
     vc.testMic = function (on) {
-      if (!on) { mic.testing = false; if (!vc.talk) micClose(); return; }
+      if (!on) { mic.testing = false; if (!vc.talk && !vc.readyIds.length) micClose(); return; }
       if (!micAvailable()) { call('toast', t('NoMicTitle'), true); return; }
       ensureAudioCtx();
       mic.testing = true;
@@ -501,7 +547,7 @@
 
     function endLocal() {
       vc.talk = null;
-      if (mic.testing) micRoute(); else micClose();
+      if (mic.testing || vc.readyIds.length) micRoute(); else micClose();
       call('onTalk');
       deliveryClear();
       idleLater();
@@ -586,7 +632,10 @@
       if (tg && navigator.sendBeacon) {
         try { navigator.sendBeacon('/api/voice/ptt/stop', new Blob([JSON.stringify(body(tg))], { type: 'application/json' })); } catch (e) {}
       }
-      vc.talk = null; mic.testing = false;
+      if (ready.sentKey && navigator.sendBeacon) {
+        try { navigator.sendBeacon('/api/voice/ready', new Blob([JSON.stringify({ operator: hooks.operator(), voiceId: vc.voiceId, headsetIds: [], on: false })], { type: 'application/json' })); } catch (e) {}
+      }
+      vc.talk = null; mic.testing = false; vc.readyIds = [];
       micClose();
       deleteSession(conn.location);
     };

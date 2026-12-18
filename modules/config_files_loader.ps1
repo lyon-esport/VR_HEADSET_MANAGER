@@ -330,7 +330,7 @@ function Get-Config {
     # The PC levels a quiet headset microphone (Listen, conference, Talk button answers), up to +20 dB.
     $global:PTT_listen_agc = if ($pttCfg -and $null -ne $pttCfg.listen_agc) { [bool]$pttCfg.listen_agc } else { $true }
     # Talk button of the capture pages: seconds the player is still heard after the operator stopped talking.
-    $pttTail = if ($pttCfg -and $null -ne $pttCfg.answer_tail_sec) { try { [int]$pttCfg.answer_tail_sec } catch { 5 } } else { 5 }
+    $pttTail = if ($pttCfg -and $null -ne $pttCfg.answer_tail_sec) { try { [int]$pttCfg.answer_tail_sec } catch { 0 } } else { 0 }
     $global:PTT_answer_tail_sec = [Math]::Min(60, [Math]::Max(0, $pttTail))
     # Players heard at the same time in a conference (the loudest ones).
     $pttMaxSpk = if ($pttCfg -and $null -ne $pttCfg.conference_max_speakers) { try { [int]$pttCfg.conference_max_speakers } catch { 4 } } else { 4 }

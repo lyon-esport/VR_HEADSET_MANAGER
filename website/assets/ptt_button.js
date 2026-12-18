@@ -7,9 +7,10 @@
  *   PttButton.bindToggle(toggleButton, modeEl)    // button that shows or hides the talk buttons of the page,
  *                                                 // and the walkie-talkie / phone call switch (call_mode.js)
  *
- * Join call (either call mode) hears that headset at once and stays until Leave call; one headset at a time per page.
- * While joined a second button appears next to it: phone call = Mute (the microphone is open unless muted),
- * walkie-talkie = Hold to talk (the microphone is open while held, the player stays heard).
+ * Voice is off on a capture page until the operator turns it on with the toggle (kept in this browser). Then the voice
+ * path is kept ready on the headsets of the page (VoiceClient.ready, ADR-0056), so a press is heard at once.
+ * Phone call: Join call hears that headset and opens the microphone until Leave call (Mute next to it); one headset at a
+ * time per page. Walkie-talkie: one Hold to talk button: the operator and the player hear each other only while held.
  *
  * ready = the ptt_ready field of /api/headsets-status and /api/headset-status. The button is hidden while it is
  * false (a running talk keeps it until it ends).
@@ -186,7 +187,8 @@
 
   // ---- show or hide the talk buttons (kept in this browser) ----------------------------------------
   var SHOW_KEY = 'vrhm-talk-buttons', toggles = [], modes = [], shown = true, pttOn = false;
-  try { shown = localStorage.getItem(SHOW_KEY) !== '0'; } catch (e) {}
+  shown = false;                                   // voice is off until turned on on this page (ADR-0056)
+  try { shown = localStorage.getItem(SHOW_KEY) === '1'; } catch (e) {}
   function renderToggles() {
     toggles.forEach(function (el) {
       el.hidden = !pttOn;
@@ -199,6 +201,16 @@
     });
     modes.forEach(function (el) { el.hidden = !(pttOn && shown); });
   }
+  // Voice turned on from another device over plain HTTP: the browser gives no microphone there, so reopen this
+  // page over HTTPS (ADR-0057); the site then stays on HTTPS (relative links). Returns true when it navigates.
+  var https = null;
+  function toHttps() {
+    var h = location.hostname;
+    if (location.protocol !== 'http:' || micAvailable() || !https || !https.running || !https.port) return false;
+    if (h === 'localhost' || /^127\./.test(h) || h === '[::1]') return false;
+    location.href = 'https://' + h + ':' + https.port + location.pathname + location.search + location.hash;
+    return true;
+  }
   function bindToggle(el, modeEl) {
     if (!el || window.obsstudio) return;
     toggles.push(el);
@@ -209,21 +221,26 @@
     el.addEventListener('click', function () {
       shown = !shown;
       try { localStorage.setItem(SHOW_KEY, shown ? '1' : '0'); } catch (e) {}
-      renderToggles(); renderAll();
+      if (shown && toHttps()) return;
+      renderToggles(); renderAll(); readySync();
     });
     renderToggles();
     fetch('/api/voice/config').then(function (r) { return r.json(); }).then(function (d) {
       pttOn = !!(d.settings && d.settings.enabled);
       if (d.texts) texts = d.texts;
       CM.configure(d.settings);
-      renderToggles();
+      https = d.https || null;
+      if (pttOn && shown && toHttps()) return;
+      renderToggles(); readySync();
     }).catch(function () {});
   }
 
   function talking(b) { return !!(voice && voice.talk && voice.talk.key === 'headset:' + b.id); }
   function setLabel(el, span, text) { if (span.textContent !== text) span.textContent = text; }
   function render(b) {
+    if (!phone()) { renderHold(b); return; }
     var me = !!(joined && joined.id === b.id), on = talking(b), air = on && voice.onAir(), el = b.el, el2 = b.el2;
+    el.classList.remove('hold');
     el.hidden = !((b.ready && shown) || me);
     el.classList.toggle('join', !me && !b.pending);
     el.classList.toggle('leave', me);
@@ -259,14 +276,61 @@
     if (el2.title !== tip2) { el2.title = tip2; el2.setAttribute('aria-label', l2 + ' - ' + tip2); }
     el2.setAttribute('aria-pressed', ph ? String(!!muted) : String(on));
   }
+  // Walkie-talkie: one Hold to talk button, red while on air; the player is heard while it is held.
+  function renderHold(b) {
+    var on = talking(b), air = on && voice.onAir(), el = b.el;
+    el.hidden = !(b.ready && shown) && !on;
+    b.el2.hidden = true;
+    el.classList.remove('join', 'leave'); el.classList.add('hold');
+    el.classList.toggle('air', air);
+    el.classList.toggle('wait', on && !air);
+    el.classList.toggle('answer', on && !!(answer && answer.play));
+    if (b.icon !== 'walkie') { b.icon = 'walkie'; b.ico.innerHTML = CM.ICON.walkie; }
+    var label = on ? t('HoldTalking') : t('HoldToTalk'), tip = t('HoldToTalkTip'), dot = 'ptt-dot';
+    if (air) { var h = voice.delivery.byId[b.id]; if (h) { var info = VC.heardInfo(h.status, t); dot += ' ' + info.cls; tip = tip + ' - ' + info.txt; } }
+    setLabel(el, b.label, label);
+    if (b.dot.className !== dot) b.dot.className = dot;
+    if (el.title !== tip) el.title = tip;
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+    var aria = label + ' - ' + tip;
+    if (b.aria !== aria) { b.aria = aria; el.setAttribute('aria-label', aria); }
+  }
+  // Instant press: the voice path is kept ready on the headsets of this page while voice is on here.
+  function readySync() {
+    if (!voice) { if (pttOn && shown && micAvailable() && buttons.some(function (b) { return b.ready; })) load().then(readySync).catch(function () {}); return; }
+    voice.ready(pttOn && shown ? buttons.filter(function (b) { return b.ready && b.el.isConnected; }).map(function (b) { return b.id; }) : []);
+  }
   function renderAll() {
     buttons = buttons.filter(function (b) { if (b.el.isConnected) return true; if (b.el2.parentNode) b.el2.parentNode.removeChild(b.el2); return false; });
     buttons.forEach(render);
   }
 
   function press(b) {
+    if (!phone()) { holdDown(b); return; }
     if (joined && joined.id === b.id) { leave(); return; }
     join(b);
+  }
+  // Walkie-talkie: hear the player and open the microphone while held.
+  function holdDown(b) {
+    if (!micAvailable()) { window.open('/vrhm_talk.html', '_blank'); return; }
+    b.held = true;
+    load().then(function () {
+      if (!b.held) return;
+      if (joined && joined.id !== b.id) leave();
+      joined = { id: b.id, muted: false, at: Date.now(), hold: true };
+      answerFailed = false;
+      answerSync();
+      voice.start({ type: 'headset', id: b.id }, 'hold');
+      renderAll();
+    }).catch(function () { b.held = false; toast('Server unreachable'); });
+  }
+  function holdUp(b) {
+    if (!b.held) return;
+    b.held = false;
+    if (talking(b) && voice.talk.source === 'hold') voice.stop();
+    // PTT.answer_tail_sec (default 0): the player stays heard that long after the release.
+    var tail = Math.min(60, Math.max(0, parseFloat(cfg.settings && cfg.settings.answerTailSec) || 0)) * 1000, j = joined;
+    if (j && j.hold && j.id === b.id) { if (tail) setTimeout(function () { if (joined === j && !b.held) leave(); }, tail); else leave(); }
   }
   // Second button: Mute toggles at once; Hold to talk opens the microphone while held.
   function press2(b) {
@@ -308,15 +372,17 @@
       try { el.setPointerCapture(e.pointerId); } catch (x) {}
       press(b);
     });
+    ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach(function (ev) { el.addEventListener(ev, function () { holdUp(b); }); });
     ['click', 'dblclick', 'contextmenu', 'dragstart'].forEach(function (ev) { el.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); }); });
     el.addEventListener('keydown', function (e) { if (e.key !== 'Enter' && e.key !== ' ') return; e.preventDefault(); e.stopPropagation(); if (!e.repeat) press(b); });
+    el.addEventListener('keyup', function (e) { if (e.key !== 'Enter' && e.key !== ' ') return; e.preventDefault(); e.stopPropagation(); holdUp(b); });
     buttons.push(b);
     return b;
   }
-  function releaseHeld() { buttons.forEach(release2); }
+  function releaseHeld() { buttons.forEach(release2); buttons.forEach(holdUp); }
   window.addEventListener('blur', releaseHeld);
   document.addEventListener('visibilitychange', function () { if (document.hidden) releaseHeld(); });   // a joined call goes on in another tab
-  CM.onChange(function (here) { if (here) joinTalk(); renderAll(); });
+  CM.onChange(function (here) { if (!here && joined && !joined.hold) leave(); if (here) joinTalk(); renderAll(); });
   window.addEventListener('pagehide', function () {
     if (answer && answer.play) answer.play.close();
     if (answer && answer.owned && navigator.sendBeacon) { try { navigator.sendBeacon('/api/voice/listen', new Blob([JSON.stringify({ headsetId: answer.id, on: false, ifUnused: true })], { type: 'application/json' })); } catch (e) {} }
@@ -331,7 +397,9 @@
       var b = null;
       for (var i = 0; i < buttons.length; i++) if (buttons[i].el === el) b = buttons[i];
       if (!b) b = attach(el, Number(id));
+      var was = b.ready;
       b.ready = !!ready;
+      if (was !== b.ready) readySync();
       if (b.ready && !texts.JoinCall && micAvailable()) load().catch(function () {});
       render(b);
     }

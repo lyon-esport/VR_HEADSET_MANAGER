@@ -4701,7 +4701,7 @@ function Show-SubMenu-Voice {
             @{ Key = '9'; Label = (Get-VoiceText -Key 'CliState' -Fallback 'Show the state') },
             @{ Key = 'C'; Label = (Get-VoiceText -Key 'CliConference' -Fallback 'Conference of a group or of everyone (on/off)') },
             @{ Key = 'V'; Label = ((Get-VoiceText -Key 'CliMaxSpeakers' -Fallback 'Voices at the same time in a conference: {0}') -f (Get-VoiceSetting -Name 'conference_max_speakers')) },
-            @{ Key = 'T'; Label = ((Get-VoiceText -Key 'CliAnswerTail' -Fallback 'Talk button of the captures: the player is heard for {0} s after a talk') -f (Get-VoiceSetting -Name 'answer_tail_sec')) },
+            @{ Key = 'T'; Label = ((Get-VoiceText -Key 'CliAnswerTail' -Fallback 'Walkie-talkie: the players stay heard {0} s after the release (0 = only while held)') -f (Get-VoiceSetting -Name 'answer_tail_sec')) },
             @{ Key = 'O'; Label = (Get-VoiceText -Key 'CliOperators' -Fallback 'Operators: everyone or one group') },
             @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },

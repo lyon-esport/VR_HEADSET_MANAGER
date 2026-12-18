@@ -295,6 +295,39 @@ function Invoke-RouteVoicePttStart {
     return
 }
 
+# API: POST /api/voice/ready  body {operator, voiceId?, headsetIds:[ids], on:true|false}. Keeps the talk path of
+# this page ready (silent, game not lowered) on those headsets, so a press is heard at once (Set-VoiceReady,
+# ADR-0056). Renewed every 60 s by the page; on:false or an empty list releases them. Answers {ok, path, ready:[ids],
+# error}. 409 when push to talk is disabled. Slow lane (companion HTTP).
+function Invoke-RouteVoiceReady {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        # Releasing needs no permission: the page close sends it as a beacon, without the device header.
+        if ($json.on -ne $false -and -not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'talk')) { return }
+        $op = Get-VoiceRouteOperator -Value $json.operator
+        $ids = @(@($json.headsetIds) | Where-Object { [string]$_ -match '^\d{1,9}\z' } | ForEach-Object { [int]$_ } | Select-Object -Unique)
+        if ($null -eq $op -or -not $op -or @($json.headsetIds).Count -gt 200) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'operator (max 64 characters) and headsetIds (max 200) required' } -StatusCode 400
+            return
+        }
+        $r = Set-VoiceReady -Operator $op -VoiceId (Get-VoiceRouteVoiceId -Value $json.voiceId) -HeadsetIds $ids -Off:($json.on -eq $false)
+        if ($r.Disabled) {
+            Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$r.Error; disabled = $true } -StatusCode 409
+            return
+        }
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; path = [string]$r.Path; ready = @($r.Ready); error = [string]$r.Error } -Depth 4
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 # API: POST /api/voice/enabled  body {headsetId, enabled:true|false}. Push to talk on / off for one
 # headset. Answers {ok, enabled, applied, error}: applied = the headset took it now (otherwise it is
 # sent when the headset reports). 400 on bad input, 404 unknown headset. Slow lane (companion HTTP).

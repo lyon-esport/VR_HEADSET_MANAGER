@@ -732,6 +732,50 @@ Assert-Case 'start error: one reason for all is shown as it is' ((Get-VoiceStart
 Assert-Case 'start error: the headset that answered is named' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 404 }, @{ Key = 2; Status = 0 })) -eq 'A: update the Companion')
 Assert-Case 'start error: nobody answered' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 0 }, @{ Key = 2; Status = 0 })) -eq (Get-VoiceText -Key 'NoHeadsetReached' -Fallback 'No headset answered.'))
 
+# ------------------------------------------------------------------ instant press: links kept ready (ADR-0056)
+Reset-Fakes
+& {
+    function Get-VoiceConference { return @() }
+    $r = Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 1, 2, 3
+    $plays = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+    Assert-Case 'ready: a silent session is opened on each reachable headset (no chime, game not lowered)' ($r.Ok -and $plays.Count -eq 2 -and @($plays | Where-Object { $_.Body.chime -or $_.Body.duck }).Count -eq 0 -and $plays[0].Body.maxSec -eq 900 -and (@($r.Ready | Sort-Object) -join ',') -eq '1,2')
+    $script:calls.Clear()
+    [void](Start-VoicePtt -Operator 'manu' -VoiceId 'pg01' -TargetType headset -TargetId 1)
+    $p = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+    Assert-Case 'ready: a press updates the same path with the talk options' ($p.Count -eq 1 -and $p[0].Body.path -eq 'ptt/op-manu-pg01' -and $p[0].Body.duck -eq [bool](Get-VoiceSetting -Name 'duck') -and $p[0].Body.maxSec -ne 900 -and $p[0].Body.transport -eq $plays[0].Body.transport)
+    $script:calls.Clear()
+    [void](Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 1, 2)
+    Assert-Case 'ready: a renewal during a talk leaves the talking headset alone' (@($script:calls | Where-Object { [int]$_.Key -eq 1 }).Count -eq 0 -and @($script:calls | Where-Object { [int]$_.Key -eq 2 -and $_.Path -eq '/voice/play' }).Count -eq 1)
+    $script:calls.Clear()
+    [void](Start-VoicePtt -Operator 'manu' -VoiceId 'pg01' -TargetType headset -TargetId 4)
+    $back = @($script:calls | Where-Object { [int]$_.Key -eq 1 })
+    Assert-Case 'ready: switching target puts the old ready headset back to silent, no stop' ($back.Count -eq 1 -and $back[0].Path -eq '/voice/play' -and -not $back[0].Body.duck)
+    $script:calls.Clear()
+    $st = Stop-VoicePtt -Operator 'manu' -VoiceId 'pg01'
+    $k4 = @($script:calls | Where-Object { [int]$_.Key -eq 4 })
+    Assert-Case 'ready: a release stops a headset that is not kept ready' ($st.Ok -and $k4.Count -eq 1 -and $k4[0].Path -eq '/voice/stop')
+    [void](Start-VoicePtt -Operator 'manu' -VoiceId 'pg01' -TargetType headset -TargetId 2)
+    $script:calls.Clear(); $script:failIds = @(2); $script:failStatus = 500
+    [void](Stop-VoicePtt -Operator 'manu' -VoiceId 'pg01')
+    $k2 = @($script:calls | Where-Object { [int]$_.Key -eq 2 } | ForEach-Object { $_.Path })
+    Assert-Case 'ready: a ready headset that refuses the release is stopped' (($k2 -join ',') -eq '/voice/play,/voice/stop')
+    $script:failIds = @(); $script:failStatus = 0
+    [void](Stop-VoicePtt -Operator 'manu' -VoiceId 'pg01')
+    $script:calls.Clear()
+    [void](Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 2)
+    Assert-Case 'ready: a headset left out is released' (@($script:calls | Where-Object { [int]$_.Key -eq 1 -and $_.Path -eq '/voice/stop' }).Count -eq 1)
+    Edit-VoiceState -Edit { param($s) $s.warm['ptt/op-manu-pg01'].at = [datetime]::UtcNow.AddSeconds(-400).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $script:calls.Clear()
+    [void](Invoke-VoiceStateMaintenance)
+    Assert-Case 'ready: a link not renewed is closed by the maintenance' (@($script:calls | Where-Object { [int]$_.Key -eq 2 -and $_.Path -eq '/voice/stop' }).Count -eq 1 -and (Get-VoiceStateData).warm.Count -eq 0)
+    [void](Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 1)
+    [void](Stop-VoiceAll)
+    Assert-Case 'ready: STOP ALL forgets the ready links' ((Get-VoiceStateData).warm.Count -eq 0)
+    $script:calls.Clear()
+    $off = Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -Off
+    Assert-Case 'ready: off with nothing ready sends nothing' ($off.Ok -and $script:calls.Count -eq 0)
+}
+
 # Get-VoiceDelivery over the fake fan-out: headset 1 plays the path, headset 2 does not answer.
 $script:kv.Remove('voice_state')
 $script:failIds = @(); $script:calls.Clear()

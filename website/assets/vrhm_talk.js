@@ -35,6 +35,7 @@
     MicOff: 'Microphone off (opens when you talk)',
     MicConnecting: 'Connecting...',
     MicLive: 'Microphone on',
+    MicReady: 'Ready on {0} headset(s) - nothing is sent until you press',
     MicRetry: 'Reconnecting (try {0})...',
     MicError: 'Microphone error',
     MicDenied: 'Microphone access was refused. Allow it in the browser address bar and try again.',
@@ -272,6 +273,7 @@
     var cls = 'pill', label = t('MicOff');
     if (mic.error) { cls += ' bad'; label = t('MicError'); }
     else if (conn.status === 'retry') { cls += ' wait'; label = t('MicRetry', conn.retryN); }
+    else if (mic.stream && !talk && !mic.testing && voice.readyIds.length) { cls += ' ready'; label = t('MicReady', voice.readyOn.length); }
     else if (mic.stream) { cls += ' live'; label = t('MicLive'); }
     else if (talk && conn.status !== 'live') { cls += ' wait'; label = t('MicConnecting'); }
     else if (conn.status === 'error') { cls += ' bad'; label = t('MicError'); }
@@ -1526,7 +1528,14 @@
   function isMe(o) { return o.voicePath === voice.path(); }
   function remoteOps() { return (serverState.operators || []).filter(function (o) { return !isMe(o); }); }
 
+  // Instant press (ADR-0056): the voice path is kept ready on every headset this page can talk to now (online, push
+  // to talk on, in the operator's place), so a press is heard at once.
+  function readySync() {
+    if (!onlineKnown || !opName) { voice.ready([]); return; }
+    voice.ready(headsets.filter(function (h) { return !headsetOffline(h.id) && !serverState.off[h.id] && inScope(h.id); }).map(function (h) { return h.id; }));
+  }
   function updateDynamic() {
+    readySync();
     // The operator name cannot change while talking.
     var nameLock = !!talk;
     var nameEl = $('op-name');
@@ -1970,9 +1979,6 @@
     fillMicDevices();
     $('btn-newgroup').addEventListener('click', createGroup);
     $('btn-scope-global').addEventListener('click', function () { moveOperator(myDevice(), 0); });
-    // Over the HTTPS port '/' opens the Talk page itself: the logo goes to the home page, which that port sends to
-    // the HTTP server (any page it does not serve is redirected there).
-    if (location.protocol === 'https:') Array.prototype.forEach.call(document.querySelectorAll('a.topbar-brand'), function (a) { if (a.getAttribute('href') === '/') a.setAttribute('href', '/video_monitor.html'); });
     $('chk-halfduplex').checked = lsGet(HALF_DUPLEX_KEY) === '1';
     // Offline headsets: shown greyed by default; hidden when this browser unticked it.
     $('chk-showoffline').checked = lsGet(SHOW_OFFLINE_KEY) !== '0';

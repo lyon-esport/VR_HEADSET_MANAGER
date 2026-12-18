@@ -72,6 +72,7 @@
 
     function whepUrl() {
       var host = window.location.hostname || 'localhost';
+      if (location.protocol === 'https:') return 'https://' + location.host + '/webrtc/' + encodeURIComponent(path) + '/whep';   // ADR-0057
       return 'http://' + host + ':' + webrtcPort + '/' + encodeURIComponent(path) + '/whep';
     }
 

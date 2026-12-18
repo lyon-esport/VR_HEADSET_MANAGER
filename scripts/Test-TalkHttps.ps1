@@ -81,14 +81,16 @@ try {
     $webPort = Get-FreeLoopbackPort; $tlsPort = Get-FreeLoopbackPort
     $allow = Get-TalkHttpsAllowList
     $proxy = New-Object VrhmTalkTlsProxy([System.Net.IPAddress]::Loopback, $tlsPort, $webPort, $webPort, $c3.Certificate, [string[]]$allow.Exact, [string[]]$allow.Prefix)
-    foreach ($ok in 'GET /vrhm_talk.html', 'GET /assets/vrhm_talk.js', 'POST /api/voice/ptt/start', 'GET /api/events') { $a = $ok -split ' '; Assert-Case "allowed $ok" ($proxy.IsAllowed($a[0], $a[1])) }
-    foreach ($no in 'GET /', 'GET /api/config', 'POST /api/config/save', 'POST /api/app-shutdown', 'POST /api/shutdown-all', 'POST /api/power', 'POST /api/kiosks/agent-report', 'POST /api/firewall/blocks/remove',
-        'POST /assets/x', 'GET /assets/../api/config', 'GET /assets/%2e%2e/api/config', 'GET /assets/..%2fapi/config', 'GET /assets/%252e', 'GET /assets\..\x', 'GET //assets/x', 'GET /API/VOICE/../config') {
+    # ADR-0057: the whole web UI is served (as on the HTTP port); only malformed paths are refused.
+    foreach ($ok in 'GET /', 'GET /vrhm_talk.html', 'GET /video_monitor.html', 'GET /assets/vrhm_talk.js', 'POST /api/voice/ptt/start', 'GET /api/events', 'GET /api/config', 'POST /api/apps/upload') { $a = $ok -split ' '; Assert-Case "allowed $ok" ($proxy.IsAllowed($a[0], $a[1])) }
+    foreach ($no in 'GET /assets/../api/config', 'GET /assets/%2e%2e/api/config', 'GET /assets/..%2fapi/config', 'GET /assets/%252e', 'GET /assets\..\x', 'GET //assets/x', 'GET /API/VOICE/../config') {
         $a = $no -split ' '; Assert-Case "refused $no" (-not $proxy.IsAllowed($a[0], $a[1]))
     }
     Assert-Case 'WHIP path mapped' ([VrhmTalkTlsProxy]::MapWebrtc('POST', '/webrtc/ptt/op-manu/whip') -eq '/ptt/op-manu/whip')
     Assert-Case 'WHEP session path mapped' ([VrhmTalkTlsProxy]::MapWebrtc('DELETE', '/webrtc/mic/q3_red/whep/abc-1') -eq '/mic/q3_red/whep/abc-1')
-    foreach ($no in '/webrtc/q3_red/whep', '/webrtc/mic/q3_red/whip', '/webrtc/ptt/other/whip', '/webrtc/ptt/op-a/../x/whip', '/webrtc/mic/whep') { Assert-Case "media path refused $no" ($null -eq [VrhmTalkTlsProxy]::MapWebrtc('POST', $no)) }
+    Assert-Case 'video WHEP path mapped' ([VrhmTalkTlsProxy]::MapWebrtc('POST', '/webrtc/q3_red/whep') -eq '/q3_red/whep')
+    Assert-Case 'video WHEP session path mapped' ([VrhmTalkTlsProxy]::MapWebrtc('PATCH', '/webrtc/live/q3_red/whep/s-1') -eq '/live/q3_red/whep/s-1')
+    foreach ($no in '/webrtc/q3_red/whip', '/webrtc/whep', '/webrtc//whep', '/webrtc/mic/q3_red/whip', '/webrtc/ptt/other/whip', '/webrtc/ptt/op-a/../x/whip', '/webrtc/a/b/c/d/whep') { Assert-Case "media path refused $no" ($null -eq [VrhmTalkTlsProxy]::MapWebrtc('POST', $no)) }
 
     Write-Host 'TLS round trip'
     $stub = [powershell]::Create()
@@ -136,11 +138,12 @@ try {
     $g = Invoke-TlsRequest "GET /api/events HTTP/1.1`r`nHost: localhost`r`n`r`n"
     Assert-Case 'event stream passes as it comes' ($g -match 'data: 3' -and $script:TotalMs - $script:FirstByteMs -gt 350) "first=$($script:FirstByteMs) total=$($script:TotalMs)"
     $g = Invoke-TlsRequest "GET / HTTP/1.1`r`nHost: localhost`r`n`r`n"
-    Assert-Case 'root opens the Talk page' ($g -match '(?m)^Location: /vrhm_talk\.html')
+    Assert-Case 'root is the home page of the site, over HTTPS' ($g -match '^HTTP/1\.1 200' -and $g -match [regex]::Escape('GET|/|'))
     $g = Invoke-TlsRequest "GET /recordings.html HTTP/1.1`r`nHost: localhost`r`nAccept: text/html`r`n`r`n"
-    Assert-Case 'another page goes back to http' ($g -match [regex]::Escape("Location: http://localhost:$webPort/recordings.html")) $g
-    $g = Invoke-TlsRequest "POST /api/app-shutdown HTTP/1.1`r`nHost: localhost`r`nContent-Length: 0`r`n`r`n"
-    Assert-Case 'other routes refused' ($g -match '^HTTP/1\.1 403')
+    Assert-Case 'another page stays on HTTPS' ($g -match '^HTTP/1\.1 200' -and $g -match [regex]::Escape('GET|/recordings.html|')) $g
+    $big = 'x' * 1500000
+    $g = Invoke-TlsRequest ("POST /api/apps/upload HTTP/1.1`r`nHost: localhost`r`nContent-Length: {0}`r`n`r`n{1}" -f $big.Length, $big)
+    Assert-Case 'a large upload is streamed through' ($g -match '^HTTP/1\.1 200' -and $g.Length -gt 1500000) ("length " + $g.Length)
     $g = Invoke-TlsRequest "POST /api/voice/stop-all HTTP/1.1`r`nHost: localhost`r`nTransfer-Encoding: chunked`r`n`r`n0`r`n`r`n"
     Assert-Case 'chunked request refused' ($g -match '^HTTP/1\.1 411')
     $g = Invoke-TlsRequest "GET /api/version HTTP/1.1`r`nHost: evil/@x`r`n`r`n"

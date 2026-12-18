@@ -1,10 +1,11 @@
 # -----------------------------------------------------------------------------
 # https_talk.ps1
-# HTTPS access to the Talk page, IN PARALLEL of the plain HTTP web server (ADR-0052).
+# HTTPS access to the web UI, IN PARALLEL of the plain HTTP web server (ADR-0052, ADR-0057).
 #
 # Browsers only give the microphone to a "secure context" (HTTPS or localhost). Operators talk from
-# tablets and phones, so the Talk page - and only what it needs - is also served over HTTPS on its
-# own port (PTT.https_port). The HTTP web server, MediaMTX and every other page are unchanged.
+# tablets and phones, from the Talk page and from the capture pages, so the whole web UI is also served
+# over HTTPS on its own port (PTT.https_port), with the video (WHEP) signalling of MediaMTX under
+# /webrtc. The HTTP web server and MediaMTX are unchanged.
 #
 #   browser --TLS--> VrhmTalkTlsProxy (in the web server process) --HTTP--> 127.0.0.1:<web port>
 #                                                                 \-HTTP--> 127.0.0.1:<webrtc port>
@@ -12,8 +13,9 @@
 #
 # - A TcpListener + SslStream, not an http.sys binding: no machine certificate store, no netsh
 #   sslcert, so no administrator prompt at each certificate renewal. Only the firewall rule needs one.
-# - STRICT ALLOWLIST. A proxied request reaches the web server from 127.0.0.1, so anything that
-#   trusts loopback must never be reachable here. Extend Get-TalkHttpsAllowList with care.
+# - A proxied request reaches the web server from 127.0.0.1 with X-Forwarded-For / -Proto set by this
+#   front (a client's own copies are dropped). No route may trust a loopback caller without checking
+#   X-Forwarded-Proto: every page and route of the HTTP site is reachable here (ADR-0057).
 # - Certificates: a small local CA (20 years: the one a device trusts, once) plus a server certificate
 #   (800 days, replaced by itself), made on this PC when the application starts, stored under
 #   data\https (never shipped). Private keys are DPAPI-encrypted for the current Windows user. The CA
@@ -333,18 +335,14 @@ function Get-TalkHttpsAuthorityInfo {
 }
 
 # What the HTTPS port may reach on the web server: @{ Exact; Prefix } of "<METHOD> <path>" entries.
-# Everything else is refused (a page navigation is sent back to the HTTP site). Never add a route
-# that trusts a loopback caller, or one that changes something outside push to talk.
-# Example: (Get-TalkHttpsAllowList).Exact -contains 'GET /vrhm_talk.html'
+# Since ADR-0057 the whole web UI (any plain path, every method the site uses), as on the HTTP port:
+# the operators stay on HTTPS so the microphone works from any page. A route that trusts a loopback
+# caller must check X-Forwarded-Proto (the front sets it, and drops a client's own copy).
+# Example: (Get-TalkHttpsAllowList).Prefix -contains 'GET /'
 function Get-TalkHttpsAllowList {
     return @{
-        Exact  = @(
-            'GET /vrhm_talk.html', 'GET /favicon.ico', 'GET /api/version', 'GET /api/events',
-            'GET /api/headsets', 'GET /api/headsets-status',
-            # read-only polls of the top bar
-            'GET /api/kiosks', 'GET /api/vqa/status', 'GET /api/vqa/recommendation', 'GET /api/firewall/blocks'
-        )
-        Prefix = @('GET /assets/', 'GET /api/voice/', 'POST /api/voice/')
+        Exact  = @()
+        Prefix = @('GET /', 'POST /', 'PUT /', 'PATCH /', 'DELETE /')
     }
 }
 
@@ -522,16 +520,20 @@ public sealed class VrhmTalkTlsProxy
         return false;
     }
 
-    // /webrtc/ptt/op-<name>/whip[/<session>] and /webrtc/mic/<headset>/whep[/<session>] only.
+    // /webrtc/ptt/op-<name>/whip[/<session>] (operator voice) and /webrtc/<path>/whep[/<session>] (any stream:
+    // video of the captures, microphone of the headsets) only.
     public static string MapWebrtc(string method, string path)
     {
         if (!path.StartsWith("/webrtc/", StringComparison.Ordinal) || !IsPlainPath(path)) return null;
         if (!(method == "POST" || method == "PATCH" || method == "DELETE" || method == "OPTIONS")) return null;
-        string[] seg = path.Split('/');   // "", webrtc, ptt|mic, name, whip|whep, [session]
-        if (seg.Length < 5 || seg.Length > 6 || seg[3].Length == 0) return null;
-        bool talk = seg[2] == "ptt" && seg[3].StartsWith("op-", StringComparison.Ordinal) && seg[4] == "whip";
-        bool listen = seg[2] == "mic" && seg[4] == "whep";
-        return (talk || listen) ? path.Substring(7) : null;
+        string[] seg = path.Split('/');   // "", webrtc, <path segments>, whip|whep, [session]
+        int k = Array.IndexOf(seg, "whep");
+        if (k < 0) k = Array.IndexOf(seg, "whip");
+        if (k < 3 || k > 5 || seg.Length > k + 2) return null;
+        for (int i = 2; i < k; i++) if (seg[i].Length == 0) return null;
+        bool talk = seg[k] == "whip" && k == 4 && seg[2] == "ptt" && seg[3].StartsWith("op-", StringComparison.Ordinal);
+        bool watch = seg[k] == "whep";
+        return (talk || watch) ? path.Substring(7) : null;
     }
 
     static bool IsHop(string name)
@@ -575,7 +577,6 @@ public sealed class VrhmTalkTlsProxy
             {
                 int v;
                 if (bodyLen != 0 || !int.TryParse(val, System.Globalization.NumberStyles.None, null, out v)) { Reply(ssl, "400 Bad Request", "", "bad length"); return; }
-                if (v > MaxBodyBytes) { Reply(ssl, "413 Payload Too Large", "", "too large"); return; }
                 bodyLen = v;
                 continue;
             }
@@ -585,9 +586,6 @@ public sealed class VrhmTalkTlsProxy
         }
         string hostName = CleanHost(host);
         if (hostName == null) { Reply(ssl, "400 Bad Request", "", "bad host"); return; }
-
-        if (path == "/" && (method == "GET" || method == "HEAD"))
-        { Reply(ssl, "302 Found", "Location: /vrhm_talk.html\r\n", ""); return; }
 
         string mapped = webrtcPort > 0 ? MapWebrtc(method, path) : null;
         bool rtc = mapped != null;
@@ -600,10 +598,12 @@ public sealed class VrhmTalkTlsProxy
             return;
         }
 
-        byte[] body = new byte[bodyLen];
+        // A small body is read first; a large one (an upload) is streamed to the web server as it comes.
+        bool streamBody = bodyLen > MaxBodyBytes;
         int got = Math.Min(rest.Length, bodyLen);
+        byte[] body = new byte[streamBody ? got : bodyLen];
         Buffer.BlockCopy(rest, 0, body, 0, got);
-        while (got < bodyLen)
+        while (!streamBody && got < bodyLen)
         {
             int n = ssl.Read(body, got, bodyLen - got);
             if (n <= 0) return;
@@ -627,7 +627,20 @@ public sealed class VrhmTalkTlsProxy
             if (bodyLen > 0 || method == "POST" || method == "PATCH") sb.Append("Content-Length: ").Append(bodyLen).Append("\r\n");
             sb.Append("Connection: close\r\n\r\n");
             WriteText(us, sb.ToString());
-            if (bodyLen > 0) { us.Write(body, 0, bodyLen); us.Flush(); }
+            if (!streamBody && bodyLen > 0) { us.Write(body, 0, bodyLen); us.Flush(); }
+            if (streamBody)
+            {
+                if (got > 0) us.Write(body, 0, got);
+                byte[] chunk = new byte[65536];
+                while (got < bodyLen)
+                {
+                    int n = ssl.Read(chunk, 0, Math.Min(chunk.Length, bodyLen - got));
+                    if (n <= 0) return;
+                    us.Write(chunk, 0, n);
+                    got += n;
+                }
+                us.Flush();
+            }
 
             byte[] first;
             string rh = ReadHead(us, out first);
