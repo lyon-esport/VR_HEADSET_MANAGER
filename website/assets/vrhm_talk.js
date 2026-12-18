@@ -555,6 +555,7 @@
   // Several pages with the same operator name: each registers its pageId on every read, the server lists the live
   // pages oldest first and only the first one (the owner) answers key downs; the others show a warning banner.
   var REMOTE_MAX_AGE_MS = 5000;      // a key down older than this was not meant for now
+  var REMOTE_ONESHOT_MAX_AGE_MS = 15000; // join / leave / mute / mode: a state to reach, still worth applying late on a slow server
   var REMOTE_FIRST_READ_MS = 2000;   // first read after load: nothing older than this is replayed
   var REMOTE_LEASE_MS = 5000;        // held, and no heartbeat of the holdId for this long: release
   var REMOTE_LINK_LOST_MS = 7000;    // held, and every read failed for this long: release
@@ -585,7 +586,8 @@
       if (mine) { remote.holdId = ''; stopTalk(); }
       return;
     }
-    if (cmd.ageMs > REMOTE_MAX_AGE_MS) return;
+    var oneShot = /^(join|leave|mute|unmute|phone|walkie)$/.test(cmd.action);
+    if (cmd.ageMs > (oneShot ? REMOTE_ONESHOT_MAX_AGE_MS : REMOTE_MAX_AGE_MS)) return;
     if (!remoteIsOwner()) return;                     // another page with this operator name answers
     var tg = cmd.target || {};
     // One-shot commands (Stream Deck): join / leave a place, mute / unmute, call mode.
