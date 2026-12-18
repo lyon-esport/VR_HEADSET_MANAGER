@@ -837,6 +837,16 @@ if (-not $listener) {
     }
 }
 
+# ---- remote one-shot commands and page state ----
+$rj = Send-VoiceRemotePtt -Operator 'deck' -Action join -HoldId 'join-12345678' -TargetType group -TargetId 1
+$rm = Send-VoiceRemotePtt -Operator 'deck' -Action mute -HoldId 'mute-12345678'
+$rq = Get-VoiceRemotePtt -Operator 'deck'
+Assert-Case 'remote: join and mute are queued in order' ($rj.Ok -and $rm.Ok -and (@($rq.Commands | ForEach-Object { $_.Action }) -join ',') -eq 'join,mute') (@($rq.Commands | ForEach-Object { $_.Action }) -join ',')
+Assert-Case 'remote: join keeps its target' (@($rq.Commands)[0].TargetType -eq 'group' -and @($rq.Commands)[0].TargetId -eq 1)
+$ps = Get-VoiceRemotePtt -Operator 'deck' -PageState ([PSCustomObject]@{ joined = [PSCustomObject]@{ type = 'group'; id = 1 }; muted = $true; mode = 'phone'; talking = $false })
+Assert-Case 'page state: reported state is read back' ($ps.State -and $ps.State.joined.type -eq 'group' -and $ps.State.joined.id -eq 1 -and $ps.State.muted -and $ps.State.mode -eq 'phone')
+Assert-Case 'page state: none for another operator' ($null -eq (Get-VoiceRemotePtt -Operator 'nobody').State)
+Assert-Case 'page state: unchanged state is not rewritten' (-not (Set-VoicePageState -Path (ConvertTo-VoiceOperatorPath -Operator 'deck') -State @{ joined = @{ type = 'group'; id = 1 }; muted = $true; mode = 'phone'; talking = $false }))
 # ---- sounds (pure parts) ----
 Assert-Case 'sound format: ID3 is mp3' ((Get-VoiceSoundFormat -Head ([byte[]](0x49,0x44,0x33,4,0,0,0,0,0,0,0,0))) -eq 'mp3')
 Assert-Case 'sound format: RIFF WAVE is wav' ((Get-VoiceSoundFormat -Head ([System.Text.Encoding]::ASCII.GetBytes('RIFF1234WAVE'))) -eq 'wav')

@@ -376,7 +376,7 @@ function Invoke-RouteVoiceRemotePttPost {
             if ($null -ne $json.target.id) { [void][int]::TryParse([string]$json.target.id, [ref]$tid) }
         }
         $targetBad = ($type -ne '') -and ($type -notin @('headset', 'group', 'all') -or ($type -ne 'all' -and $tid -le 0))
-        if ($null -eq $op -or $op -eq '' -or $action -notin @('down', 'up', 'hold') -or $holdId -notmatch '^[A-Za-z0-9-]{8,64}\z' -or $targetBad -or ($action -eq 'down' -and $type -eq '')) {
+        if ($null -eq $op -or $op -eq '' -or $action -notin $script:VoiceRemoteActions -or $holdId -notmatch '^[A-Za-z0-9-]{8,64}\z' -or $targetBad -or ($action -in @('down', 'join') -and $type -eq '')) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = "operator (1 to 64 characters), action 'down', 'hold' or 'up', holdId (8-64 letters, digits, dashes) and, for down, target {type: headset|group|all, id} required" } -StatusCode 400
             return
         }
@@ -415,7 +415,10 @@ function Invoke-RouteVoiceRemotePttGet {
         $after = [long]0
         $afterText = [string]$request.QueryString['after']
         if ($afterText) { [void][long]::TryParse($afterText, [ref]$after) }
-        $r = Get-VoiceRemotePtt -Operator $op -AfterSeq $after -PageId ([string]$request.QueryString['pageId'])
+        $state = $null
+        $stateText = [string]$request.QueryString['state']
+        if ($stateText -and $stateText.Length -le 300) { try { $state = $stateText | ConvertFrom-Json } catch { $state = $null } }
+        $r = Get-VoiceRemotePtt -Operator $op -AfterSeq $after -PageId ([string]$request.QueryString['pageId']) -PageState $state
         if (-not $r.Ok) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'queue unreadable' } -StatusCode 500
             return
@@ -423,7 +426,7 @@ function Invoke-RouteVoiceRemotePttGet {
         $cmds = @(@($r.Commands) | ForEach-Object {
             [ordered]@{ seq = [long]$_.Seq; action = [string]$_.Action; holdId = [string]$_.HoldId; target = [ordered]@{ type = [string]$_.TargetType; id = [int]$_.TargetId; announce = [bool]$_.Announce }; ageMs = [int]$_.AgeMs }
         })
-        Send-JsonResponse -Response $response -Body @{ ok = $true; seq = [long]$r.Seq; path = [string]$r.Path; pages = @($r.Pages); commands = $cmds } -Depth 5
+        Send-JsonResponse -Response $response -Body @{ ok = $true; seq = [long]$r.Seq; path = [string]$r.Path; pages = @($r.Pages); commands = $cmds; state = $r.State } -Depth 5
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally {

@@ -68,8 +68,8 @@ Globals: `$global:PTT_<key>`. The settings are on the configuration page (accord
 | `POST /api/voice/groups/member` | fast | `{groupId, headsetId, action: 'add'\|'remove'}` (drag and drop). |
 | `POST /api/voice/ptt/start` | priority | `{operator, target:{type:'headset'\|'group'\|'all', id, announce?}}` -> `{ok, path, error, results:[{headsetId,name,ok,error,ms}]}`. 409 when disabled. |
 | `POST /api/voice/ptt/stop` | priority | `{operator, target?:{type,id}}` (idempotent; with no recorded session the stop is still sent to the target, else to all headsets). |
-| `POST /api/voice/remote-ptt` | priority | `{operator, action:'down'\|'hold'\|'up', holdId, target:{type,id}}` (target required for `down`; holdId 8-64 letters, digits, dashes) -> `{ok, seq, path, error}`. Remote key (Stream Deck): queues the command for the Talk page of that operator, see *Stream Deck*. 409 when disabled (`down` only). |
-| `GET /api/voice/remote-ptt?operator=&after=&pageId=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}]}`: the queued remote commands of that operator and the live Talk pages (read by the Talk page); 500 when the queue cannot be read. |
+| `POST /api/voice/remote-ptt` | priority | `{operator, action, holdId, target:{type,id,announce?}}` -> `{ok, seq, path, error}`. Remote control of the Talk page open under that operator name (Stream Deck), see *Remote control API*. `action`: `down` / `hold` / `up` (held talk), or the one-shot `join`, `leave`, `mute`, `unmute`, `phone`, `walkie`. `target` required for `down` and `join`; holdId 8-64 letters, digits, dashes (any unique id for a one-shot). 409 when disabled (`down`, `join`). |
+| `GET /api/voice/remote-ptt?operator=&after=&pageId=&state=` | priority | -> `{ok, seq, path, pages:[id], commands:[{seq, action, holdId, target:{type,id}, ageMs}], state}`: the queued remote commands of that operator, the live Talk pages, and `state` = what the owner page does (`{joined:{type,id}\|null, muted, mode:'phone'\|'walkie', talking, at}`, null when no page reported in 30 s). The owner page sends its own `state` (JSON) with this poll; a remote reads it with only `operator`. 500 when the queue cannot be read. |
 | `POST /api/voice/stop-all` | priority | Emergency stop: talk sessions, PC microphone pushes and listens. |
 | `POST /api/voice/listen` | slow | `{headsetId, on}` -> `{ok, listening, micPath, recordFile, error}`. With `on: false, ifUnused: true` the listen goes on when another page still plays it. |
 | `POST /api/voice/enabled` | slow | `{headsetId, enabled}`: push to talk on / off for one headset. Answers `{ok, enabled, applied, error}`; `applied` = the headset took it now, otherwise it is sent when the headset reports. |
@@ -244,6 +244,27 @@ Short sounds the players hear: before an **Announce**, when a **conference start
 * Uploaded: `custom:<id>`. MP3, WAV, OGG, FLAC or M4A, at most 3 MB, recognised by its first bytes (`Get-VoiceSoundFormat`), converted to 48 kHz mono WAV, cut at 8 s, loudness evened out (`loudnorm`). Stored on this PC in `data\voice_sounds` (git-ignored, never committed). Deleting one puts a choice that used it back to its default. Only upload sounds you have the right to play.
 
 How it plays (`Send-VoiceSound`): an ffmpeg push of the WAV, paced by `arealtime`, with 1 s of silence in front so the headset is connected before the sound starts, to the operator path of the operator *VRHM sounds*, then `/voice/play` without the chime and with `maxSec`: the headset and the push end by themselves; the session leaves the state when its `until` passes. Conference start: after the mixer started. Conference stop: before the mixer stops. Announce: the Talk page asks `POST /api/voice/sound`, shows *Announcement sound...*, plays the same sound locally, and opens the microphone once it ended; a release meanwhile cancels the talk. A Talk page that joined the conference plays the start and end sounds locally (`GET /api/voice/sound-file`).
+
+## Remote control API
+
+Everything an operator does on the Talk page can be driven over HTTP for the Talk page open under that operator name (one page per name; with several, the oldest answers). The page must be open with the microphone allowed. The commands are queued in app_kv `voice_remote_ptt` and applied by the page within about a second.
+
+| What | Request (`POST /api/voice/remote-ptt`) |
+|---|---|
+| Join a place (phone mode: microphone open; walkie: hear only) | `{"operator":"Manu","action":"join","holdId":"deck-0001-join","target":{"type":"group","id":1}}` (`type` `all` with `id` 0, `group`, or `headset` with the headset id) |
+| Leave it | `{"operator":"Manu","action":"leave","holdId":"deck-0002-leave"}` |
+| Mute / unmute (phone mode, while joined) | `{"operator":"Manu","action":"mute","holdId":"deck-0003-mute"}` / `"action":"unmute"` |
+| Call mode | `{"operator":"Manu","action":"phone","holdId":"deck-0004-mode"}` / `"action":"walkie"` |
+| Hold to talk (key down, then a heartbeat every 2 s, then up) | `{"operator":"Manu","action":"down","holdId":"deck-k1-8f3a2c","target":{"type":"headset","id":10}}`, `{"operator":"Manu","action":"hold","holdId":"deck-k1-8f3a2c"}`, `{"operator":"Manu","action":"up","holdId":"deck-k1-8f3a2c"}` |
+| Announcement (held) | as hold to talk with `"target":{"type":"all","id":0,"announce":true}` |
+
+Answer: `{"ok":true,"seq":1797554300123,"path":"ptt/op-manu","error":""}`; 409 `{"ok":false,"disabled":true,...}` when push to talk is disabled (`down`, `join`); 400 on bad input.
+
+What the page does now: `GET /api/voice/remote-ptt?operator=Manu` ->
+`{"ok":true,"path":"ptt/op-manu","pages":["k1abc"],"commands":[],"state":{"joined":{"type":"group","id":1},"muted":false,"mode":"phone","talking":true,"at":"2026-12-18T01:40:02Z"},"seq":1797554300123}`
+(`state` null = no Talk page open under that name). Who talks and who is heard: `GET /api/voice/state`. Without a Talk page (no microphone in the browser), `POST /api/voice/ptt/start` / `stop` with a PC push (console) and `POST /api/voice/listen` remain.
+
+Backend: `Send-VoiceRemotePtt` (queue), `Get-VoiceRemotePtt` (read, with `-PageState`), `Get-VoicePageState` / `Set-VoicePageState`.
 
 ## Join, mute, hold to talk
 

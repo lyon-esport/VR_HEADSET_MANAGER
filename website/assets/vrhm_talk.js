@@ -585,9 +585,18 @@
       if (mine) { remote.holdId = ''; stopTalk(); }
       return;
     }
-    if (cmd.action !== 'down' || cmd.ageMs > REMOTE_MAX_AGE_MS) return;
+    if (cmd.ageMs > REMOTE_MAX_AGE_MS) return;
     if (!remoteIsOwner()) return;                     // another page with this operator name answers
     var tg = cmd.target || {};
+    // One-shot commands (Stream Deck): join / leave a place, mute / unmute, call mode.
+    if (cmd.action === 'join') {
+      if (tg.type === 'all' || tg.type === 'group' || tg.type === 'headset') join({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0) });
+      return;
+    }
+    if (cmd.action === 'leave') { leave(); return; }
+    if (cmd.action === 'mute' || cmd.action === 'unmute') { if (joined && joined.muted !== (cmd.action === 'mute')) toggleMute(); return; }
+    if (cmd.action === 'phone' || cmd.action === 'walkie') { window.CallMode.set(cmd.action); return; }
+    if (cmd.action !== 'down') return;
     if (tg.type !== 'all' && tg.type !== 'group' && tg.type !== 'headset') return;
     if (talk && talk.source !== 'remote') return;     // a local press wins
     startTalk({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0), announce: !!tg.announce }, 'remote');
@@ -611,6 +620,8 @@
     remote.lastStart = Date.now();
     var first = remote.seq === null;
     var q = '/api/voice/remote-ptt?operator=' + encodeURIComponent(opName) + '&pageId=' + pageId + (first ? '' : '&after=' + remote.seq);
+    // The owner page reports what it does, for a remote (Stream Deck) to show it.
+    if (!first && remoteIsOwner()) q += '&state=' + encodeURIComponent(JSON.stringify({ joined: joined ? { type: joined.target.type, id: joined.target.id || 0 } : null, muted: !!(joined && joined.muted), mode: phone() ? 'phone' : 'walkie', talking: !!talk }));
     return api('GET', q, undefined, 3000).then(function (r) {
       var d = r.data || {};
       if (!r.ok || d.ok === false) throw new Error('remote');

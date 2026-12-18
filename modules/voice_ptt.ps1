@@ -31,6 +31,8 @@ $script:VoiceMicPathPrefix       = 'mic/'          # mediamtx path of a headset 
 $script:VoicePttMaxTalkSec       = 600             # an operator entry older than this is stale (10 min)
 $script:VoiceOperatorSafetyNetSec = 660            # operator entry this old is dropped by maintenance (and its headsets stopped): the Companion ends a talk by itself after maxTalkSec (600 s)
 $script:VoiceRemoteKey           = 'voice_remote_ptt'   # app_kv key of the remote key down / up queue
+$script:VoicePageStateKey        = 'voice_page_state'   # app_kv key: what the owner Talk page of each operator is doing (joined, muted, mode)
+$script:VoiceRemoteActions       = @('down', 'up', 'hold', 'join', 'leave', 'mute', 'unmute', 'phone', 'walkie')
 $script:VoiceRemoteKeep          = 32              # remote commands kept per operator path
 $script:VoiceRemoteMaxAgeSec     = 30              # a remote command older than this is dropped
 $script:VoiceRemotePageTtlSec     = 10              # a Talk page not seen for this long no longer counts for its operator
@@ -1558,6 +1560,49 @@ function Read-VoiceRemoteDoc {
     return $doc
 }
 
+# What the owner Talk page of an operator path is doing, as it last reported: @{ joined = @{type;id} or `$null; muted;
+# mode = phone|walkie; talking; at }, or `$null when no page reported in the last 30 s. Example: Get-VoicePageState -Path 'ptt/op-manu'
+function Get-VoicePageState {
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $doc = Get-DbKeyValue -Key $script:VoicePageStateKey
+        if (-not $doc -or -not $doc.PSObject.Properties[$Path]) { return $null }
+        $s = $doc.$Path
+        if ((Get-VoiceAgeSec -Stamp ([string]$s.at)) -gt 30) { return $null }
+        $j = $null
+        if ($s.joined -and [string]$s.joined.type -in @('headset', 'group', 'all')) { $j = [ordered]@{ type = [string]$s.joined.type; id = [int]$s.joined.id } }
+        return [ordered]@{ joined = $j; muted = [bool]$s.muted; mode = $(if ([string]$s.mode -eq 'phone') { 'phone' } else { 'walkie' }); talking = [bool]$s.talking; at = [string]$s.at }
+    } catch { return $null }
+}
+
+# Records the state the owner Talk page of an operator path reports with its remote poll (-State: object with
+# joined {type,id} or null, muted, mode, talking). Written when it changed, else at most every 10 s. Returns `$true when
+# written. Example: Set-VoicePageState -Path 'ptt/op-manu' -State @{ joined = @{ type = 'group'; id = 1 }; muted = `$false; mode = 'phone' }
+function Set-VoicePageState {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$State)
+    try {
+        $j = $null
+        if ($State.joined -and [string]$State.joined.type -in @('headset', 'group', 'all')) { $j = [ordered]@{ type = [string]$State.joined.type; id = [int]$State.joined.id } }
+        $new = [ordered]@{ joined = $j; muted = [bool]$State.muted; mode = $(if ([string]$State.mode -eq 'phone') { 'phone' } else { 'walkie' }); talking = [bool]$State.talking }
+        $sig = ($new | ConvertTo-Json -Compress -Depth 3)
+        $old = Get-VoicePageState -Path $Path
+        if ($old) {
+            $oldSig = ([ordered]@{ joined = $old.joined; muted = $old.muted; mode = $old.mode; talking = $old.talking } | ConvertTo-Json -Compress -Depth 3)
+            if ($oldSig -eq $sig -and (Get-VoiceAgeSec -Stamp $old.at) -lt 10) { return $false }
+        }
+        $new.at = Get-VoiceNowText
+        $pagePath = $Path; $pageNew = $new
+        Invoke-DbTransaction -Script {
+            $doc = @{}
+            $raw = Get-DbKeyValue -Key $script:VoicePageStateKey
+            if ($raw) { foreach ($p in $raw.PSObject.Properties) { if ((Get-VoiceAgeSec -Stamp ([string]$p.Value.at)) -le 300) { $doc[$p.Name] = $p.Value } } }
+            $doc[$pagePath] = $pageNew
+            Set-DbKeyValue -Key $script:VoicePageStateKey -Value $doc -Depth 5
+        } | Out-Null
+        return $true
+    } catch { Write-Log ("Set-VoicePageState failed: {0}" -f $_.Exception.Message) -Level WARNING; return $false }
+}
+
 # Writes the remote document. Internal. Example: Save-VoiceRemoteDoc -Doc $doc
 function Save-VoiceRemoteDoc {
     param([Parameter(Mandatory)][hashtable]$Doc)
@@ -1566,14 +1611,15 @@ function Save-VoiceRemoteDoc {
 
 # Queues a remote command for the Talk page open under an operator name. -Action down starts
 # (needs -TargetType/-TargetId, refused while push to talk is disabled), hold is the heartbeat of
-# a held key, up ends it (always queued). -HoldId (8 to 64 letters, digits or dashes) identifies
+# a held key, up ends it (always queued). One-shot commands: join (a target, refused while disabled) /
+# leave the place of the page, mute / unmute its microphone in a phone call, phone / walkie = call mode. -HoldId (8 to 64 letters, digits or dashes) identifies
 # the key press. -Announce: the talk is an announcement (only this operator is heard).
 # Returns @{ Ok; Disabled; Seq; Path; Error }.
 # Example: Send-VoiceRemotePtt -Operator 'manu' -Action down -HoldId 'k1-abcdef12' -TargetType group -TargetId 2
 function Send-VoiceRemotePtt {
     param(
         [string]$Operator = '',
-        [Parameter(Mandatory)][ValidateSet('down', 'up', 'hold')][string]$Action,
+        [Parameter(Mandatory)][ValidateSet('down', 'up', 'hold', 'join', 'leave', 'mute', 'unmute', 'phone', 'walkie')][string]$Action,
         [string]$HoldId = '',
         [ValidateSet('headset', 'group', 'all')][string]$TargetType = 'all',
         [int]$TargetId = 0,
@@ -1586,7 +1632,7 @@ function Send-VoiceRemotePtt {
     if ($HoldId -notmatch '^[A-Za-z0-9-]{8,64}\z') {
         return @{ Ok = $false; Disabled = $false; Seq = 0; Path = $path; Error = 'holdId (8 to 64 letters, digits or dashes) required' }
     }
-    if ($Action -eq 'down' -and -not [bool](Get-VoiceSetting -Name 'enabled')) {
+    if ($Action -in @('down', 'join') -and -not [bool](Get-VoiceSetting -Name 'enabled')) {
         return @{ Ok = $false; Disabled = $true; Seq = 0; Path = $path; Error = (Get-VoiceText -Key 'Disabled' -Fallback 'Push to talk is disabled in the configuration.') }
     }
     try {
@@ -1604,7 +1650,7 @@ function Send-VoiceRemotePtt {
             $newSeq = [Math]::Max($doc.Seq + 1, $nowMs)
             $doc.Cmds.Add([ordered]@{ seq = $newSeq; path = $remotePath; action = $remoteAction; holdId = $remoteHold; targetType = $remoteType; targetId = $remoteId; announce = $remoteAnnounce; atMs = $nowMs })
             # Per operator cap: heartbeats go first, then key downs, an 'up' only when nothing else is left.
-            foreach ($victim in @('hold', 'down', 'up')) {
+            foreach ($victim in @('hold', 'down', 'phone', 'walkie', 'mute', 'unmute', 'join', 'leave', 'up')) {
                 while (@($doc.Cmds | Where-Object { $_.path -eq $remotePath }).Count -gt $remoteKeep) {
                     $idx = -1
                     for ($i = 0; $i -lt $doc.Cmds.Count; $i++) { if ($doc.Cmds[$i].path -eq $remotePath -and $doc.Cmds[$i].action -eq $victim) { $idx = $i; break } }
@@ -1632,9 +1678,11 @@ function Send-VoiceRemotePtt {
 # of ANY operator. Ok is $false (and Error set) when the queue could not be read; never throws.
 # Example: Get-VoiceRemotePtt -Operator 'manu' -AfterSeq 1765700000000 -PageId 'k1abc'
 function Get-VoiceRemotePtt {
-    param([string]$Operator = '', [long]$AfterSeq = 0, [string]$PageId = '')
+    param([string]$Operator = '', [long]$AfterSeq = 0, [string]$PageId = '', $PageState = $null)
     $path = ConvertTo-VoiceOperatorPath -Operator $Operator
-    $result = @{ Ok = $true; Error = ''; Seq = [long]0; Path = $path; Pages = @(); Commands = @() }
+    $result = @{ Ok = $true; Error = ''; Seq = [long]0; Path = $path; Pages = @(); Commands = @(); State = $null }
+    if ($PageState) { [void](Set-VoicePageState -Path $path -State $PageState) }
+    $result.State = Get-VoicePageState -Path $path
     try {
         $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         $doc = Read-VoiceRemoteDoc -NowMs $nowMs
