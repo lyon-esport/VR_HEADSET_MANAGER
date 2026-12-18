@@ -1222,8 +1222,6 @@
           desc: 'A quiet headset microphone is turned up on the PC (up to +20 dB) for Listen, conferences and the answers of the Talk button, so every player is heard at about the same level. Paused while a sound loop is seen.' },
         { path: 'PTT.conference_max_speakers', label: 'Voices at the same time in a conference', type: 'number', min: 1, max: 8,
           desc: 'In a conference only the loudest players are heard at the same moment, so a big team stays understandable. Applies to the next conference.' },
-        { path: 'PTT.answer_tail_sec', label: 'Hear the answer after a talk', type: 'number', min: 0, max: 60, unit: 's',
-          desc: 'The Talk button of the capture pages works both ways: you hear the player while you talk, and until the player has been quiet for this many seconds after you release it.' },
         { path: 'PTT.headset_mic_source', label: 'Headset microphone source', type: 'select', options: ['auto','companion','scrcpy'],
           desc: 'How the player voice reaches the PC. auto: the VRHM Companion app sends it (shorter delay), and scrcpy takes over when the app is missing, too old or gets no sound. companion or scrcpy: only that one.' },
         { path: 'PTT.latch_mode', label: 'Start in phone call mode', type: 'boolean',

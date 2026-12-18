@@ -200,7 +200,31 @@
     .tile.speaking { border-color: var(--success); box-shadow: 0 0 0 2px var(--success); }
     .ptt.announce { border-color: var(--danger); min-height: 52px; }
     .banner.announce { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 800; font-size: 16px; text-align: center; }
-    .scoped .global .conf-switch { display: none; }
+    .scoped .global .conf-btn, .scoped .global [data-sess] { display: none; }
+    /* ---- one place: Join / Leave, Mute or Hold to talk, Start / Stop conference ---- */
+    .sess { display: flex; flex-direction: column; gap: 6px; }
+    .sess-all { max-width: 520px; }
+    .sess-row { display: flex; gap: 6px; }
+    .sess-row > button { flex: 1; min-width: 0; }
+    .join, .mute, .conf-btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; padding: 6px 10px; border-radius: 10px; border: 2px solid var(--accent); background: var(--accent); color: #fff; font-weight: 800; font-size: 15px; }
+    .join::before { content: ''; flex: none; width: 1.3em; height: 1.3em; background: currentColor; -webkit-mask: var(--phone) center / contain no-repeat; mask: var(--phone) center / contain no-repeat; }
+    .join.leave { background: var(--bg2); color: var(--danger); border-color: var(--danger); }
+    .join.leave::before { -webkit-mask-image: var(--hangup); mask-image: var(--hangup); }
+    .mute { background: var(--bg3); color: var(--text); border-color: var(--border); }
+    .mute::before { content: '\1F3A4'; }
+    .mute.on { background: rgba(239,68,68,0.15); color: var(--danger); border-color: var(--danger); }
+    .mute.on::before { content: '\1F507'; }
+    .ptt.hold { min-height: 52px; background: #15803d; border-color: #15803d; color: #fff; }
+    .ptt.hold.talking { background: var(--talk); border-color: var(--talk); }
+    .conf-btn { min-height: 40px; font-size: 13px; background: var(--bg3); color: var(--text); border-color: var(--border); }
+    .conf-btn:not(.on)::before { content: '\25B6'; color: var(--success); }
+    .conf-btn.on::before { content: '\25A0'; }
+    .join:disabled, .conf-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .join.mini, .mute.mini, .ptt.hold.mini { min-height: 44px; font-size: 13px; }
+    .sess .conf-text { padding: 4px 8px; border-radius: 6px; background: var(--bg3); white-space: normal; }
+    .sess .conf-text.running { background: rgba(34,197,94,0.12); }
+    .sess .conf-text.me { color: var(--success); font-weight: 700; }
+    .tile-actions .sess { flex: 1; }
     /* An operator in a group uses that group only; the other places just show who is there. */
     .scoped .pool, .scoped .pool-title, .scoped #btn-newgroup, .scoped .del, .scoped [data-menu], .scoped .global-actions, .scoped .block.other > :not(.block-head):not(.ops) { display: none; }
     .scoped .gname, .scoped .block-head input[type=color], .scoped .grip { pointer-events: none; }
@@ -337,10 +361,8 @@
     <section class="global" data-drop="global" data-gid="0" aria-label="Global">
       <h2 data-t="GlobalTitle">Global</h2>
       <div class="ops"><span class="ops-label" data-t="OperatorsTitle">Operators</span><div class="ops-list" data-ops="0"></div></div>
-      <div id="conf-all"></div>
+      <div class="sess sess-all" data-sess data-type="all" data-id="0"></div>
       <div class="global-actions">
-    <button class="ptt ptt-all" id="ptt-all" type="button" data-target="all" aria-pressed="false" data-t="PttAll">Talk to ALL headsets</button>
-    <button class="listen listen-target listen-all" type="button" data-listen-target="all" data-listen-id="0" aria-pressed="false"><span data-ltext>Listen to ALL headsets</span></button>
     <button class="ptt announce" type="button" data-target="all" data-announce="1" aria-pressed="false">Announce</button>
       </div>
     </section>
