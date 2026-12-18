@@ -51,6 +51,12 @@ export type VoiceOperator = {
 };
 export type VoiceState = { enabled: boolean; operators: VoiceOperator[]; maxTalkSec: number };
 export type VoiceGroup = { id: number; name: string; headsetIds: number[] };
+/** A Talk page known to the server (GET /api/voice/state registry). */
+export type VoiceRegistryEntry = { device: string; name: string; path: string; connected: boolean; active: boolean };
+/** What the Talk page of this computer's operator does (GET /api/voice/remote-ptt state); null = no page reported in 30 s. */
+export type TalkPageState = { joined: { type: string; id: number } | null; muted: boolean; mode: "phone" | "walkie"; talking: boolean } | null;
+/** Target of the Sound manager page: the selected headset, a voice group or all. */
+export type TalkTarget = { type: "headset" | "group" | "all"; id: number };
 
 /** Values read from /api/headset-settings (slow, ADB), cached per headset id. */
 export type HeadsetLevels = { soundLevel?: number; brightness?: number; at: number; raw?: any };
@@ -156,6 +162,24 @@ class Store extends EventEmitter {
 	voiceGroups: VoiceGroup[] = [];
 	/** latchMode of the VRHM push to talk settings (default mode of a key set to "default"). */
 	voiceLatch = false;
+	/** PTT.min_voice_volume_pct (GET /api/voice/config settings.minVoiceVolumePct). */
+	minVoicePct: number | undefined;
+	/** Talk pages known to the server (connected = polling now). */
+	voiceRegistry: VoiceRegistryEntry[] = [];
+	/**
+	 * Operator name of THIS computer: the Talk page open on it (GET /api/voice/my-operator, matched by
+	 * the caller's address). Without that route: the only connected Talk page, else ''.
+	 */
+	operator = "";
+	/** State of the Talk page of `operator` (joined place, muted, call mode), null when no page reported. */
+	talkPage: TalkPageState = null;
+	/** Target of the Sound manager page (the selected headset when the page opens). */
+	talkTarget: TalkTarget = { type: "headset", id: 0 };
+	/** Index in voiceGroups of the group shown on the GROUP key of the Sound manager page. */
+	groupIndex = 0;
+	private myOperatorRoute = true;
+	private talkAt = 0;
+	private talkJson = "";
 	private voiceIds = new Set<string>();
 	private voiceTimer: NodeJS.Timeout | undefined;
 	private voiceGroupsAt = 0;
@@ -183,8 +207,11 @@ class Store extends EventEmitter {
 			}
 			if (Date.now() - this.voiceConfigAt > 60000) {
 				this.voiceConfigAt = Date.now();
-				const c = await get<any>("/api/voice/config", 4000);
-				if (c.ok && c.data?.settings) this.voiceLatch = !!c.data.settings.latchMode;
+				if (await this.fetchVoiceConfig()) changed = true;
+			}
+			if (Date.now() - this.talkAt > 1500) {
+				this.talkAt = Date.now();
+				if (await this.fetchTalkPage()) changed = true;
 			}
 		}
 		if (changed) {
@@ -213,6 +240,15 @@ class Store extends EventEmitter {
 			elapsedSec: Number(o.elapsedSec ?? 0),
 		}));
 		this.voice = { enabled: r.data.enabled !== false, operators: ops, maxTalkSec: Number(r.data.maxTalkSec ?? 600) };
+		if (Array.isArray(r.data.registry)) {
+			this.voiceRegistry = r.data.registry.map((e: any) => ({
+				device: String(e.device ?? ""),
+				name: String(e.name ?? ""),
+				path: String(e.path ?? ""),
+				connected: e.connected === true,
+				active: e.active === true,
+			}));
+		}
 		this.voiceJson = JSON.stringify(ops.map((o) => [o.path, o.targetType, o.targetId, o.headsetIds, o.announce])) + this.voice.enabled;
 		return this.voice;
 	}
@@ -229,6 +265,84 @@ class Store extends EventEmitter {
 		const changed = JSON.stringify(next) !== JSON.stringify(this.voiceGroups);
 		this.voiceGroups = next;
 		return changed;
+	}
+
+	/** Reads /api/voice/config (latch mode, minimum voice volume). Returns true when something changed. */
+	async fetchVoiceConfig(): Promise<boolean> {
+		const c = await get<any>("/api/voice/config", 4000);
+		if (!c.ok || !c.data?.settings) return false;
+		const s = c.data.settings;
+		const min = Number(s.minVoiceVolumePct);
+		const next = Number.isFinite(min) ? min : undefined;
+		const changed = next !== this.minVoicePct || !!s.latchMode !== this.voiceLatch;
+		this.voiceLatch = !!s.latchMode;
+		this.minVoicePct = next;
+		return changed;
+	}
+
+	/** Finds the operator of this computer, then reads what its Talk page does. Returns true when something changed. */
+	async fetchTalkPage(): Promise<boolean> {
+		let op = "";
+		if (this.myOperatorRoute) {
+			const r = await get<any>("/api/voice/my-operator", 3000);
+			if (r.status === 404) this.myOperatorRoute = false;
+			else if (r.ok && r.data) op = String(r.data.operator ?? "").trim();
+		}
+		if (!this.myOperatorRoute) {
+			// Older server: only one connected Talk page can be told apart.
+			const live = this.voiceRegistry.filter((e) => e.connected && e.name);
+			const names = [...new Set(live.map((e) => e.path))];
+			if (names.length === 1) op = live[0].name;
+		}
+		let page: TalkPageState = null;
+		if (op) {
+			const r = await get<any>(`/api/voice/remote-ptt?operator=${encodeURIComponent(op)}`, 3000);
+			const s = r.ok ? r.data?.state : null;
+			if (s && typeof s === "object") {
+				const j = s.joined && typeof s.joined === "object" ? { type: String(s.joined.type ?? ""), id: Number(s.joined.id ?? 0) } : null;
+				page = { joined: j, muted: s.muted === true, mode: s.mode === "phone" ? "phone" : "walkie", talking: s.talking === true };
+			}
+		}
+		const json = JSON.stringify([op, page]);
+		const changed = json !== this.talkJson;
+		this.talkJson = json;
+		this.operator = op;
+		this.talkPage = page;
+		return changed;
+	}
+
+	/** Reads the Talk page state again a moment after a command (the page reports on its next poll). */
+	refreshTalkSoon(): void {
+		for (const ms of [700, 1600, 3000]) {
+			setTimeout(async () => {
+				if (await this.fetchTalkPage()) this.emit("change");
+			}, ms);
+		}
+	}
+
+	/** Target of the Sound manager page, with the selected headset filled in. */
+	currentTarget(): TalkTarget {
+		const t = this.talkTarget;
+		if (t.type === "headset") return { type: "headset", id: t.id > 0 ? t.id : this.selectedId };
+		return t;
+	}
+
+	/** Headset id of member number `slot` (1-based) of the current target: the group members, or every headset for all. 0 when none. */
+	memberId(slot: number): number {
+		if (!Number.isFinite(slot) || slot < 1) return 0;
+		const t = this.currentTarget();
+		let ids: number[];
+		if (t.type === "group") ids = this.voiceGroups.find((g) => g.id === t.id)?.headsetIds ?? [];
+		else if (t.type === "all") ids = this.headsets.map((h) => h.ID);
+		else return 0;
+		return ids[slot - 1] ?? 0;
+	}
+
+	/** Name shown for a talk target. */
+	targetName(t: TalkTarget): string {
+		if (t.type === "all") return "ALL";
+		if (t.type === "group") return this.voiceGroups.find((g) => g.id === t.id)?.name ?? `Group ${t.id}`;
+		return this.headsetById(t.id)?.Name ?? (t.id > 0 ? `#${t.id}` : "NO HEADSET");
 	}
 
 	headsetById(id: number): Headset | undefined {

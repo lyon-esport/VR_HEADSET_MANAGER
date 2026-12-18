@@ -26,6 +26,7 @@ export type Command =
 	| "eye"
 	| "settings"
 	| "size"
+	| "sound"
 	| "reboot"
 	| "shutdown";
 
@@ -55,7 +56,7 @@ export class CommandAction extends VrhmAction<Settings> {
 
 	protected override appeared(k: KeyCtx<Settings>): void {
 		const c = this.cmd(k);
-		if (["volup", "voldown", "brightup", "brightdown"].includes(c)) {
+		if (["volup", "voldown", "brightup", "brightdown", "sound"].includes(c)) {
 			const h = this.target(k);
 			if (h) void store.loadLevels(h);
 		}
@@ -127,6 +128,9 @@ export class CommandAction extends VrhmAction<Settings> {
 			case "settings":
 				f = { bg: C.idle, top: name, icon: ICONS.gear, main: "SETTINGS" };
 				break;
+			case "sound":
+				f = { bg: C.live, top: lvl("Vol", lv?.soundLevel), icon: ICONS.sound, main: "SOUND" };
+				break;
 			case "size": {
 				const p = parseProfile(h.ScrcpyProfile);
 				const eye = p ? ({ L: "left eye", R: "right eye", M: "merged" } as Record<string, string>)[p.eye] ?? "eye " + p.eye : undefined;
@@ -186,6 +190,12 @@ export class CommandAction extends VrhmAction<Settings> {
 		if (c === "size") {
 			store.selectedId = h.ID;
 			return switchTo(k.action, PROFILES.views);
+		}
+		if (c === "sound") {
+			// The Sound manager page opens on this headset as its target.
+			store.selectedId = h.ID;
+			store.talkTarget = { type: "headset", id: h.ID };
+			return switchTo(k.action, PROFILES.sound);
 		}
 		if (c === "info") {
 			await store.loadLevels(h, true);

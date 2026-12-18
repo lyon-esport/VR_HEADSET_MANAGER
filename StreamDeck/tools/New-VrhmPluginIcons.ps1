@@ -47,7 +47,8 @@ $actions = @(
     @{ Name = 'kiosk';   Text = 'K';  Bg = '#3a3f47' },
     @{ Name = 'view';    Text = 'V';  Bg = '#1f5fa8' },
     @{ Name = 'setting'; Text = 'S';  Bg = '#3a3f47' },
-    @{ Name = 'ptt';     Text = 'PTT'; Bg = '#d32626' }
+    @{ Name = 'ptt';     Text = 'PTT'; Bg = '#d32626' },
+    @{ Name = 'sound';   Text = 'SND'; Bg = '#1f5fa8' }
 )
 foreach ($a in $actions) {
     $d = Join-Path $imgs ('actions\' + $a.Name)

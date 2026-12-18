@@ -50,8 +50,11 @@ Opened by a status key; every key acts on that headset.
 | | | | | |
 |---|---|---|---|---|
 | Home | Status (press = refresh) | Reset UI view | Apps | Close running app |
-| Volume - | Volume + | Brightness - | Brightness + | Capture start / stop |
+| Sound manager (page) | Talk to this headset (hold) | Brightness - | Brightness + | Capture start / stop |
 | Settings | Capture profile | Send to kiosk | Reboot (hold) | Shutdown (hold) |
+
+- **Sound** opens the *Sound manager* page (below). **Talk** is a Push to talk key set to
+  *The selected headset*: hold it to talk to this headset through the Talk page of this PC.
 
 - **Settings** (gear) opens a page with the headset settings of the web *Configure* window,
   read from the headset when the page opens (a few seconds):
@@ -87,20 +90,63 @@ Key settings:
 
 | Setting | Meaning |
 |---|---|
-| Talk to | *All headsets*, *A group* or *One headset*. |
+| Talk to | *All headsets*, *A group*, *One headset*, *The selected headset* (headset page) or *The Sound manager target* (Sound manager page). *Announcement to all* is kept for keys made before 1.1.3. |
 | Target | Group (from the Talk page groups, `GET /api/voice/groups`) or headset (the VRHM list). Filled from the server. |
-| Operator station | The **Operator name** typed in the Talk page that must talk (the page publishes to `ptt/op-<name>`; the match ignores case, accents and punctuation like the path does). |
+| Operator station | Empty (default): the Talk page open on **this computer**, found by the server from the caller's address (`GET /api/voice/my-operator`; on an older server, the only connected Talk page). Type an **Operator name** only to drive the Talk page of another PC (the match ignores case, accents and punctuation like the path does). |
+| Announcement | Ticked: only this operator is heard by the target (conferences and other operators are silent). |
 | Mode | **Hold**: key down = talk, key up = stop. **Latch**: each press toggles. *Default* follows the VRHM *Latch mode* setting (`PTT.latch_mode`). |
 
 On the operator station: open the Talk page, type the operator name, press *Enable microphone* and allow it. The page can stay in the background (a remote talk is not cut by a focus change or a hidden tab). Use one page per operator name.
 
-Key colours: **grey** idle (HOLD or LATCH), **amber** waiting for the Talk page (or this operator talks to another target), **red with white frame** talking, **purple** another operator talks to this target (its name is shown), dark *SET UP* (operator or target missing), *DISABLED* (push to talk off in the configuration), *OFFLINE* (server unreachable).
+Key colours: **grey** idle (HOLD or LATCH), **amber** waiting for the Talk page (or this operator talks to another target), **red with white frame** talking, **purple** another operator talks to this target (its name is shown), dark *NO TALK PAGE* (no Talk page open on this PC), *SET UP* / *NO TARGET* (target missing), *DISABLED* (push to talk off in the configuration), *OFFLINE* (server unreachable).
 
 Feedback: after a key down the plugin checks `GET /api/voice/state`; when this operator shows as talking within about 1 s (up to 4.5 s) the key shows the OK mark, otherwise an **alert** (no Talk page with that operator name is connected, microphone not enabled, push to talk disabled, no headset reached, server unreachable). The key up is **always** sent, even when the key down failed. In latch mode a failed start is cancelled at once.
 
 Lease and safety: every key press is a *lease* with its own id. While the key is held the plugin sends a heartbeat every 1.5 s and the Talk page drops the talk about 5 s after the last one, so a lost key release, a plugin crash or an unplugged deck ends the talk within seconds (not after the 10 min maximum). The key release carries the id of its own press: another key, a settings change in the inspector or a key that leaves the screen cannot stop or hijack a different talk (a key that leaves the screen while held releases its talk). The release is retried in the background for up to 30 s. The Talk page also releases at the PTT maximum duration (10 min) or when it cannot reach the server for 7 s.
 
 Two Talk pages open with the same operator name: only the oldest answers the deck and the other shows a warning. The operator name field of the Talk page is locked while a talk is active.
+## Sound manager pages
+
+Action `com.lyonesport.vrhm.sound`, three small pages (profiles *VRHM Sound*, *VRHM Groups*, *VRHM Talk*).
+Keys show one word; the colour gives the state (green = in the call, amber = muted or in another
+call, dark = nothing to do). Calls, mute and mode drive the Talk page open on this PC. Talk, Announce,
+Call and Mute are on the bottom row so a finger slipping off a held key leaves the deck instead of
+pressing another key.
+
+**Sound** (opened by *Sound* on the headset page, acts on that headset):
+
+| | | | | |
+|---|---|---|---|---|
+| Back | Volume - | Volume + | | STOP ALL |
+| Groups | All | Voice min - | Voice min + | |
+| Talk (hold) | Announce (hold) | Call | Mute | Walkie / phone |
+
+**Groups**: *Back*, then one key per voice group (up to 14, in the Talk page order). A press opens
+the Talk page of that group.
+
+**Talk** (a group or all headsets):
+
+| | | | | |
+|---|---|---|---|---|
+| Back | Headset 1 | Headset 2 | Headset 3 | STOP ALL |
+| + / - headset * | Headset 4 | Headset 5 | Headset 6 | Headset 7 |
+| Talk (hold) | Announce (hold) | Call | Mute | Walkie / phone |
+
+- **Headset 1..7**: the headsets of the group (or the first 7 headsets for all). One press talks to that
+  headset only (red while talking), another press stops. Talk / Announce talk to the whole target.
+- \* a group only: adds the headset the Sound page was opened from to the group, or removes it
+  (`POST /api/voice/groups/member`).
+- **Voice min -/+** (Sound page): minimum voice volume of every headset (`PTT.min_voice_volume_pct`,
+  saved in the configuration like the configuration page).
+- **Call** joins the call of the target (green *IN CALL*, press again to leave; amber when in another
+  call, press to switch). **Mute** mutes the microphone in a call. **Walkie / phone** switches the
+  Talk page mode. These go through `POST /api/voice/remote-ptt` (join / leave / mute / unmute / phone /
+  walkie); the keys show what the page reports (`GET /api/voice/remote-ptt?operator=`).
+- **Talk** / **Announce** are Push to talk keys (*The selected headset* on the Sound page, *The Sound
+  manager target* on the Talk page).
+- **STOP ALL** stops every talk at once (`POST /api/voice/stop-all`).
+- *NO TALK PAGE*: open the Talk page on this PC (menu Config > Talk) and enable the microphone.
+
 ## Snapshot
 
 The *Snapshot* command saves one picture of the stream (what viewers see) as a PNG in the

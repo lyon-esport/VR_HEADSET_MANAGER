@@ -6,6 +6,9 @@
 // is connected, no microphone, push to talk disabled, server error...).
 //   hold  : key down = talk, key up = stop (the key up is ALWAYS sent, even when the down failed)
 //   latch : each press toggles (default from the VRHM push to talk setting latchMode)
+// Operator: the key setting, else the operator of this computer (the Talk page open on it, store.operator).
+// Target: all, a group, a headset, the selected headset or the Sound manager target; announce = only
+// this operator is heard by the target.
 // The key shows: red = this operator talks to this target, purple = another operator talks to
 // (part of) this target, amber = this operator talks to something else or the key waits for the
 // Talk page, grey = idle.
@@ -18,11 +21,16 @@ import { KeyCtx, VrhmAction } from "../common";
 import { C, ICONS, face } from "../render";
 import { store, type VoiceOperator } from "../store";
 
-/** announce: everybody this operator may reach hears only this operator (conferences and other operators are silent). */
-type TargetType = "all" | "group" | "headset" | "announce";
+/**
+ * announce (legacy): announcement to all. selected = the selected headset (headset page TALK key).
+ * current = the target picked on the Sound manager page (headset, group or all).
+ * member = headset number `slot` of that target (group members, or every headset for all): talk to it only.
+ */
+type TargetType = "all" | "group" | "headset" | "announce" | "selected" | "current" | "member";
 type Mode = "default" | "hold" | "latch";
-type Settings = { targetType?: TargetType; targetId?: string; operator?: string; mode?: Mode };
-type Target = { type: TargetType; id: number };
+/** operator empty = the operator of this computer (store.operator). announce = only this operator is heard. */
+type Settings = { targetType?: TargetType; targetId?: string; operator?: string; mode?: Mode; announce?: boolean; slot?: number | string };
+type Target = { type: "all" | "group" | "headset"; id: number; announce: boolean };
 type Cfg = { operator: string; path: string; target: Target };
 /** One key press = one lease: holdId names it, cfg is the target and operator it started with (settings edits do not change it). */
 type Local = { mode: "hold" | "latch"; held: boolean; active: boolean; pending: boolean; downAt: number; holdId: string; cfg?: Cfg; beat?: NodeJS.Timeout };
@@ -62,14 +70,28 @@ export class PttAction extends VrhmAction<Settings> {
 
 	// ---- settings -------------------------------------------------------------------------
 	private target(s: Settings): Target | undefined {
-		const type: TargetType = s.targetType === "group" || s.targetType === "headset" || s.targetType === "announce" ? s.targetType : "all";
-		if (type === "all" || type === "announce") return { type, id: 0 };
+		const announce = s.announce === true || s.targetType === "announce";
+		const tt = s.targetType ?? "all";
+		if (tt === "selected") return store.selectedId > 0 ? { type: "headset", id: store.selectedId, announce } : undefined;
+		if (tt === "member") {
+			const id = store.memberId(Math.round(Number(s.slot)));
+			return id > 0 ? { type: "headset", id, announce } : undefined;
+		}
+		if (tt === "current") {
+			const c = store.currentTarget();
+			return c.type === "all" || c.id > 0 ? { type: c.type, id: c.type === "all" ? 0 : c.id, announce } : undefined;
+		}
+		if (tt !== "group" && tt !== "headset") return { type: "all", id: 0, announce };
 		const id = parseInt(String(s.targetId ?? ""), 10);
-		return id > 0 ? { type, id } : undefined;
+		return id > 0 ? { type: tt, id, announce } : undefined;
+	}
+
+	private operator(s: Settings): string {
+		return (s.operator ?? "").trim() || store.operator;
 	}
 
 	private cfg(s: Settings): Cfg | undefined {
-		const operator = (s.operator ?? "").trim();
+		const operator = this.operator(s);
 		const target = this.target(s);
 		if (!operator || !target) return undefined;
 		return { operator, path: operatorPath(operator), target };
@@ -91,20 +113,17 @@ export class PttAction extends VrhmAction<Settings> {
 
 	// ---- state of the key -----------------------------------------------------------------
 	private label(t: Target): string {
-		if (t.type === "announce") return "ANNOUNCE";
-		if (t.type === "all") return "ALL";
-		if (t.type === "group") return store.voiceGroups.find((g) => g.id === t.id)?.name ?? `Group ${t.id}`;
-		return store.headsetById(t.id)?.Name ?? `#${t.id}`;
+		return store.targetName(t);
 	}
 
 	private sameTarget(o: VoiceOperator, t: Target): boolean {
-		if (t.type === "announce" || o.announce) return o.announce && t.type === "announce";
+		if (o.announce !== t.announce) return false;
 		return o.targetType === t.type && (t.type === "all" || o.targetId === t.id);
 	}
 
 	/** Another operator talks to all, to this target or to at least one headset of it. */
 	private overlaps(o: VoiceOperator, t: Target): boolean {
-		if (t.type === "all" || t.type === "announce" || o.targetType === "all" || this.sameTarget(o, t)) return true;
+		if (t.type === "all" || t.announce || o.announce || o.targetType === "all" || this.sameTarget(o, t)) return true;
 		const ids = t.type === "headset" ? [t.id] : (store.voiceGroups.find((g) => g.id === t.id)?.headsetIds ?? []);
 		return o.headsetIds.some((h) => ids.includes(h));
 	}
@@ -133,20 +152,26 @@ export class PttAction extends VrhmAction<Settings> {
 
 	protected draw(k: KeyCtx<Settings>): Promise<void> {
 		if (!store.serverOnline) return this.paint(k, face({ bg: C.server, top: "PTT", main: "OFFLINE", mainColor: C.dim }));
+		const word = k.settings.announce === true || k.settings.targetType === "announce" ? "ANNOUNCE" : "TALK";
+		if (k.settings.targetType === "member" && !this.target(k.settings)) return this.paint(k, face({ bg: C.server }));
+		if (!this.operator(k.settings)) return this.paint(k, face({ bg: C.server, top: word, icon: ICONS.mic, main: "NO TALK PAGE", mainColor: C.dim }));
 		const c = this.cfg(k.settings);
-		if (!c) return this.paint(k, face({ bg: C.server, top: "PTT", main: "SET UP", mainColor: C.dim }));
-		const top = this.label(c.target);
+		const member = k.settings.targetType === "member";
+		if (!c && member) return this.paint(k, face({ bg: C.server }));
+		if (!c) return this.paint(k, face({ bg: C.server, top: word, main: k.settings.targetType === "selected" || k.settings.targetType === "current" ? "NO TARGET" : "SET UP", mainColor: C.dim }));
+		const name = this.label(c.target);
+		const top = member ? undefined : (c.target.announce ? "ANN. " : "") + name;
 		if (store.voice && !store.voice.enabled) return this.paint(k, face({ bg: C.server, top, icon: ICONS.mic, main: "DISABLED", mainColor: C.dim }));
 		const l = this.local.get(k.action.id);
 		const m = this.mine(c);
 		if (m && this.sameTarget(m, c.target)) {
-			return this.paint(k, face({ bg: C.rec, top, icon: ICONS.mic, main: "TALKING", border: "#ffffff" }));
+			return this.paint(k, face({ bg: C.rec, top, icon: ICONS.mic, main: member ? name : "TALKING", border: "#ffffff" }));
 		}
 		if (l?.pending) return this.paint(k, face({ bg: C.warn, top, icon: ICONS.mic, main: "...", bottom: c.operator }));
 		if (m) return this.paint(k, face({ bg: C.warn, top, icon: ICONS.mic, main: "ELSEWHERE", bottom: m.targetName || c.operator }));
 		const other = store.voice?.operators.find((o) => o.path !== c.path && this.overlaps(o, c.target));
 		if (other) return this.paint(k, face({ bg: C.starting, top, icon: ICONS.mic, main: "BUSY", bottom: other.operator }));
-		return this.paint(k, face({ bg: C.idle, top, icon: ICONS.mic, main: this.mode(k.settings) === "latch" ? "LATCH" : "HOLD", mainColor: C.dim, bottom: c.operator }));
+		return this.paint(k, face({ bg: C.idle, top, icon: ICONS.mic, main: member ? name : word }));
 	}
 
 	protected async press(): Promise<void> {
@@ -155,7 +180,7 @@ export class PttAction extends VrhmAction<Settings> {
 
 	// ---- server calls ---------------------------------------------------------------------
 	private wire(t: Target) {
-		return t.type === "announce" ? { type: "all", id: 0, announce: true } : { type: t.type, id: t.id };
+		return t.announce ? { type: t.type, id: t.id, announce: true } : { type: t.type, id: t.id };
 	}
 
 	/** Key down / up requests of one key are sent one after the other, so the up never overtakes the down. */
@@ -320,6 +345,8 @@ export class PttAction extends VrhmAction<Settings> {
 		} else if (type === "headset") {
 			for (const h of store.headsets) items.push({ value: String(h.ID), label: `${h.Name} (#${h.ID})` });
 			if (items.length === 0) items.push({ value: "", label: "No headset" });
+		} else if (type === "selected" || type === "current" || type === "member") {
+			items.push({ value: "", label: type === "selected" ? "Follows the selected headset" : type === "member" ? "Headset number (slot) of the Sound manager target" : "Follows the Sound manager target" });
 		} else {
 			items.push({ value: "0", label: "All headsets" });
 		}

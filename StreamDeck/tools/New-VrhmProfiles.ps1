@@ -6,6 +6,9 @@
 #   vrhm-kiosks  : kiosk screens (14 slots + back)
 #   vrhm-views   : capture profile of the selected headset (eyes + views)
 #   vrhm-settings: settings of the selected headset (guardian, double tap, keep awake...)
+#   vrhm-sound   : Sound manager of the selected headset (volume, talk, call, mute, mode, STOP ALL)
+#   vrhm-groups  : one key per voice group
+#   vrhm-talk    : talk page of a group or of all headsets
 # Format = the zipped "<UUID>.sdProfile/manifest.json" layout Stream Deck imports from a
 # plugin (same as Elgato's own tutorial plugin). Keys are "column,row".
 # Usage: powershell -NoProfile -File StreamDeck\tools\New-VrhmProfiles.ps1
@@ -75,8 +78,8 @@ $hs = @{
     '2,0' = Cmd 'resetui'
     '3,0' = Cmd 'apps'
     '4,0' = Cmd 'closeapp'
-    '0,1' = Cmd 'voldown'
-    '1,1' = Cmd 'volup'
+    '0,1' = Cmd 'sound'
+    '1,1' = New-Key -Uuid "$P.ptt" -Name 'Push to talk' -Settings @{ targetType = 'selected'; mode = 'default' }
     '2,1' = Cmd 'brightdown'
     '3,1' = Cmd 'brightup'
     '4,1' = Cmd 'capture'
@@ -138,3 +141,60 @@ $set = @{
     '0,2' = SetKey 'reload'
 }
 Save-Profile -FileName 'vrhm-settings' -Name 'VRHM Settings' -Keys $set -ProfileUuid '6F1C2A10-7D3B-4C55-9A61-0E2B5F7A1006'
+
+# --- sound manager: three small pages (few keys, one word each) ------------------------------
+# vrhm-sound : opened by SOUND on the headset page, acts on that headset.
+# vrhm-groups: one key per voice group (slot 1..14), press = the talk page of that group.
+# vrhm-talk  : talk page of a group or of all headsets: its headsets (7 keys, one press = talk to it
+#              only), + headset for a group, talk / announce to all of them.
+# Talk / Announce / Call / Mute sit on the BOTTOM row: a finger slipping off a held key goes off the
+# deck, not onto another key. STOP ALL is top right, away from them.
+function SoundKey([string]$Key, [int]$Slot = 0) {
+    $s = @{ key = $Key }
+    if ($Slot -gt 0) { $s.slot = $Slot }
+    New-Key -Uuid "$P.sound" -Name 'Sound manager' -Settings $s
+}
+function TalkKey([string]$Type, [bool]$Announce) { New-Key -Uuid "$P.ptt" -Name 'Push to talk' -Settings @{ targetType = $Type; announce = $Announce; mode = 'default' } }
+$snd = @{
+    '0,0' = Cmd 'headsetpage'
+    '1,0' = Cmd 'voldown'
+    '2,0' = Cmd 'volup'
+    '4,0' = SoundKey 'stopAll'
+    '0,1' = SoundKey 'groups'
+    '1,1' = SoundKey 'all'
+    '2,1' = SoundKey 'voiceDown'
+    '3,1' = SoundKey 'voiceUp'
+    '0,2' = TalkKey 'selected' $false
+    '1,2' = TalkKey 'selected' $true
+    '2,2' = SoundKey 'join'
+    '3,2' = SoundKey 'mute'
+    '4,2' = SoundKey 'mode'
+}
+Save-Profile -FileName 'vrhm-sound' -Name 'VRHM Sound' -Keys $snd -ProfileUuid '6F1C2A10-7D3B-4C55-9A61-0E2B5F7A1007'
+
+$grp = @{ '0,0' = SoundKey 'back' }
+$slot = 1
+foreach ($r in 0..2) { foreach ($c in 0..4) {
+    if ($r -eq 0 -and $c -eq 0) { continue }
+    $grp["$c,$r"] = SoundKey 'group' $slot
+    $slot++
+} }
+Save-Profile -FileName 'vrhm-groups' -Name 'VRHM Groups' -Keys $grp -ProfileUuid '6F1C2A10-7D3B-4C55-9A61-0E2B5F7A1008'
+
+$tlk = @{
+    '0,0' = SoundKey 'back'
+    '4,0' = SoundKey 'stopAll'
+    '0,1' = SoundKey 'groupAdd'
+    '0,2' = TalkKey 'current' $false
+    '1,2' = TalkKey 'current' $true
+    '2,2' = SoundKey 'join'
+    '3,2' = SoundKey 'mute'
+    '4,2' = SoundKey 'mode'
+}
+# headsets of the target, one press = talk to that headset only (latch), another press = stop
+$slot = 1
+foreach ($pos in @('1,0', '2,0', '3,0', '1,1', '2,1', '3,1', '4,1')) {
+    $tlk[$pos] = New-Key -Uuid "$P.ptt" -Name 'Push to talk' -Settings @{ targetType = 'member'; slot = $slot; mode = 'latch' }
+    $slot++
+}
+Save-Profile -FileName 'vrhm-talk' -Name 'VRHM Talk' -Keys $tlk -ProfileUuid '6F1C2A10-7D3B-4C55-9A61-0E2B5F7A1009'

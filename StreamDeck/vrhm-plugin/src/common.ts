@@ -21,6 +21,9 @@ export const PROFILES = {
 	kiosks: "profiles/vrhm-kiosks",
 	views: "profiles/vrhm-views",
 	settings: "profiles/vrhm-settings",
+	sound: "profiles/vrhm-sound",
+	groups: "profiles/vrhm-groups",
+	talk: "profiles/vrhm-talk",
 };
 
 export const LONG_PRESS_MS = 700;

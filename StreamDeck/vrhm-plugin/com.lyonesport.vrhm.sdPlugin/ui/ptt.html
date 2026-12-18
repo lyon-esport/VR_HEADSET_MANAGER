@@ -11,14 +11,23 @@
 				<option value="all">All headsets</option>
 				<option value="group">A group</option>
 				<option value="headset">One headset</option>
-				<option value="announce">Announcement (only you are heard)</option>
+				<option value="selected">The selected headset</option>
+				<option value="current">The Sound manager target</option>
+				<option value="member">One headset of the Sound manager target (number below)</option>
+				<option value="announce">Announcement to all (legacy)</option>
 			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Headset number">
+			<sdpi-textfield setting="slot" placeholder="1" pattern="[0-9]*"></sdpi-textfield>
 		</sdpi-item>
 		<sdpi-item label="Target">
 			<sdpi-select setting="targetId" datasource="getPttTargets" hot-reload loading="Loading..."></sdpi-select>
 		</sdpi-item>
 		<sdpi-item label="Operator station">
-			<sdpi-textfield setting="operator" placeholder="Operator name of the Talk page" maxlength="64"></sdpi-textfield>
+			<sdpi-textfield setting="operator" placeholder="Empty = the Talk page of this PC" maxlength="64"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Announcement">
+			<sdpi-checkbox setting="announce" label="Only you are heard (announcement)"></sdpi-checkbox>
 		</sdpi-item>
 		<sdpi-item label="Mode">
 			<sdpi-select setting="mode" default="default">
@@ -30,6 +39,6 @@
 		<sdpi-item label="VRHM server">
 			<sdpi-textfield setting="serverUrl" global placeholder="http://localhost:8080"></sdpi-textfield>
 		</sdpi-item>
-		<p style="font-size:11px;opacity:.7;padding:0 8px">The voice comes from the microphone of the PC where the VRHM Talk page is open under this operator name, with its microphone enabled (the name typed in the page's Operator name field). Red = talking, purple = another operator talks to this target, amber = waiting for the Talk page. A red alert on the key means no Talk page answered.</p>
+		<p style="font-size:11px;opacity:.7;padding:0 8px">The voice comes from the microphone of the PC where the VRHM Talk page is open, with its microphone enabled. Operator station empty = the Talk page open on THIS computer; type a name only to drive the Talk page of another PC. Red = talking, purple = another operator talks to this target, amber = waiting for the Talk page. A red alert on the key means no Talk page answered.</p>
 	</body>
 </html>
