@@ -665,12 +665,13 @@
       width: 100%; max-width: 460px; padding: 22px 24px;
       display: flex; flex-direction: column; gap: 18px;
       box-shadow: 0 8px 32px rgba(0,0,0,0.6);
+      max-height: calc(100vh - 32px); box-sizing: border-box;
     }
-    .wifi-modal-header { display: flex; align-items: flex-start; justify-content: space-between; }
+    .wifi-modal-header { display: flex; align-items: flex-start; justify-content: space-between; flex-shrink: 0; }
     .wifi-modal-label  { font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
     .wifi-modal-title  { font-size: 15px; font-weight: 700; color: #e0e0e0; margin-top: 2px; }
-    .wifi-modal-body   { display: flex; flex-direction: column; gap: 14px; }
-    .wifi-modal-footer { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+    .wifi-modal-body   { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; }
+    .wifi-modal-footer { display: flex; justify-content: flex-end; gap: 8px; align-items: center; flex-shrink: 0; flex-wrap: wrap; }
     .wifi-step-row     { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; color: #888; line-height: 1.5; }
     .wifi-step-row svg { flex-shrink: 0; margin-top: 1px; }
     .wifi-info-box {
@@ -766,6 +767,34 @@
     [data-theme="light"] .ndm-section     { border-color: #e8e8e8; }
     [data-theme="light"] .ndm-action-btn  { background: #f5f5f5; border-color: #e0e0e0; color: #333; }
     [data-theme="light"] .ndm-action-btn:hover:not(:disabled) { background: #ebebeb; border-color: #ccc; }
+
+    /* Wide view (USB headset found): device strip on top, two columns of compact status cards. */
+    .wifi-modal-box.ndm-wide { max-width: 820px; }
+    .ndm-device {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      background: #111; border: 1px solid #2a2a2a; border-radius: 8px; padding: 10px 14px;
+    }
+    .ndm-device-info  { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .ndm-device-meta  { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; font-family: monospace; color: #888; }
+    .ndm-reg-ok       { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #22c55e; white-space: nowrap; }
+    .ndm-grid         { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+    .ndm-col          { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .ndm-col-title    { font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .ndm-card         { border: 1px solid #252525; border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; }
+    .ndm-card-head    { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .ndm-card-name    { font-size: 12px; font-weight: 700; color: #ddd; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .ndm-card-desc    { font-size: 11px; color: #777; line-height: 1.4; }
+    .ndm-status       { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .ndm-status.ok    { color: #22c55e; }
+    .ndm-status.warn  { color: #f59e0b; white-space: normal; }
+    .ndm-card .ndm-action-btn { padding: 6px 10px; justify-content: center; }
+    .ndm-card .pm-btn.ndm-small { font-size: 11px; padding: 4px 12px; }
+    @media (max-width: 760px) { .ndm-grid { grid-template-columns: 1fr; } }
+    [data-theme="light"] .ndm-device    { background: #f5f5f5; border-color: #e0e0e0; }
+    [data-theme="light"] .ndm-card      { border-color: #e8e8e8; }
+    [data-theme="light"] .ndm-card-name { color: #111; }
+    [data-theme="light"] .ndm-card-desc,
+    [data-theme="light"] .ndm-device-meta { color: #666; }
 
     /* -- Light mode ----------------------------------------------------------- */
     [data-theme="light"] {
@@ -4284,6 +4313,9 @@
       var footer = document.getElementById('wifi-modal-footer');
       body.innerHTML   = '';
       footer.innerHTML = '';
+      // Only the main view with a USB headset uses the wide two-column layout.
+      var ndmBox = body.parentNode;
+      if (ndmBox) ndmBox.classList.toggle('ndm-wide', step === 'main' && !!(_ndmData && _ndmData.found));
 
       // -- Detecting ----------------------------------------------------------
       if (step === 'detecting') {
@@ -4298,111 +4330,89 @@
         var html = '';
 
         if (_ndmData && _ndmData.found) {
+          var _okSvg13 = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+          var _wifiSvg13 = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>';
+          var _dlSvg13 = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+          var _plusSvg13 = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+          function ndmCard(nameHtml, statusHtml, descHtml, actionHtml) {
+            return '<div class="ndm-card">' +
+                     '<div class="ndm-card-head"><span class="ndm-card-name">' + nameHtml + '</span>' + (statusHtml || '') + '</div>' +
+                     (descHtml ? '<div class="ndm-card-desc">' + descHtml + '</div>' : '') +
+                     (actionHtml || '') +
+                   '</div>';
+          }
+          function ndmOk(text) { return '<span class="ndm-status ok">' + _okSvg13 + esc(text) + '</span>'; }
+
           // USB detected header
-          html += '<div class="wifi-step-row" style="color:#22c55e;margin-bottom:6px">' +
+          html += '<div class="wifi-step-row" style="color:#22c55e">' +
                     _checkSvg + '<strong>USB headset detected</strong>' +
                   '</div>';
 
-          // Device info box
-          var ssidLine = _ndmData.ssid
-            ? '<span style="font-size:11px;color:#888;font-family:monospace">WiFi: ' + esc(_ndmData.ssid) + '</span>' +
-              (_ndmData.ip ? '<span style="font-size:11px;color:#888;font-family:monospace">IP: ' + esc(_ndmData.ip) + '</span>' : '')
-            : (_ndmData.ip ? '<span class="wifi-info-ip">' + esc(_ndmData.ip) + '</span>'
-                           : '<span style="font-size:11px;color:#666">WiFi IP not detected</span>');
-          html += '<div class="wifi-info-box">' +
-                    '<span class="wifi-info-model">' + esc(_ndmData.model || 'Unknown model') + '</span>' +
-                    ssidLine +
-                    '<span style="font-size:11px;font-family:monospace;color:#666">SN: ' + esc(_ndmData.serialNumber || '-') + '</span>' +
+          // Device strip: model + WiFi / IP / serial on one line, registration on the right.
+          var meta = '';
+          if (_ndmData.ssid) meta += '<span>WiFi: ' + esc(_ndmData.ssid) + '</span>';
+          meta += _ndmData.ip ? '<span>IP: ' + esc(_ndmData.ip) + '</span>' : '<span>WiFi IP not detected</span>';
+          meta += '<span>SN: ' + esc(_ndmData.serialNumber || '-') + '</span>';
+          var regHtml = _ndmData.alreadyRegistered
+            ? '<span class="ndm-reg-ok">' + _okSvg13 + 'Already registered in headsets list</span>'
+            : '<button class="pm-btn" id="ndm-btn-add-usb" style="display:flex;align-items:center;gap:6px;color:#3b82f6;border-color:rgba(59,130,246,0.35);background:rgba(59,130,246,0.08)">' +
+                _plusSvg13 + 'Add this headset to the list' +
+              '</button>';
+          html += '<div class="ndm-device">' +
+                    '<div class="ndm-device-info">' +
+                      '<span class="wifi-info-model">' + esc(_ndmData.model || 'Unknown model') + '</span>' +
+                      '<div class="ndm-device-meta">' + meta + '</div>' +
+                    '</div>' +
+                    regHtml +
                   '</div>';
 
-          // Registration status
-          if (_ndmData.alreadyRegistered) {
-            html += '<div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#22c55e;margin-top:6px">' +
-                      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
-                      'Already registered in headsets list' +
-                    '</div>';
-          } else {
-            html += '<div style="margin-top:6px">' +
-                      '<button class="ndm-action-btn" id="ndm-btn-add-usb" style="color:#3b82f6;border-color:rgba(59,130,246,0.35);background:rgba(59,130,246,0.08)">' +
-                        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
-                        'Add this headset to the list' +
-                      '</button>' +
-                    '</div>';
-          }
-
-          // WiFi Connection section
+          // Left column: network.
+          var net = '';
           var expectedSsid = (_ndmData.expectedSsid || '').trim();
           var currentSsid  = (_ndmData.ssid || '').trim();
           // Server-computed tolerant match: covers Pico's masked SSID ("*****yWifi_Unifi")
           // by stripping '*' and matching the suffix against the expected SSID.
           var ssidMatch    = _ndmData.ssidMatch === true;
           if (expectedSsid) {
-            html += '<div class="ndm-section"><div class="ndm-section-label">WiFi Connection</div>';
             if (currentSsid && ssidMatch) {
-              html += '<div style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#22c55e">' +
-                        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
-                        'Connected to ' + esc(expectedSsid) +
-                      '</div>';
+              net += ndmCard('WiFi connection', ndmOk('Connected'), 'On ' + esc(expectedSsid));
             } else {
               var wifiWarnMsg = currentSsid
                 ? 'Currently on <strong>' + esc(currentSsid) + '</strong> - expected <strong>' + esc(expectedSsid) + '</strong>'
                 : 'WiFi network not detected - expected <strong>' + esc(expectedSsid) + '</strong>';
-              html += '<div style="font-size:11px;color:#f59e0b;margin-bottom:6px">' + wifiWarnMsg + '</div>' +
-                      '<button class="ndm-action-btn" id="ndm-btn-connect-wifi">' +
-                        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>' +
-                        '<span><strong>Connect to ' + esc(expectedSsid) + '</strong><br><span style="font-size:11px;opacity:0.6">Switch headset to the configured network</span></span>' +
-                      '</button>';
+              net += ndmCard('WiFi connection', '',
+                '<span style="color:#f59e0b">' + wifiWarnMsg + '</span>',
+                '<button class="ndm-action-btn" id="ndm-btn-connect-wifi" title="Switch headset to the configured network">' + _wifiSvg13 + 'Connect to ' + esc(expectedSsid) + '</button>');
             }
-            html += '</div>';
           }
-
-          // WiFi ADB section
-          html += '<div class="ndm-section"><div class="ndm-section-label">WiFi ADB</div>';
           if (_ndmData.wifiAdbOpen) {
-            html += '<div style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#22c55e">' +
-                      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
-                      'WiFi ADB is already working' +
-                    '</div>';
+            net += ndmCard('WiFi ADB', ndmOk('Working'), 'The headset accepts wireless ADB.');
           } else {
-            html += '<button class="ndm-action-btn" id="ndm-btn-enable-wifi">' +
-                      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>' +
-                      '<span><strong>Enable WiFi ADB</strong><br><span style="font-size:11px;opacity:0.6">Run adb tcpip 5555 to allow wireless connection</span></span>' +
-                    '</button>';
+            net += ndmCard('WiFi ADB', '', 'Run adb tcpip 5555 to allow wireless connection.',
+              '<button class="ndm-action-btn" id="ndm-btn-enable-wifi">' + _wifiSvg13 + 'Enable WiFi ADB</button>');
           }
-          html += '</div>';
 
-          // ADB WiFi App section
-          html += '<div class="ndm-section"><div class="ndm-section-label">ADB WiFi App</div>';
+          // Right column: headset apps.
+          var apps = '';
           if (_ndmData.apkInstalled) {
-            html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-                      '<div style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#22c55e">' +
-                        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
-                        'App already installed' +
-                      '</div>' +
-                      '<button class="pm-btn" id="ndm-btn-reinstall" style="font-size:11px;padding:4px 12px;color:#3b82f6;border-color:rgba(59,130,246,0.35);background:rgba(59,130,246,0.08)">Reinstall</button>' +
-                    '</div>';
+            apps += ndmCard('ADB WiFi app', ndmOk('Installed'), '',
+              '<button class="pm-btn ndm-small" id="ndm-btn-reinstall" style="align-self:flex-start;color:#3b82f6;border-color:rgba(59,130,246,0.35);background:rgba(59,130,246,0.08)">Reinstall</button>');
           } else {
-            html += '<button class="ndm-action-btn" id="ndm-btn-install-apk">' +
-                      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-                      '<span><strong>Install ADB WiFi App</strong><br><span style="font-size:11px;opacity:0.6">Install, grant permissions and enable WiFi ADB</span></span>' +
-                    '</button>';
+            apps += ndmCard('ADB WiFi app', '', 'Install, grant permissions and enable WiFi ADB.',
+              '<button class="ndm-action-btn" id="ndm-btn-install-apk">' + _dlSvg13 + 'Install ADB WiFi app</button>');
           }
-          html += '</div>';
-
           // Headset ADB tools (ADR-0042): one entry that opens a sub-view managing both enabler apps.
-          html += '<div class="ndm-section"><div class="ndm-section-label">Headset helper apps</div>';
-          html += '<button class="ndm-action-btn" id="ndm-btn-adb-tools" style="border-color:rgba(37,99,235,0.45);background:rgba(37,99,235,0.08)">' +
-                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-                    '<span><strong>VRHM Companion app</strong><br><span style="font-size:11px;opacity:0.6">Install, update or remove it. A registered headset gets it automatically.</span></span>' +
-                  '</button>';
-          html += '</div>';
+          apps += ndmCard('VRHM Companion app', '', 'Install, update or remove it. A registered headset gets it automatically.',
+            '<button class="ndm-action-btn" id="ndm-btn-adb-tools" style="border-color:rgba(37,99,235,0.45);background:rgba(37,99,235,0.08)">' + _dlSvg13 + 'Manage helper apps</button>');
           // OpenHaptic Bridge (optional, downloaded from its GitHub release: never shipped with VRHM).
-          html += '<div class="ndm-section"><div class="ndm-section-label">' + helperAppLink(OHB_HOMEPAGE, 'OpenHaptic Bridge') + ' ' + internetTagHtml() + '</div>';
-          html += '<button class="ndm-action-btn" id="ndm-btn-ohb">' +
-                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-                    '<span><strong>Install OpenHaptic Bridge</strong><br><span style="font-size:11px;opacity:0.6">Optional: haptic vests and guns (bHaptics, ProTube...). Install or update it from its latest GitHub release.</span></span>' +
-                  '</button>';
-          html += '</div>';
+          apps += ndmCard(helperAppLink(OHB_HOMEPAGE, 'OpenHaptic Bridge') + ' ' + internetTagHtml(), '',
+            'Optional: haptic vests and guns (bHaptics, ProTube...). Installed from its latest GitHub release.',
+            '<button class="ndm-action-btn" id="ndm-btn-ohb">' + _dlSvg13 + 'Install OpenHaptic Bridge</button>');
+
+          html += '<div class="ndm-grid">' +
+                    '<div class="ndm-col"><div class="ndm-col-title">Network</div>' + net + '</div>' +
+                    '<div class="ndm-col"><div class="ndm-col-title">Headset helper apps</div>' + apps + '</div>' +
+                  '</div>';
 
         } else {
           // No USB detected
@@ -4421,14 +4431,6 @@
                     '</a>' +
                   '</div>';
         }
-
-        // Always show Add manually section
-        html += '<div class="ndm-section">' +
-                  '<button class="ndm-action-btn" id="ndm-btn-add-manual">' +
-                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
-                    'Add manually new headset with IP address' +
-                  '</button>' +
-                '</div>';
 
         body.innerHTML = html;
 
@@ -4450,11 +4452,13 @@
         if (ohbBtn) ohbBtn.addEventListener('click', function() { renderNdmStep('adb-tools'); });
         var reinstallBtn = document.getElementById('ndm-btn-reinstall');
         if (reinstallBtn) reinstallBtn.addEventListener('click', function() { renderNdmStep('installing', { reinstall: true }); submitInstallAdbWifiApk(); });
-        document.getElementById('ndm-btn-add-manual').addEventListener('click', function() { _ndmIp = ''; renderNdmStep('add-ip'); });
 
+        // "Add by IP" always sits in the footer, so it stays visible however tall the body is.
         footer.innerHTML =
           '<button class="pm-btn" id="ndm-btn-refresh" style="margin-right:auto">Refresh</button>' +
+          '<button class="pm-btn" id="ndm-btn-add-manual" title="Add a headset that already has ADB over WiFi enabled">+ Add headset by IP address</button>' +
           '<button class="pm-btn" id="ndm-btn-close">Close</button>';
+        document.getElementById('ndm-btn-add-manual').addEventListener('click', function() { _ndmIp = ''; renderNdmStep('add-ip'); });
         document.getElementById('ndm-btn-refresh').addEventListener('click', function() {
           _ndmData = null;
           renderNdmStep('detecting');

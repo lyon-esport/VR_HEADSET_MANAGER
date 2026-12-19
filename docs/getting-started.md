@@ -50,7 +50,7 @@ Once added, the headset gets its own card in **Headset Settings**:
 
 ### Option B — manually by IP address
 
-If the headset already has ADB over WiFi enabled, you can skip the cable: in **Manage New Devices** click **Add manually new headset with IP address**, enter the IP and then a name.
+If the headset already has ADB over WiFi enabled, you can skip the cable: in **Manage New Devices** click **Add headset by IP address** at the bottom of the dialog, enter the IP and then a name.
 
 ![Add a headset by IP address](pics/web_add_headset.png)
 
