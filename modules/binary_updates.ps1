@@ -1001,10 +1001,11 @@ function Install-ReleaseOrLatestBinary {
 
 # Startup half of the net install (main process, before Test-RequiredBinaries): for each binary
 # pinned in release.json whose configured folder lacks its program, downloads the pinned build.
-# scrcpy / mediamtx: installed when the configured folder is missing (fresh net install, or an
-# update by an older updater that removed the previous version); the config is switched to the
-# pinned folder when it pointed elsewhere. ffmpeg: only when the config points at the pinned folder
-# itself (a fresh install); an operator's own ffmpeg is never replaced (ADR-0058).
+# Installed when the configured folder is missing (fresh net install, an update by an older updater
+# that removed the previous version, a config pointing at a folder that is gone); the config is then
+# switched to the pinned folder, so the app never starts without the program. A configured folder
+# that IS present is left alone here (an operator rollback stays); moving every install to the
+# versions of a new release is done once per update by Invoke-AppUpgradeSteps (ADR-0058).
 # -ConfigPath: the config to read (default config\config.json, else the template). -NoConfigSwitch:
 # never write the config (harness provisioning). Returns @{Installed;Switched;Failed}; never throws.
 # Example: $r = Install-ReleaseBinaries; $r.Failed
@@ -1040,7 +1041,6 @@ function Install-ReleaseBinaries {
             $cfgAbs = if ([System.IO.Path]::IsPathRooted($cfgFolder)) { $cfgFolder } else { Join-Path $sources $cfgFolder }
             $present = (@($spec.Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $cfgAbs $_) -PathType Leaf) }).Count -eq 0)
             if ($present) { continue }
-            if ($name -eq 'ffmpeg' -and $cfgFolder -ne $pinFolder) { continue }
             $msgTxt = "Downloading {0} {1} for this release (first start)..." -f $name, $pin.version
             if (Get-Command -Name Write-Log -ErrorAction SilentlyContinue) { Write-Log $msgTxt -Level INFO } else { Write-Host $msgTxt }
             $r = Install-PinnedBinary -Binary $name -Pin $pin -SourcesFolder $sources

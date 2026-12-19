@@ -606,12 +606,15 @@ try {
     $fNames = @(Get-ChildItem -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9') -File | ForEach-Object { $_.Name } | Sort-Object) -join ','
     Assert-Case 'pinned install: ffmpeg = ffmpeg.exe, ffprobe.exe, LICENSE only' ($rf.Success -and $fNames -eq 'ffmpeg.exe,ffprobe.exe,LICENSE') $fNames
 
-    # Startup provisioning: scrcpy config folder gone (removed by an older updater) -> pinned build
-    # installed; ffmpeg pointing at the operator's own folder -> never replaced.
+    # Startup provisioning: a configured folder that is gone (removed by an older updater) -> pinned
+    # build installed; a configured folder that is present, even older, is left alone at startup.
     Remove-Item -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9') -Recurse -Force
+    New-Item -ItemType Directory -Path (Join-Path $src6 'ffmpeg\ffmpeg-7.0') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $src6 'ffmpeg\ffmpeg-7.0\ffmpeg.exe'), 'old', $enc6)
     $rel6 = [ordered]@{ version = '2026-12.RC9'; package = 'net'; binaries = [ordered]@{
         scrcpy = [ordered]@{ version = '9.9'; folder = 'scrcpy\scrcpy-win64-v9.9'; url = $sUrl; sha256 = $sSha }
-        ffmpeg = [ordered]@{ version = '9.9'; folder = 'ffmpeg\ffmpeg-9.8'; url = $fUrl; sha256 = $fSha } } }
+        ffmpeg = [ordered]@{ version = '9.9'; folder = 'ffmpeg\ffmpeg-9.9'; url = $fUrl; sha256 = $fSha } } }
     [System.IO.File]::WriteAllText((Join-Path $app6 'release.json'), ($rel6 | ConvertTo-Json -Depth 6), $enc6)
     $pins6 = Get-ReleaseBinaryPins -Root $app6
     Assert-Case 'pins: read from release.json' ($pins6 -and $pins6.ContainsKey('scrcpy') -and $pins6['scrcpy'].version -eq '9.9')
@@ -620,23 +623,42 @@ try {
     [System.IO.File]::WriteAllText($cfg6, '{"scrcpy":{"folder":"scrcpy\\scrcpy-win64-v5.0.1"},"ADB":{"folder":"scrcpy\\scrcpy-win64-v5.0.1"},"ffmpeg":{"folder":"ffmpeg\\ffmpeg-7.0"}}', $enc6)
     $ir = Install-ReleaseBinaries -Root $app6 -ConfigPath $cfg6 -NoConfigSwitch
     Assert-Case 'startup: missing scrcpy folder -> pinned build installed' ((@($ir.Installed) -join ',') -eq 'scrcpy' -and (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9\scrcpy.exe'))) ("installed $(@($ir.Installed) -join ','), failed $((@($ir.Failed) | ForEach-Object { $_.Error }) -join ';')")
-    Assert-Case "startup: operator's own ffmpeg never replaced" (-not (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.8')))
+    Assert-Case 'startup: present older ffmpeg left alone (switch happens once per update)' (-not (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9')))
     $ir2 = Install-ReleaseBinaries -Root $app6 -ConfigPath $cfg6 -NoConfigSwitch
     Assert-Case 'startup: second run is clean' (@($ir2.Failed).Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\.download_scrcpy-win64-v9.9.zip')))
+    $cfg6b = Join-Path $app6 'config\config_b.json'
+    [System.IO.File]::WriteAllText($cfg6b, '{"scrcpy":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ADB":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ffmpeg":{"folder":"ffmpeg\\ffmpeg-6.0"}}', $enc6)
+    $ir3 = Install-ReleaseBinaries -Root $app6 -ConfigPath $cfg6b -NoConfigSwitch
+    Assert-Case 'startup: missing ffmpeg folder -> pinned ffmpeg installed (never left without ffmpeg)' ((@($ir3.Installed) -join ',') -eq 'ffmpeg' -and (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9\ffmpeg.exe'))) ("installed $(@($ir3.Installed) -join ',')")
+    Assert-Case 'folder version: ffmpeg-9.1 / ffmpeg-7.1.1 / custom' ((Get-UpgradeFolderVersion -Binary ffmpeg -Folder 'ffmpeg\ffmpeg-9.1') -eq '9.1' -and (Get-UpgradeFolderVersion -Binary ffmpeg -Folder 'ffmpeg\ffmpeg-7.1.1') -eq '7.1.1' -and $null -eq (Get-UpgradeFolderVersion -Binary ffmpeg -Folder 'ffmpeg\mybuild'))
 
     # First start after an update from RC1 (older updater deleted scrcpy 5.0.1, net zip shipped none):
-    # the upgrade step downloads the pinned scrcpy then switches the config to it.
+    # the upgrade step downloads the pinned scrcpy and ffmpeg then switches the config to them; the
+    # previous ffmpeg folder stays (rollback).
     Remove-Item -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9') -Recurse -Force
     [System.IO.File]::WriteAllText((Join-Path $app6 'version.txt'), '2026-12.RC9', $enc6)
     [System.IO.File]::WriteAllText((Join-Path $app6 'data\update\applied.json'), '{"lastVersion":"2026-12.RC1","steps":[]}', $enc6)
-    [System.IO.File]::WriteAllText((Join-Path $app6 'templates\config\config.json'), '{"scrcpy":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ADB":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ffmpeg":{"folder":"ffmpeg\\ffmpeg-7.0"}}', $enc6)
+    [System.IO.File]::WriteAllText((Join-Path $app6 'templates\config\config.json'), '{"scrcpy":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ADB":{"folder":"scrcpy\\scrcpy-win64-v9.9"},"ffmpeg":{"folder":"ffmpeg\\ffmpeg-9.9"}}', $enc6)
     $global:T55Switched = @()
     function Set-ScrcpyAdbFolderConfig { param([string]$RelativeFolder) $global:T55Switched += $RelativeFolder }
+    function Set-FfmpegFolderConfig { param([string]$RelativeFolder) $global:T55Switched += $RelativeFolder }
     $up6 = Invoke-AppUpgradeSteps -Root $app6 -ConfigPath $cfg6 -NoReload
     Assert-Case 'upgrade RC1 -> net: pinned scrcpy downloaded and switched' ($up6.Ran -and (@($up6.Switched) -contains 'scrcpy') -and ($global:T55Switched -contains 'scrcpy\scrcpy-win64-v9.9') -and (Test-Path -LiteralPath (Join-Path $src6 'scrcpy\scrcpy-win64-v9.9\adb.exe'))) ("switched $(@($up6.Switched) -join ','), error $($up6.Error)")
+    Assert-Case 'upgrade: ffmpeg downloaded and switched automatically, old folder kept' ((@($up6.Switched) -contains 'ffmpeg') -and ($global:T55Switched -contains 'ffmpeg\ffmpeg-9.9') -and (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9\ffmpeg.exe')) -and (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-7.0\ffmpeg.exe'))) ("switched $(@($up6.Switched) -join ',')")
+
+    # Failed ffmpeg download (bad SHA-256): the old ffmpeg stays configured, nothing half-installed.
+    Remove-Item -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9') -Recurse -Force
+    $rel6.binaries.ffmpeg.sha256 = ('0' * 64)
+    [System.IO.File]::WriteAllText((Join-Path $app6 'release.json'), ($rel6 | ConvertTo-Json -Depth 6), $enc6)
+    [System.IO.File]::WriteAllText((Join-Path $app6 'data\update\applied.json'), '{"lastVersion":"2026-12.RC1","steps":[]}', $enc6)
+    $global:T55Switched = @()
+    $up7 = Invoke-AppUpgradeSteps -Root $app6 -ConfigPath $cfg6 -NoReload
+    Assert-Case 'upgrade: failed ffmpeg download keeps the old ffmpeg' ($up7.Ran -and -not (@($up7.Switched) -contains 'ffmpeg') -and -not ($global:T55Switched -contains 'ffmpeg\ffmpeg-9.9') -and -not (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-9.9')) -and (Test-Path -LiteralPath (Join-Path $src6 'ffmpeg\ffmpeg-7.0\ffmpeg.exe'))) ("switched $(@($up7.Switched) -join ',')")
 }
 finally {
     Remove-Item -Path Function:\Set-ScrcpyAdbFolderConfig -ErrorAction SilentlyContinue
+    Remove-Item -Path Function:\Set-FfmpegFolderConfig -ErrorAction SilentlyContinue
     Remove-Variable -Name T55Switched -Scope Global -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $tmp6) { Remove-Item -LiteralPath $tmp6 -Recurse -Force -ErrorAction SilentlyContinue }
 }

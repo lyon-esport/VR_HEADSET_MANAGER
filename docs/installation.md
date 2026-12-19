@@ -88,7 +88,7 @@ The more headsets you capture — and the more viewers watch the restreams — t
 
 ## Updating
 
-The in-app update (**Config → App Configuration → Updates**) downloads the net install package. On the first start of the new version, VRHM downloads the scrcpy and MediaMTX versions of that release (SHA-256 checked) and switches to them; the previous versions stay on disk until then, so a failed download keeps the app running on them. FFmpeg is never changed by an update: update it from **Bundled programs** if you want the new version. On a PC without internet, upload the full package with **Install from zip file(s)** instead.
+The in-app update (**Config → App Configuration → Updates**) downloads the package the release names: the net install package for a minor update, the full package for a major update (a major update installs the new version in a new folder and imports your data from the old one, so it starts with every tool in place, also offline). On the first start after a minor update, VRHM downloads the scrcpy, MediaMTX and FFmpeg versions of that release (SHA-256 checked) and switches to them; the previous versions stay on disk (rollback from **Bundled programs**), and a failed download keeps the app running on them. On a PC without internet, upload the full package with **Install from zip file(s)** instead.
 
 To update by hand:
 

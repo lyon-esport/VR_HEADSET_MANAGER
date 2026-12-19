@@ -52,11 +52,11 @@
 .PARAMETER Package
     Net | Full | Both (default Both). ADR-0058.
       Net  = <folder>.v<version>.zip: no scrcpy, MediaMTX or ffmpeg. The app downloads the builds
-             pinned in release.json "binaries" (official URL + SHA-256) at its first start. This is
-             the zip the in-app updater takes (release.json zipName), so an older updater keeps working.
+             pinned in release.json "binaries" (official URL + SHA-256) at its first start. A MINOR
+             update downloads this zip (release.json zipName), so an older updater keeps working.
       Full = <folder>.v<version>.full.zip: the same files plus scrcpy, MediaMTX and ffmpeg
              (ffmpeg.exe, ffprobe.exe, LICENSE, README.txt with the GPL source link), for a PC
-             without internet.
+             without internet. A MAJOR update (new installation) downloads this zip.
     Both packages carry the same "binaries" block. The official zips are downloaded once into
     .dev\binary-cache\ and their main files must be byte-identical to the dev folders under sources\
     (the builds that were tested), else the build stops.
@@ -492,9 +492,13 @@ if ($buildFull) {
 }
 
 # Copy of the manifest beside the zips (release asset "release.json"): zipName/zipSha256/zipSize name
-# the zip the in-app updater downloads (net when built), "packages" lists both.
+# the zip the in-app updater downloads, "packages" lists both. A MINOR update downloads the net zip
+# (the new version fetches its pinned tools at first start). A MAJOR update is a new installation
+# (Install-AppMajorRelease, also in older updaters) and downloads the FULL zip, so it works offline
+# and starts with every tool in place. "updatePackage" says which one.
 $manifest = if ($netManifest) { $netManifest } else { $fullManifest }
-$updKey = if ($packages.Contains('net')) { 'net' } else { 'full' }
+$updKey = if ($UpdateType -eq 'Major' -and $packages.Contains('full')) { 'full' } elseif ($packages.Contains('net')) { 'net' } else { 'full' }
+$manifest['updatePackage'] = $updKey
 $manifest['zipName']   = $packages[$updKey].name
 $manifest['zipSha256'] = $packages[$updKey].sha256
 $manifest['zipSize']   = $packages[$updKey].size

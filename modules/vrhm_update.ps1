@@ -2012,11 +2012,12 @@ function Get-AppUpdateConfigChanges {
 
 function Get-UpgradeFolderVersion {
     # Version text of a binary folder name through the existing parsers (regex fallback), or $null.
-    param([ValidateSet('scrcpy', 'mediamtx')][string]$Binary, [string]$Folder)
+    param([ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary, [string]$Folder)
     if ([string]::IsNullOrWhiteSpace($Folder)) { return $null }
     if ($Binary -eq 'scrcpy' -and (Get-Command -Name Get-ScrcpyVersion -ErrorAction SilentlyContinue)) { return (Get-ScrcpyVersion -ScrcpyFolder $Folder) }
     if ($Binary -eq 'mediamtx' -and (Get-Command -Name Get-MediaMtxVersion -ErrorAction SilentlyContinue)) { return (Get-MediaMtxVersion -MediaMtxFolder $Folder) }
     $leaf = Split-Path -Path $Folder -Leaf
+    if ($Binary -eq 'ffmpeg') { if ($leaf -match '^ffmpeg-(\d+(?:\.\d+){1,3})') { return $Matches[1] }; return $null }
     if ($leaf -match 'v(\d+(?:\.\d+){1,2})') { return $Matches[1] }
     return $null
 }
@@ -2025,7 +2026,7 @@ function Invoke-AppUpgradeSteps {
     <#
     .SYNOPSIS
         First start after an update (spec S9): merges new template config keys, switches pinned
-        scrcpy/ADB and mediamtx folders to the template's newer ones, runs modules\upgrade\<v>.ps1 steps
+        scrcpy/ADB, mediamtx and ffmpeg folders to the template's newer ones (pinned build downloaded first), runs modules\upgrade\<v>.ps1 steps
         (lastVersion < v <= current core, version order) and records data\update\applied.json.
         Cheap no-op when lastVersion = current core; dev tree / test build: nothing; first install: only
         records the version. Never throws. Returns @{Ran;Added;Switched;Steps;Error}.
@@ -2092,10 +2093,12 @@ function Invoke-AppUpgradeSteps {
             }
             if (-not $NoReload -and $res.Added.Count -gt 0 -and (Get-Command -Name Get-Config -ErrorAction SilentlyContinue)) { Get-Config | Out-Null }
 
-            # 2. pinned binaries (never ffmpeg)
+            # 2. pinned binaries: scrcpy/ADB, mediamtx and ffmpeg follow the versions of the release (ADR-0058).
+            # The previous folder stays on disk (rollback); a failed download keeps the old version.
             $pins = @(
                 @{ Name = 'scrcpy'; Exe = 'scrcpy.exe'; Get = { param($o) $o.scrcpy.folder }; Set = 'Set-ScrcpyAdbFolderConfig' },
-                @{ Name = 'mediamtx'; Exe = 'mediamtx.exe'; Get = { param($o) $o.mediamtx.folder }; Set = 'Set-MediaMtxFolderConfig' }
+                @{ Name = 'mediamtx'; Exe = 'mediamtx.exe'; Get = { param($o) $o.mediamtx.folder }; Set = 'Set-MediaMtxFolderConfig' },
+                @{ Name = 'ffmpeg'; Exe = 'ffmpeg.exe'; Get = { param($o) $o.ffmpeg.folder }; Set = 'Set-FfmpegFolderConfig' }
             )
             foreach ($pin in $pins) {
                 try {
@@ -2115,7 +2118,9 @@ function Invoke-AppUpgradeSteps {
                     $cv = Get-UpgradeFolderVersion -Binary $pin.Name -Folder $cf
                     $tv = Get-UpgradeFolderVersion -Binary $pin.Name -Folder $tf
                     if (-not $tv) { continue }
-                    if ($cv -and ([version]$tv) -le ([version]$cv)) { continue }
+                    $older = $true
+                    if ($cv) { try { $older = (([version]$tv) -gt ([version]$cv)) } catch { $older = $true } }
+                    if (-not $older) { continue }
                     if (Get-Command -Name $pin.Set -ErrorAction SilentlyContinue) {
                         & $pin.Set -RelativeFolder $tf
                         $res.Switched += $pin.Name
