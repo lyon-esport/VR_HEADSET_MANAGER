@@ -361,7 +361,7 @@ The request does not carry the server address: the Companion uses the address of
 
 The Global block of the Talk page has two sliders: **Headset speaker** (how loud the operator voice plays in the
 headsets, `PTT.headset_speaker_pct`) and **Headset mic** (how loud the operators hear the players,
-`PTT.headset_mic_pct`). **Customize per headset** shows the same two sliders on every tile; a headset value wins over
+`PTT.headset_mic_pct`). **Customize per headset** shows the same two sliders on every tile instead (the global sliders are hidden while it is on); a headset value wins over
 the global one, and **Same as all** removes it. The button is remembered per browser; the values are on the server
 (per-headset values in the database, `app_kv` row `voice_levels`), so every tab and every operator sees the same.
 

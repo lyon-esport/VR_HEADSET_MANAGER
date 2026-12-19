@@ -440,7 +440,8 @@
     if (g && !(levelEdit && g.contains(levelEdit))) {
       var sig = ['g', levelOf(0, 'speaker'), levelOf(0, 'mic'), levelsCustom].join('|');
       if (g.getAttribute('data-sig') !== sig) {
-        g.innerHTML = levelSlider('speaker', 0) + levelSlider('mic', 0) +
+        // Per-headset mode: each tile has its own sliders, the global ones are hidden (only the toggle stays).
+        g.innerHTML = (levelsCustom ? '' : levelSlider('speaker', 0) + levelSlider('mic', 0)) +
           '<button type="button" class="btn small btn-custom" data-levels-custom aria-pressed="' + levelsCustom + '">' + esc(t(levelsCustom ? 'LevelsCustomOn' : 'LevelsCustom')) + '</button>';
         g.setAttribute('data-sig', sig);
       }
