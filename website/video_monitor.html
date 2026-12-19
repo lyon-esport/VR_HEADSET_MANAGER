@@ -259,23 +259,18 @@
     }
     .cell-bottom > * { pointer-events: auto; }
     .status-hidden.timer-hidden .cell-ptt { display: none !important; }   /* nooverlay / wall view without overlays */
-    /* Talk buttons of a tile: the same compact pill as the accessory chips next to them (scaled with the cell). */
-    .cell-bottom .ptt-btn {
-      min-width: 0; min-height: 0;
-      padding: 2px 8px; gap: 4px;
-      font-size: max(10px, 1.5cqw); line-height: 1.2;
-    }
-    .cell-bottom .ptt-btn svg { width: 1.2em; height: 1.2em; }
-    .cell-bottom .ptt-btn .ptt-dot { width: 0.7em; height: 0.7em; }
-    .cell-bottom .ptt-btn .ptt-ear { width: 2.4em; height: 0.4em; }
+    /* Talk buttons of a tile (ptt_button.js): their own row ABOVE the accessory chips, centred, at a
+       size a finger can hit (36 px, the ptt_button.js default). The chips keep the bottom row.
+       Phone call: Join / Leave and Mute side by side on that row. */
+    .cell-bottom { width: 70%; flex-wrap: wrap; justify-content: center; row-gap: 6px; }
+    .cell-bottom > .ptt-btn { order: 1; flex: 0 0 auto; box-shadow: 0 2px 8px rgba(0,0,0,0.5); }
+    .cell-bottom > .cell-accessories { order: 2; flex: 0 0 100%; }
     .cell-bottom .ptt-btn2 { margin-left: 0; }
-    /* One row when it fits: the chips keep their width, the row wraps (button below) only on a narrow tile. */
-    .cell-bottom { flex-wrap: wrap; justify-content: center; row-gap: 4px; width: max-content; }
-    .cell-bottom > .cell-accessories, .cell-bottom > .ptt-btn { flex: 0 0 auto; }
-    /* Narrow tile: icon only (the label stays in the tooltip and aria-label). */
-    @container (max-width: 420px) {
+    /* Narrow tile: same size, icon only (the label stays in the tooltip and aria-label). */
+    @container (max-width: 360px) {
       .cell-bottom .ptt-btn > span:nth-child(3),
       .cell-bottom .ptt-btn2 > span:nth-child(2) { display: none; }
+      .cell-bottom .ptt-btn { padding: 4px 10px; }
     }
     .cell-accessories .acc-row { justify-content: center; }
     .cell-accessories .acc-row { font-size: max(10px, 1.5cqw); }
