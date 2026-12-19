@@ -257,16 +257,20 @@ function Get-UsbDeviceSnapshot {
         $wifiAdbOpen = $false
         if ($ip) { $wifiAdbOpen = ($Presence.WifiTransports -contains "${ip}:${AdbPort}") }
 
-        # ONE pm list call answers both app checks (WiFi ADB app + ADB auto-enable app, S10-6).
+        # ONE pm list call answers the app checks (WiFi ADB app + ADB auto-enable app, S10-6,
+        # + OpenHaptic Bridge for the new-headset dialog).
         $apkInstalled = $false
         $autoEnableInstalled = $false
-        $pkgNames = @(@($PackageName, $AutoEnablePackageName) | Where-Object { $_ -and $_ -match '^[A-Za-z0-9._]+$' })
+        $ohbInstalled = $false
+        $ohbPackageName = 'fr.lyonesport.openhaptic'
+        $pkgNames = @(@($PackageName, $AutoEnablePackageName, $ohbPackageName) | Where-Object { $_ -and $_ -match '^[A-Za-z0-9._]+$' })
         if ($pkgNames.Count -gt 0) {
             $grepArgs = ($pkgNames | ForEach-Object { "-e $_" }) -join ' '
             $pmResult = Invoke-AdbCmd -Device $usbDevice -Command "pm list packages | grep $grepArgs; true" -ShellScript -adb $adb -SilentOnFail
             if ($pmResult -ne $false) {
                 if ($PackageName) { $apkInstalled = [bool](@($pmResult) | Where-Object { $_ -match "^package:$([regex]::Escape($PackageName))\s*$" }) }
                 if ($AutoEnablePackageName) { $autoEnableInstalled = [bool](@($pmResult) | Where-Object { $_ -match "^package:$([regex]::Escape($AutoEnablePackageName))\s*$" }) }
+                $ohbInstalled = [bool](@($pmResult) | Where-Object { $_ -match "^package:$([regex]::Escape($ohbPackageName))\s*$" })
             }
         }
 
@@ -281,6 +285,7 @@ function Get-UsbDeviceSnapshot {
             WifiAdbOpen    = $wifiAdbOpen
             ApkInstalled   = $apkInstalled
             AutoEnableInstalled = $autoEnableInstalled
+            OhbInstalled   = $ohbInstalled
             UsbSpeed       = (Get-UsbDeviceSpeed -Serial $deviceId)
             Port           = $null
             ReadAt         = (Get-Date)

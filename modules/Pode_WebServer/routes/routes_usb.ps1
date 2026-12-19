@@ -798,6 +798,7 @@ function Invoke-RouteUsbdeviceinfo {
                 wifiAdbOpen = $details.WifiAdbOpen
                 apkInstalled = $details.ApkInstalled
                 autoEnableInstalled = [bool]($details.PSObject.Properties['AutoEnableInstalled'] -and $details.AutoEnableInstalled)
+                ohbInstalled = [bool]($details.PSObject.Properties['OhbInstalled'] -and $details.OhbInstalled)
                 alreadyRegistered = $alreadyReg
             }
         }

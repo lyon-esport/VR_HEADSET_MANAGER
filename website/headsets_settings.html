@@ -4405,9 +4405,16 @@
           apps += ndmCard('VRHM Companion app', '', 'Install, update or remove it. A registered headset gets it automatically.',
             '<button class="ndm-action-btn" id="ndm-btn-adb-tools" style="border-color:rgba(37,99,235,0.45);background:rgba(37,99,235,0.08)">' + _dlSvg13 + 'Manage helper apps</button>');
           // OpenHaptic Bridge (optional, downloaded from its GitHub release: never shipped with VRHM).
-          apps += ndmCard(helperAppLink(OHB_HOMEPAGE, 'OpenHaptic Bridge') + ' ' + internetTagHtml(), '',
-            'Optional: haptic vests and guns (bHaptics, ProTube...). Installed from its latest GitHub release.',
-            '<button class="ndm-action-btn" id="ndm-btn-ohb">' + _dlSvg13 + 'Install OpenHaptic Bridge</button>');
+          // Installed: say so and offer Update (forces the latest release, versions in the sub-view).
+          if (_ndmData.ohbInstalled) {
+            apps += ndmCard(helperAppLink(OHB_HOMEPAGE, 'OpenHaptic Bridge') + ' ' + internetTagHtml(), ndmOk('Installed'),
+              'Haptic vests and guns (bHaptics, ProTube...). It updates itself; Update forces the latest GitHub release.',
+              '<button class="ndm-action-btn" id="ndm-btn-ohb">' + _dlSvg13 + 'Update OpenHaptic Bridge</button>');
+          } else {
+            apps += ndmCard(helperAppLink(OHB_HOMEPAGE, 'OpenHaptic Bridge') + ' ' + internetTagHtml(), '',
+              'Optional: haptic vests and guns (bHaptics, ProTube...). Installed from its latest GitHub release.',
+              '<button class="ndm-action-btn" id="ndm-btn-ohb">' + _dlSvg13 + 'Install OpenHaptic Bridge</button>');
+          }
 
           html += '<div class="ndm-grid">' +
                     '<div class="ndm-col"><div class="ndm-col-title">Network</div>' + net + '</div>' +
