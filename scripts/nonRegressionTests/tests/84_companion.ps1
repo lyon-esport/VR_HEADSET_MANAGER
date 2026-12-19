@@ -111,7 +111,7 @@ Invoke-RegressionTest -Name '/api/config/save refuses an unknown ADB.info_source
     $s = Invoke-VrmApi -Path '/api/config/save' -Method POST -Body $bad -TimeoutSec 180
     Add-TestEvidence ("save with info_source=bogus: HTTP {0} {1}" -f $s.StatusCode, $s.Raw)
     Assert-Equal 400 $s.StatusCode 'invalid info_source -> 400'
-    Assert-Match 'info_source' ([string]$s.Raw) 'the error names info_source'
+    Assert-Match ([string]$s.Raw) 'info_source' 'the error names info_source'
     $after = [string](Get-Nrt84Config).ADB.info_source
     Assert-Equal $before $after 'config.json unchanged'
 }

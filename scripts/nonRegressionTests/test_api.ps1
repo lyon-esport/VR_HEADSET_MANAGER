@@ -129,6 +129,7 @@ function Invoke-VrmApi {
     }
     catch [System.Net.WebException] {
         # Meaningful non-2xx: read the status and body off the response.
+        $webErr      = $_
         $webResponse = $_.Exception.Response
         if ($null -ne $webResponse) {
             try {
@@ -141,6 +142,11 @@ function Invoke-VrmApi {
             }
             catch {
                 $result.Error = $_.Exception.Message
+            }
+            # Windows PowerShell 5.1 may already have read the error body into
+            # ErrorDetails, leaving the response stream empty: use that copy.
+            if (-not $result.Raw -and $webErr.ErrorDetails -and $webErr.ErrorDetails.Message) {
+                $result.Raw = [string]$webErr.ErrorDetails.Message
             }
         }
         else {
