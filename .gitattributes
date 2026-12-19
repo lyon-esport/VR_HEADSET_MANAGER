@@ -1,0 +1,2 @@
+# The VRHM Companion probe catalogue is served to headsets byte for byte and its tests require LF.
+templates/companion/*.json text eol=lf
