@@ -1664,6 +1664,8 @@
             PttHangUp           = 'Hang up'
             CallEnded           = 'The call was ended.'
             JoinCall            = 'Join call'
+            InCallWith          = 'In call: {0}'
+            InCallWithTip       = 'This headset is in your call with {0}. Press to leave that call.'
             LeaveCall           = 'Leave call'
             JoinCallTip         = 'Talk to this headset only and hear it at once.'
             JoinGroup           = 'Join {0}'

@@ -1664,6 +1664,8 @@
             PttHangUp           = 'Raccrocher'
             CallEnded           = 'L''appel a ete termine.'
             JoinCall            = 'Rejoindre l''appel'
+            InCallWith          = 'En appel : {0}'
+            InCallWithTip       = 'Ce casque est dans votre appel avec {0}. Appuyer pour quitter cet appel.'
             LeaveCall           = 'Quitter l''appel'
             JoinCallTip         = 'Parler a ce casque seulement et l''entendre tout de suite.'
             JoinGroup           = 'Rejoindre {0}'

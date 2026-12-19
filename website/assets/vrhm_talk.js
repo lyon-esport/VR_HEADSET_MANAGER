@@ -91,6 +91,8 @@
     PttHangUp: 'Hang up',
     CallEnded: 'The call was ended.',
     JoinCall: 'Join call',
+    InCallWith: 'In call: {0}',
+    InCallWithTip: 'This headset is in your call with {0}. Press to leave that call.',
     LeaveCall: 'Leave call',
     JoinCallTip: 'Talk to this headset only and hear it at once.',
     JoinGroup: 'Join {0}',
@@ -516,7 +518,7 @@
     if (isTyping(e.target)) return;
     var target = null;
     if (isHotkey(e)) {
-      if (joined && phone()) { e.preventDefault(); if (!e.repeat) toggleMute(); return; }   // phone call: the hotkey mutes / unmutes
+      if ((joined || other()) && phone()) { e.preventDefault(); if (!e.repeat) pressMute(); return; }   // phone call: the hotkey mutes / unmutes
       target = joined ? joined.target : selected;
     }
     else if (e.key === 'Enter' && e.target.closest && e.target.closest('.ptt')) target = targetOfButton(e.target.closest('.ptt'));
@@ -1084,6 +1086,41 @@
     joinSync(); updateDynamic();
     if (quiet) toast(quiet, true);
   }
+  // ---- the call of another page of this browser (CallMode.link): shown here, its buttons act on that page ----
+  var link = window.CallMode.link({
+    operator: function () { return opName || VC.storedName(); },
+    get: function () {
+      var j = joined ? { type: joined.target.type, id: joined.target.id || 0, muted: !!joined.muted, at: joined.at, ids: targetHeadsetIds(joined.target), place: targetLabel(joined.target) } : null;
+      return { joined: j, talking: talk ? talk.key : '', talkIds: talk ? targetHeadsetIds(talk.target) : [] };
+    },
+    onCommand: function (c) {
+      var tg = c.target || {};
+      if (c.action === 'leave') { if (joined) leave(); return; }
+      if (c.action === 'mute' || c.action === 'unmute') { if (joined && joined.muted !== (c.action === 'mute')) toggleMute(); return; }
+      if (c.action === 'join' && joined && (tg.type === 'all' || tg.type === 'group' || tg.type === 'headset')) join({ type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0) });
+    },
+    onChange: function () { updateDynamic(); }
+  });
+  function other() { if (joined) return null; var r = link.remote(); return r && r.joined ? r.joined : null; }
+  function otherTo(tg) { var o = other(); return !!(o && targetKey({ type: o.type, id: o.id }) === targetKey(tg)); }
+  // The call (of this page or another one) that covers headset -HeadsetId through everybody or a group, or null.
+  function coveringCall(id) {
+    var j = joined ? { type: joined.target.type, ids: targetHeadsetIds(joined.target), place: targetLabel(joined.target), muted: joined.muted, at: joined.at } : other();
+    return j && j.type !== 'headset' && (j.ids || []).indexOf(id) >= 0 ? j : null;
+  }
+  // A Join / Leave / Mute press: on the call of another page when it has one, else here.
+  function pressJoin(tg) {
+    if (tg.type === 'headset' && coveringCall(tg.id)) { if (joined) leave(); else link.send({ action: 'leave' }); return; }
+    if (joinedTo(tg)) leave();
+    else if (otherTo(tg)) link.send({ action: 'leave' });
+    else if (other()) link.send({ action: 'join', target: { type: tg.type, id: tg.id || 0 } });
+    else join(tg);
+  }
+  function pressMute() {
+    if (joined) { toggleMute(); return; }
+    var o = other();
+    if (o) link.send({ action: o.muted ? 'unmute' : 'mute' });
+  }
   function toggleMute() {
     if (!joined) return;
     joined.muted = !joined.muted;
@@ -1172,10 +1209,11 @@
   }
   function sessTarget(el) { var type = el.getAttribute('data-type'); return { type: type, id: type === 'all' ? 0 : parseInt(el.getAttribute('data-id'), 10) || 0 }; }
   function sessPlaceName(tg) { var g = tg.type === 'group' ? groupById(tg.id) : null; return g ? g.name : ''; }
-  function sessHtml(tg, me, c, ck, empty, why) {
+  function sessHtml(tg, me, c, ck, empty, why, muted, cover) {
     var mini = tg.type === 'headset', gn = sessPlaceName(tg), h = '';
     if (!mini) h += '<span class="conf-text"></span>';
-    var label = me ? (mini ? t('LeaveCall') : c ? t('LeaveConference') : tg.type === 'all' ? t('LeaveAll') : t('LeaveGroup', gn))
+    if (cover) why = '';
+    var label = cover ? t('InCallWith', cover.place || '') : me ? (mini ? t('LeaveCall') : c ? t('LeaveConference') : tg.type === 'all' ? t('LeaveAll') : t('LeaveGroup', gn))
                    : (mini ? t('JoinCall') : c ? t('JoinConference') : tg.type === 'all' ? t('JoinAll') : t('JoinGroup', gn));
     var off = !me && (empty || !!why);
     if (!phone()) {
@@ -1184,8 +1222,8 @@
         ' title="' + esc(empty ? t('PttEmptyGroup') : why || t('HoldToTalkTip')) + '">' + esc(t('HoldToTalk')) + '</button></div>';
     } else {
       h += '<div class="sess-row"><button type="button" class="join' + (me ? ' leave' : '') + (mini ? ' mini' : '') + '" data-join aria-pressed="' + me + '"' + (off ? ' disabled' : '') +
-        ' title="' + esc(empty ? t('PttEmptyGroup') : why || (me ? '' : t(mini ? 'JoinCallTip' : 'JoinTip'))) + '"><span data-jtext>' + esc(label) + '</span></button>';
-      if (me) h += '<button type="button" class="mute' + (joined.muted ? ' on' : '') + (mini ? ' mini' : '') + '" data-mute aria-pressed="' + !!joined.muted + '" title="' + esc(t('MuteTip')) + '">' + esc(t(joined.muted ? 'Muted' : 'Mute')) + '</button>';
+        ' title="' + esc(cover ? t('InCallWithTip', cover.place || '') : empty ? t('PttEmptyGroup') : why || (me ? '' : t(mini ? 'JoinCallTip' : 'JoinTip'))) + '"><span data-jtext>' + esc(label) + '</span></button>';
+      if (me) h += '<button type="button" class="mute' + (muted ? ' on' : '') + (mini ? ' mini' : '') + '" data-mute aria-pressed="' + !!muted + '" title="' + esc(t('MuteTip')) + '">' + esc(t(muted ? 'Muted' : 'Mute')) + '</button>';
       h += '</div>';
     }
     if (ck) h += '<button type="button" class="conf-btn' + (c ? ' on' : '') + '" data-conf-switch="' + ck + '"' + (confBusy[ck] || (empty && !c) ? ' disabled' : '') + ' title="' + esc(t('ConferenceTip')) + '">' + esc(t(c ? 'ConfStop' : 'ConfStart')) + '</button>';
@@ -1195,13 +1233,14 @@
   function renderSessions() {
     var els = document.querySelectorAll('[data-sess]');
     for (var i = 0; i < els.length; i++) {
-      var el = els[i], tg = sessTarget(el), me = joinedTo(tg), ck = confKeyOf(tg), c = ck ? conference(ck) : null;
+      var el = els[i], tg = sessTarget(el), oth = !joined && otherTo(tg), cover = tg.type === 'headset' ? coveringCall(tg.id) : null;
+      var jn = cover || (oth ? other() : joined), me = joinedTo(tg) || oth || !!cover, ck = confKeyOf(tg), c = ck ? conference(ck) : null;
       var empty = tg.type === 'group' && !(groupById(tg.id) && groupById(tg.id).headsetIds.length);
       var why = targetOff(tg) || '';
-      var sig = [me, me && joined.muted, phone(), !!c, !!confBusy[ck], empty, why, sessPlaceName(tg)].join('|');
-      if (el.getAttribute('data-sig') !== sig && !(heldBtn && el.contains(heldBtn))) { el.innerHTML = sessHtml(tg, me, c, ck, empty, why); el.setAttribute('data-sig', sig); }
-      if (me && tg.type === 'headset' && phone()) {
-        var jt = el.querySelector('[data-jtext]'), lt = t('LeaveCall') + ' ' + window.CallMode.duration(Date.now() - joined.at);
+      var sig = [me, me && !!jn.muted, phone(), !!c, !!confBusy[ck], empty, why, sessPlaceName(tg), cover ? cover.place : ''].join('|');
+      if (el.getAttribute('data-sig') !== sig && !(heldBtn && el.contains(heldBtn))) { el.innerHTML = sessHtml(tg, me, c, ck, empty, why, me && !!jn.muted, cover); el.setAttribute('data-sig', sig); }
+      if (me && !cover && tg.type === 'headset' && phone()) {
+        var jt = el.querySelector('[data-jtext]'), lt = t('LeaveCall') + ' ' + window.CallMode.duration(Date.now() - jn.at);
         if (jt && jt.textContent !== lt) jt.textContent = lt;
       }
       var tx = el.querySelector('.conf-text');
@@ -1536,6 +1575,7 @@
   }
   function updateDynamic() {
     readySync();
+    link.publish();
     // The operator name cannot change while talking.
     var nameLock = !!talk;
     var nameEl = $('op-name');
@@ -1870,8 +1910,8 @@
     var cs = el.closest('[data-conf-switch]');
     if (cs) { switchConference(cs.getAttribute('data-conf-switch')); return; }
     var jb = el.closest('[data-join]');
-    if (jb) { var st = sessTarget(jb.closest('[data-sess]')); if (joinedTo(st)) leave(); else join(st); return; }
-    if (el.closest('[data-mute]')) { toggleMute(); return; }
+    if (jb) { pressJoin(sessTarget(jb.closest('[data-sess]'))); return; }
+    if (el.closest('[data-mute]')) { pressMute(); return; }
     var lt = el.closest('[data-listen-target]');
     if (lt) { toggleListenTarget({ type: lt.getAttribute('data-listen-target'), id: parseInt(lt.getAttribute('data-listen-id'), 10) || 0 }); return; }
     var lb = el.closest('[data-listen]');

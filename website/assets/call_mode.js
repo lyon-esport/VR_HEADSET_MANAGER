@@ -7,6 +7,12 @@
  *   CallMode.onChange(function (here) {...})        // here = changed on this page
  *   CallMode.bind(el, { t: t, text: true })         // draws the switch in el; text = name and hint of the active mode
  *   CallMode.duration(ms) -> '1:05'                 CallMode.ICON.walkie | phone | hangup
+ *   CallMode.link({ operator, get, onCommand, onChange }) -> { publish(), remote(), send(cmd) }
+ *     One live call per operator in this browser: every open page (Talk page, capture pages, same origin) tells the
+ *     others its call (get() -> { joined: {type,id,muted,at,hold} | null, talking: 'headset:3' | '' }) over the
+ *     BroadcastChannel 'vrhm-call'. remote() = the call of another page with the same operator name (or null);
+ *     send({action: 'leave' | 'mute' | 'unmute' | 'join', target}) asks that page, which owns the microphone, to do it.
+ *     A page that closes says so; one silent for 6 s is forgotten.
  */
 (function () {
   'use strict';
@@ -67,11 +73,62 @@
     views.push(v);
     draw(v);
   }
+  // ---- the live call shared by the open pages of this browser ---------------------------------------
+  var LINK_BEAT_MS = 2000, LINK_LOST_MS = 6000;
+  function link(opt) {
+    var self = Math.random().toString(36).slice(2, 10), peers = {}, ch = null, last = '';
+    try { ch = new BroadcastChannel('vrhm-call'); } catch (e) { ch = null; }
+    function op() { try { return String(opt.operator() || ''); } catch (e) { return ''; } }
+    function post(m) { if (!ch) return; m.from = self; m.op = op(); try { ch.postMessage(m); } catch (e) {} }
+    function changed2() { if (opt.onChange) { try { opt.onChange(); } catch (e) {} } }
+    function publish(force) {
+      var s = {};
+      try { s = opt.get() || {}; } catch (e) {}
+      var m = { kind: 'state', joined: s.joined || null, talking: s.talking || '' }, sig = JSON.stringify([m.joined, m.talking, op()]);
+      if (!force && sig === last) return;
+      last = sig; post(m);
+    }
+    function prune() {
+      var now = Date.now(), gone = false;
+      Object.keys(peers).forEach(function (k) { if (now - peers[k].seen > LINK_LOST_MS) { delete peers[k]; gone = true; } });
+      return gone;
+    }
+    function remote() {
+      prune();
+      var best = null, o = op();
+      Object.keys(peers).forEach(function (k) {
+        var p = peers[k];
+        if (p.op !== o || !(p.joined || p.talking)) return;
+        if (!best || ((p.joined && p.joined.at) || 0) > ((best.joined && best.joined.at) || 0)) best = p;
+      });
+      return best;
+    }
+    if (ch) ch.onmessage = function (e) {
+      var m = e.data || {};
+      if (!m.from || m.from === self) return;
+      if (m.kind === 'state') {
+        var old = peers[m.from], was = old ? JSON.stringify([old.joined, old.talking, old.op]) : '';
+        peers[m.from] = { from: m.from, op: m.op, joined: m.joined || null, talking: m.talking || '', seen: Date.now() };
+        if (JSON.stringify([m.joined || null, m.talking || '', m.op]) !== was) changed2();
+      } else if (m.kind === 'gone') { if (peers[m.from]) { delete peers[m.from]; changed2(); } }
+      else if (m.kind === 'hello') publish(true);
+      else if (m.kind === 'cmd' && m.to === self && m.op === op() && opt.onCommand) { try { opt.onCommand(m.cmd || {}); } catch (x) {} }
+    };
+    setInterval(function () { publish(true); if (prune()) changed2(); }, LINK_BEAT_MS);
+    window.addEventListener('pagehide', function () { post({ kind: 'gone' }); });
+    post({ kind: 'hello' });
+    return {
+      publish: function () { publish(false); },
+      remote: remote,
+      send: function (cmd) { var r = remote(); if (!r) return false; post({ kind: 'cmd', to: r.from, cmd: cmd }); return true; }
+    };
+  }
+
   read();
   window.addEventListener('storage', function (e) { if (e.key === KEY || e.key === null) { var was = get(); read(); if (get() !== was) changed(false); } });
 
   window.CallMode = {
-    get: get, set: set, bind: bind, ICON: ICON,
+    get: get, set: set, bind: bind, ICON: ICON, link: link,
     configure: function (s) { fallback = s && s.latchMode ? 'phone' : 'walkie'; changed(false); },
     onChange: function (fn) { listeners.push(fn); },
     duration: function (ms) { var s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2); }

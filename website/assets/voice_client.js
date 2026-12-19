@@ -381,6 +381,9 @@
       ready.sentKey = on ? ids.join(',') : '';
       api('POST', '/api/voice/ready', { operator: hooks.operator(), voiceId: vc.voiceId, headsetIds: ids, on: on }, 15000).then(function (r) {
         vc.readyOn = (r.ok && r.data && r.data.ok && on) ? (r.data.ready || []) : [];
+        // The microphone stays open between talks only where a headset really keeps the path ready.
+        if (vc.readyOn.length) { if (mic.granted) micOpen().catch(function () {}); }
+        else if (!vc.talk && !mic.testing) micClose();
         call('onConn');
       }).catch(function () {}).then(function () {
         ready.busy = false;
@@ -400,7 +403,6 @@
         clearTimeout(idleTimer);
         vc.connect();
         ready.timer = setInterval(readySend, READY_RENEW_MS);
-        if (mic.granted) micOpen().catch(function () {});
       } else {
         vc.readyOn = [];
         if (!vc.talk && !mic.testing) micClose();
@@ -445,13 +447,13 @@
       return c;
     }
     function stopStream(s) { if (s) s.getTracks().forEach(function (tr) { try { tr.onended = null; tr.stop(); } catch (e) {} }); }
-    function micWanted() { return !!(vc.talk || mic.testing || vc.readyIds.length); }
+    function micWanted() { return !!(vc.talk || mic.testing || vc.readyOn.length); }
 
     function micClose() {
       clearInterval(meter.timer); meter.timer = 0;
       if (meter.src) { try { meter.src.disconnect(); } catch (e) {} }
       if (mic.ec) { try { if (playedNode) playedNode.disconnect(mic.ec); mic.ec.disconnect(); mic.ec.port.postMessage('stop'); } catch (e) {} mic.ec = null; }
-      meter.src = null; meter.analyser = null; meter.silentSince = 0;
+      meter.src = null; meter.analyser = null; meter.silentSince = 0; meter.heard = false;
       stopStream(mic.stream);
       mic.stream = null;
       call('onLevel', 0, false);
@@ -517,13 +519,14 @@
       for (var i = 0; i < meter.buf.length; i++) sum += meter.buf[i] * meter.buf[i];
       var rms = Math.sqrt(sum / meter.buf.length), now = Date.now();
       var level = Math.max(0, Math.min(1, ((rms > 0 ? 20 * Math.log10(rms) : -100) + 60) / 60));   // -60 dBFS = empty, 0 = full
-      if (rms < MIC_SILENT_RMS) { if (!meter.silentSince) meter.silentSince = now; } else meter.silentSince = 0;
-      call('onLevel', level, !!(meter.silentSince && now - meter.silentSince >= MIC_SILENT_WARN_MS));
+      if (rms < MIC_SILENT_RMS) { if (!meter.silentSince) meter.silentSince = now; } else { meter.silentSince = 0; meter.heard = true; }
+      // A phone call is mostly listening: the warning is only for a microphone that never gave any sound since it opened.
+      call('onLevel', level, !meter.heard && !!(meter.silentSince && now - meter.silentSince >= MIC_SILENT_WARN_MS));
     }
 
     // Hold-to-test: shows the level without talking.
     vc.testMic = function (on) {
-      if (!on) { mic.testing = false; if (!vc.talk && !vc.readyIds.length) micClose(); return; }
+      if (!on) { mic.testing = false; if (!vc.talk && !vc.readyOn.length) micClose(); return; }
       if (!micAvailable()) { call('toast', t('NoMicTitle'), true); return; }
       ensureAudioCtx();
       mic.testing = true;
@@ -547,7 +550,7 @@
 
     function endLocal() {
       vc.talk = null;
-      if (mic.testing || vc.readyIds.length) micRoute(); else micClose();
+      if (mic.testing || vc.readyOn.length) micRoute(); else micClose();
       call('onTalk');
       deliveryClear();
       idleLater();
