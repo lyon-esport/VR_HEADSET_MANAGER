@@ -1440,7 +1440,7 @@ function Sync-VoiceReadyMics {
               -not [bool](Get-VoiceSetting -Name 'record_player_answers') -and [string](Get-VoiceSetting -Name 'headset_mic_source') -ne 'scrcpy'
         $wantIds = @()
         if ($on) {
-            $ids = @($State.warm.Values | ForEach-Object { @($_.headsetIds) } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+            $ids = @($State.warm.Values | ForEach-Object { @($_.headsetIds) + @($_['micIds']) } | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
             $conf = [bool](Get-Command -Name Test-VoiceConferenceMember -ErrorAction SilentlyContinue)
             $skip = @()
             foreach ($id in $ids) {
@@ -1499,6 +1499,17 @@ function Sync-VoiceReadyMics {
     return $out
 }
 
+# True when the headset app of -HeadsetId keeps a ready session muted until a talk is meant for it (telemetry
+# capability voiceReadyMute). Without it a ready session plays every talk of the page on that headset, so it gets
+# no ready link. Example: Test-VoiceReadyMuteSupported -HeadsetId 10
+function Test-VoiceReadyMuteSupported {
+    param([Parameter(Mandatory)][int]$HeadsetId)
+    try {
+        $tel = Get-CompanionTelemetry -HeadsetId $HeadsetId
+        return [bool]($tel -and $tel._cap -and $tel._cap.PSObject.Properties['voiceReadyMute'] -and $tel._cap.voiceReadyMute)
+    } catch { return $false }
+}
+
 # Keeps the talk path of an operator page ready on -HeadsetIds (instant press, ADR-0056): each headset plays the
 # path silently (no chime, game not lowered) so a press only updates that session. Call it again within
 # $script:VoiceWarmMaxAgeSec to keep it (the Talk page and the capture pages renew every 60 s); headsets left out
@@ -1528,6 +1539,10 @@ function Set-VoiceReady {
             }
             $want = @(Resolve-VoiceTarget -Type all | Where-Object { $HeadsetIds -contains [int]$_.Id -and $confIds -notcontains [int]$_.Id -and (Get-HeadsetVoiceEnabled -HeadsetId $_.Id) })
         }
+        $micIds = @($want | ForEach-Object { [int]$_.Id })
+        # A ready session plays the operator path; a headset app that cannot keep it muted would play every talk of
+        # this page, whoever it is meant for, so those headsets get no ready link (microphones are still kept ready).
+        $want = @($want | Where-Object { Test-VoiceReadyMuteSupported -HeadsetId ([int]$_.Id) })
         $wantIds = @($want | ForEach-Object { [int]$_.Id })
         $send = @($want | Where-Object { $talkIds -notcontains [int]$_.Id })
         $results = @()
@@ -1538,11 +1553,11 @@ function Set-VoiceReady {
             [void](Send-VoiceCompanion -Rows $dropRows -Path '/voice/stop' -Body @{ path = $path })
         }
         $ready = @(@($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId }) + @($wantIds | Where-Object { $talkIds -contains $_ }))
-        $voicePath = $path; $voiceIds = $ready; $voiceOp = [string]$Operator; $voiceNow = Get-VoiceNowText
+        $voicePath = $path; $voiceIds = $ready; $voiceMics = $micIds; $voiceOp = [string]$Operator; $voiceNow = Get-VoiceNowText
         Edit-VoiceState -Edit {
             param($s)
-            if ($voiceIds.Count -eq 0) { [void]$s.warm.Remove($voicePath) }
-            else { $s.warm[$voicePath] = @{ operator = $voiceOp; headsetIds = $voiceIds; at = $voiceNow } }
+            if ($voiceIds.Count -eq 0 -and $voiceMics.Count -eq 0) { [void]$s.warm.Remove($voicePath) }
+            else { $s.warm[$voicePath] = @{ operator = $voiceOp; headsetIds = $voiceIds; micIds = $voiceMics; at = $voiceNow } }
         }
         [void](Sync-VoiceReadyMics)
         $added = @($ready | Where-Object { $old -notcontains $_ })

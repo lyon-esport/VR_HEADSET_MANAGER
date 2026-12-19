@@ -732,6 +732,23 @@ Assert-Case 'start error: one reason for all is shown as it is' ((Get-VoiceStart
 Assert-Case 'start error: the headset that answered is named' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 404 }, @{ Key = 2; Status = 0 })) -eq 'A: update the Companion')
 Assert-Case 'start error: nobody answered' ((Get-VoiceStartError -Results $sr -Raw @(@{ Key = 1; Status = 0 }, @{ Key = 2; Status = 0 })) -eq (Get-VoiceText -Key 'NoHeadsetReached' -Fallback 'No headset answered.'))
 
+# ------------------------------------------------------------------ ready links never leak a talk to other headsets
+Reset-Fakes
+& {
+    function Get-VoiceConference { return @() }
+    function Test-VoiceReadyMuteSupported { param([int]$HeadsetId) return $false }
+    $r = Set-VoiceReady -Operator 'manu' -VoiceId 'pg09' -HeadsetIds 1, 2, 3
+    Assert-Case 'ready leak: a headset app that cannot keep a ready session muted gets no ready link' ($r.Ok -and @($script:calls | Where-Object { $_.Path -eq '/voice/play' }).Count -eq 0 -and @($r.Ready).Count -eq 0)
+    $w = (Get-VoiceStateData).warm[$r.Path]
+    Assert-Case 'ready leak: its microphone can still be kept ready' ($w -and (@($w['micIds'] | Sort-Object) -join ',') -eq '1,2')
+    $script:calls.Clear()
+    [void](Start-VoicePtt -Operator 'manu' -VoiceId 'pg09' -TargetType headset -TargetId 1)
+    $p = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+    Assert-Case 'ready leak: joining one headset plays on that headset only' ($p.Count -eq 1 -and [int]$p[0].Key -eq 1)
+    [void](Stop-VoiceAll)
+}
+function Test-VoiceReadyMuteSupported { param([int]$HeadsetId) return $true }
+
 # ------------------------------------------------------------------ instant press: links kept ready (ADR-0056)
 Reset-Fakes
 & {
