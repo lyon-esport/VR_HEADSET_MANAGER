@@ -2215,8 +2215,13 @@
         var files = updAsList(d.Files);
         var inc = files.filter(function(f) { return f.Included; });
         var local = inc.filter(function(f) { return f.LocalModified; });
-        var h = '<div style="font-size:12px">' + esc(files.length) + ' changed file(s), ' + esc(inc.length) + ' applied, ' + esc(files.length - inc.length) + ' ignored'
-          + (d.AheadBy != null ? ', ' + esc(d.AheadBy) + ' commit(s) ahead' : '') + '. Local edits that will be overwritten: <b>' + local.length + '</b></div>';
+        // Only files the release ships (scripts/.releaseinclude) are listed: dev-only files (tests,
+        // dev scripts, design docs) are never applied, so they are only counted.
+        var skipped = files.length - inc.length;
+        var h = '<div style="font-size:12px">' + (inc.length ? esc(inc.length) + ' release file(s) to update' : 'No release file changed')
+          + (d.AheadBy != null ? ', ' + esc(d.AheadBy) + ' commit(s) ahead' : '')
+          + (skipped ? ' (' + esc(skipped) + ' dev-only file(s) not shipped)' : '')
+          + '. Local edits that will be overwritten: <b>' + local.length + '</b></div>';
         if (d.Blocked) {
           h += '<div style="font-size:12px;color:#dc2626;margin-top:4px"><b>Blocked:</b><ul style="margin:2px 0 2px 18px;padding:0">';
           updAsList(d.BlockReasons).forEach(function(b) { h += '<li>' + esc(b) + '</li>'; });
@@ -2229,11 +2234,11 @@
           h += '</ul></div>';
         }
         h += updCfgHtml(d.ConfigChanges, 'dev');
-        var ordered = local.concat(files.filter(function(f) { return !(f.Included && f.LocalModified); }));
+        var ordered = local.concat(inc.filter(function(f) { return !f.LocalModified; }));
         h += '<div style="max-height:240px;overflow:auto;font-size:11px;margin-top:6px;font-family:monospace">';
         ordered.forEach(function(f) {
-          h += '<div style="' + (f.Included ? '' : 'opacity:.5') + '">' + (f.LocalModified && f.Included ? '<span style="color:#d97706">[local edit] </span>' : '')
-            + esc(f.Status || '') + ' ' + esc(f.Path) + (f.PreviousPath ? ' (from ' + esc(f.PreviousPath) + ')' : '') + (f.Included ? '' : ' [ignored]') + '</div>';
+          h += '<div>' + (f.LocalModified ? '<span style="color:#d97706">[local edit] </span>' : '')
+            + esc(f.Status || '') + ' ' + esc(f.Path) + (f.PreviousPath ? ' (from ' + esc(f.PreviousPath) + ')' : '') + '</div>';
         });
         h += '</div>';
         out.innerHTML = h;
