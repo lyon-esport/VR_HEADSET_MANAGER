@@ -675,6 +675,74 @@ function Get-AdbWifiModeFallbackDevice {
 }
 
 
+function Wait-HeadsetPreferredWifiDevice {
+    <#
+    .SYNOPSIS
+    For a capture about to start over the NON-preferred WiFi mode: waits a few seconds for the
+    preferred mode to answer and returns that device, or $null to keep the one in hand.
+
+    .DESCRIPTION
+    A capture started over classic ADB while TLS is preferred is moved to TLS by the watchdog
+    a little later (Get-ScrcpyTransportDecision, scrcpy.usb_switch_mode), and that move restarts
+    the stream: the viewers see the picture freeze for several seconds right after every start
+    (at app start the TLS endpoints are not published yet; after a WiFi drop the TLS session
+    comes back a few seconds after the classic one). Waiting here costs a few seconds of start
+    time once instead of a second restart.
+    Waits only when the preferred mode can come: the headset has a serial and either its TLS
+    endpoint is published (the connection failed just now) or its headset app reported TLS
+    support. Polls the published endpoint (memoised app_kv read, no adb spawn) once a second
+    and connects to it with Get-AdbWifiDevice. The endpoints are refreshed by VRMonitor's main
+    thread, so this must run elsewhere (the capture launch jobs do). Never throws.
+
+    .EXAMPLE
+    $better = Wait-HeadsetPreferredWifiDevice -Headset $row -Device $dev -HeadsetId 3
+    #>
+    param(
+        [Parameter(Mandatory = $true)] $Headset,
+        [Parameter(Mandatory = $true)] $Device,
+        [int]$HeadsetId = 0,
+        [int]$TimeoutSec = 8,
+        [string]$adb = $global:adbPath
+    )
+    try {
+        if ($TimeoutSec -le 0 -or -not $Device -or $Device.ConnectionType -ne 'WiFi') { return $null }
+        $preferred = Get-AdbWifiPreferredMode
+        if (-not $preferred) { return $null }
+        $cp = if ($Device.PSObject.Properties['HeadsetPort'] -and $Device.HeadsetPort) { [int]$Device.HeadsetPort } else { Get-ClassicAdbPort }
+        if ((Get-AdbWifiDeviceMode -Device $Device -ClassicPort $cp) -eq $preferred) { return $null }
+        $k = Get-AdbWifiHeadsetKey -Headset $Headset
+        if ($preferred -eq 'TLS') {
+            if (-not $k.Serial) { return $null }
+            $known = [bool](Resolve-HeadsetWifiEndpoint -Headset $Headset -Mode TLS)
+            if (-not $known -and $HeadsetId -gt 0 -and (Get-Command Get-CompanionCapability -ErrorAction SilentlyContinue)) {
+                $known = ((Get-CompanionCapability -HeadsetId $HeadsetId).HasTls -eq $true)
+            }
+            if (-not $known) { return $null }
+        }
+        $label = if ($Headset.Name) { [string]$Headset.Name } elseif ($k.Serial) { $k.Serial } else { [string]$k.Ip }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $ep = Resolve-HeadsetWifiEndpoint -Headset $Headset -Mode $preferred -ClassicPort $cp
+            if ($ep) {
+                $d = Get-AdbWifiDevice -headsetIP $ep.Ip -AdbPort $ep.Port -adb $adb -Quiet
+                if ($d) {
+                    $d | Add-Member -NotePropertyName SerialNumber -NotePropertyValue $k.Serial -Force
+                    $d | Add-Member -NotePropertyName HeadsetIP    -NotePropertyValue $(if ($k.Ip) { $k.Ip } else { $ep.Ip }) -Force
+                    $d | Add-Member -NotePropertyName HeadsetPort  -NotePropertyValue $cp -Force
+                    $d | Add-Member -NotePropertyName WifiMode     -NotePropertyValue $ep.Mode -Force
+                    Write-Log ("headset {0}: {1} WiFi ADB answered after {2} ms - the capture starts on it, not on {3}" -f $label, $preferred, $sw.ElapsedMilliseconds, $Device.DeviceId) -Level INFO
+                    return $d
+                }
+            }
+            if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) { break }
+            Start-Sleep -Milliseconds 1000
+        }
+        Write-Log ("headset {0}: {1} WiFi ADB did not answer within {2} s - the capture starts on {3}" -f $label, $preferred, $TimeoutSec, $Device.DeviceId) -Level INFO
+    } catch { }
+    return $null
+}
+
+
 function Test-AdbWifiPreferredModeBack {
     <#
     .SYNOPSIS

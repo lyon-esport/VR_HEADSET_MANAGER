@@ -296,6 +296,32 @@ Set-Modes $true $false 'classic'
 Assert-Case 'fallback: one mode enabled -> $null' ($null -eq (Get-AdbWifiModeFallbackDevice -Device $cls))
 Set-Modes $true $true 'classic'
 
+# Wait-HeadsetPreferredWifiDevice: a capture about to start over classic while TLS is preferred.
+$q2Cls = [PSCustomObject]@{ DeviceId = '192.168.1.242:5555'; ConnectionType = 'WiFi'; IP = '192.168.1.242'; Port = 5555; SerialNumber = '1WMHH8242N0366'; HeadsetIP = '192.168.1.242'; HeadsetPort = 5555; WifiMode = 'Classic' }
+$q3Cls = [PSCustomObject]@{ DeviceId = '192.168.1.243:5555'; ConnectionType = 'WiFi'; IP = '192.168.1.243'; Port = 5555; HeadsetPort = 5555; WifiMode = 'Classic' }
+Set-Modes $true $true 'tls'
+$script:upEndpoints = @('192.168.1.242:5555', '192.168.1.242:38987'); $script:logLines = @()
+$w = [Diagnostics.Stopwatch]::StartNew(); $d = Wait-HeadsetPreferredWifiDevice -Headset $q2Row -Device $q2Cls -TimeoutSec 3
+Assert-Case 'prefwait: TLS answers -> TLS device at once' ($d -and $d.WifiMode -eq 'TLS' -and $d.Port -eq 38987 -and $d.SerialNumber -eq '1WMHH8242N0366' -and $d.HeadsetPort -eq 5555 -and $w.ElapsedMilliseconds -lt 900) ("ms={0}" -f $w.ElapsedMilliseconds)
+Assert-Case 'prefwait: INFO line names the switch' (@($script:logLines | Where-Object { $_ -like 'INFO|*TLS WiFi ADB answered*' }).Count -eq 1) ($script:logLines -join ' / ')
+$script:upEndpoints = @('192.168.1.242:5555')
+$w = [Diagnostics.Stopwatch]::StartNew(); $d = Wait-HeadsetPreferredWifiDevice -Headset $q2Row -Device $q2Cls -TimeoutSec 1
+Assert-Case 'prefwait: TLS published but down -> $null after the wait' ($null -eq $d -and $w.ElapsedMilliseconds -ge 900) ("ms={0}" -f $w.ElapsedMilliseconds)
+$w = [Diagnostics.Stopwatch]::StartNew(); $d = Wait-HeadsetPreferredWifiDevice -Headset $q3Row -Device $q3Cls -HeadsetId 3 -TimeoutSec 3
+Assert-Case 'prefwait: no TLS endpoint, no TLS capability -> $null, no wait' ($null -eq $d -and $w.ElapsedMilliseconds -lt 500) ("ms={0}" -f $w.ElapsedMilliseconds)
+function Get-CompanionCapability { param([int]$HeadsetId) return [PSCustomObject]@{ Known = $true; HasTls = ($HeadsetId -eq 3) } }
+$w = [Diagnostics.Stopwatch]::StartNew(); $d = Wait-HeadsetPreferredWifiDevice -Headset $q3Row -Device $q3Cls -HeadsetId 3 -TimeoutSec 1
+Assert-Case 'prefwait: headset app reports TLS -> waits even before the endpoint is published' ($null -eq $d -and $w.ElapsedMilliseconds -ge 900) ("ms={0}" -f $w.ElapsedMilliseconds)
+Remove-Item Function:\Get-CompanionCapability
+$q2Tls = [PSCustomObject]@{ DeviceId = '192.168.1.242:38987'; ConnectionType = 'WiFi'; IP = '192.168.1.242'; Port = 38987; HeadsetPort = 5555; WifiMode = 'TLS' }
+Assert-Case 'prefwait: already on the preferred mode -> $null' ($null -eq (Wait-HeadsetPreferredWifiDevice -Headset $q2Row -Device $q2Tls -TimeoutSec 3))
+Assert-Case 'prefwait: -TimeoutSec 0 -> $null' ($null -eq (Wait-HeadsetPreferredWifiDevice -Headset $q2Row -Device $q2Cls -TimeoutSec 0))
+Set-Modes $true $true 'classic'
+Assert-Case 'prefwait: classic preferred, classic device -> $null' ($null -eq (Wait-HeadsetPreferredWifiDevice -Headset $q2Row -Device $q2Cls -TimeoutSec 3))
+Set-Modes $true $false 'classic'
+Assert-Case 'prefwait: one mode enabled -> $null' ($null -eq (Wait-HeadsetPreferredWifiDevice -Headset $q2Row -Device $q2Cls -TimeoutSec 3))
+Set-Modes $true $true 'classic'
+
 # Invoke-AdbCmd: a transport failure on Classic is retried ONCE over TLS, device updated in place.
 $script:adbCalls = @()
 function Invoke-Adb { param([string[]]$Arguments, [string]$Adb, [int]$TimeoutSeconds = 15)

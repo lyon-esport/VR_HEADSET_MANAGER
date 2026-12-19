@@ -1828,6 +1828,14 @@ function start-screenCopy {
         Write-Log -Message ($msg.AdbPortNotResponding -f $adbPort) -Level WARNING
         return
     }
+    # Started over the non-preferred WiFi mode (classic while TLS is preferred): give the preferred
+    # one a few seconds, else the watchdog moves the capture a moment later and the stream freezes
+    # a second time (Wait-HeadsetPreferredWifiDevice). Not when the operator forced a transport.
+    if ($transport -in @('Auto', 'WiFi') -and $captureDevice.ConnectionType -eq 'WiFi' -and
+        (Get-Command Wait-HeadsetPreferredWifiDevice -ErrorAction SilentlyContinue)) {
+        $preferredDevice = Wait-HeadsetPreferredWifiDevice -Headset $knownRow -Device $captureDevice -HeadsetId $startingId -TimeoutSec $global:scrcpyPreferredWifiWaitSec
+        if ($preferredDevice) { $captureDevice = $preferredDevice }
+    }
     $adb_device = $captureDevice.DeviceId
     # A headset that is still booting (uptime under scrcpy.boot_settle_sec) captures black: wait it out.
     if (Get-Command Wait-HeadsetBootSettled -ErrorAction SilentlyContinue) { Wait-HeadsetBootSettled -Device $captureDevice -Name $displayName | Out-Null }

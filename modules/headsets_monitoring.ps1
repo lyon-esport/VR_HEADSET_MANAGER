@@ -1481,8 +1481,10 @@ function Start-VRMonitor {
             $global:ScriptPath     = $scriptPath
             $global:ConfigFilePath = $configFilePath
             $modPath = Join-Path $scriptPath "modules"
-            # voice_*.ps1: an update waits for the end of a voice session of that headset.
-            foreach ($mod in @("logging.ps1","config_files_loader.ps1","utils.ps1","wifi_store.ps1","network_scanner.ps1","adb_transport.ps1","adb_wifi_modes.ps1","adb_telemetry.ps1","adb_apps.ps1","adb_device_settings.ps1","database.ps1","usb_manager.ps1","headset_diag.ps1","companion_api.ps1","voice_ptt.ps1","voice_conference.ps1","headsets_manager.ps1","companion_update.ps1")) {
+            # voice_*.ps1: an update waits for the end of a voice session of that headset. restream.ps1:
+            # Get-VoiceState reads the mediamtx path states (Get-MediaMtxPathStates) to tell a live
+            # headset microphone from a lost one; without it every check failed and logged a WARNING.
+            foreach ($mod in @("logging.ps1","config_files_loader.ps1","utils.ps1","wifi_store.ps1","network_scanner.ps1","adb_transport.ps1","adb_wifi_modes.ps1","adb_telemetry.ps1","adb_apps.ps1","adb_device_settings.ps1","database.ps1","usb_manager.ps1","headset_diag.ps1","companion_api.ps1","restream.ps1","voice_ptt.ps1","voice_conference.ps1","headsets_manager.ps1","companion_update.ps1")) {
                 $f = Join-Path $modPath $mod
                 if (Test-Path -LiteralPath $f) { . $f }
             }

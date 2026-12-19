@@ -1285,6 +1285,8 @@
           desc: 'What a RUNNING capture does when its headset gets cabled. stable: switch after the cable has been present for the delay below, and never while recording. immediate: switch as soon as the cable is seen. next_start: never interrupt a running capture - use USB the next time it starts. A capture on USB always falls back to WiFi when the cable is removed.' },
         { path: 'scrcpy.usb_switch_stable_sec', label: 'Stable Delay', type: 'number', min: 1, max: 600, unit: 's',
           desc: 'How long the cable must stay connected before a capture moves to USB in stable mode. Keeps a loose cable from bouncing the stream.' },
+        { path: 'scrcpy.preferred_wifi_wait_sec', label: 'Preferred WiFi Wait', type: 'number', min: 0, max: 30, unit: 's',
+          desc: 'A capture that would start over the non-preferred WiFi ADB mode (classic while TLS is preferred) waits up to this long for the preferred one. Without it the capture is moved a moment after it starts, and the stream freezes a second time. 0 = never wait.' },
         { path: 'scrcpy.boot_settle_sec', label: 'Boot Settle Delay', type: 'number', min: 0, max: 120, unit: 's',
           desc: 'A capture started while a headset is still booting shows black. The capture waits until the headset has been up for this long. 0 = never wait.' },
         { type: 'subgroup', label: 'Performance' },

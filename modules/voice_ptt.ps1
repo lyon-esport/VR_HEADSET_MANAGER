@@ -1025,7 +1025,11 @@ function Test-VoiceMicStreamAlive {
     $at = [datetime]::UtcNow
     if (-not $script:VoiceMicSeen) { $script:VoiceMicSeen = @{ At = [datetime]::MinValue; States = $null; Lost = @{} } }
     $m = $script:VoiceMicSeen
-    if ($Now -or ($at - $m.At).TotalSeconds -ge 2) { $m.States = Get-MediaMtxPathStates -TimeoutMs 400; $m.At = $at }
+    if ($Now -or ($at - $m.At).TotalSeconds -ge 2) {
+        # A runspace without restream.ps1 cannot read mediamtx: unknown, so the stream counts as alive.
+        $m.States = $(if (Get-Command Get-MediaMtxPathStates -ErrorAction SilentlyContinue) { Get-MediaMtxPathStates -TimeoutMs 400 } else { $null })
+        $m.At = $at
+    }
     if (-not $m.States -or ($m.States[$MicPath] -and [bool]$m.States[$MicPath].Ready)) { [void]$m.Lost.Remove($MicPath); return $true }
     if (-not $m.Lost.ContainsKey($MicPath)) { $m.Lost[$MicPath] = $at }
     return (-not $Now -and ($at - $m.Lost[$MicPath]).TotalSeconds -lt $script:VoiceMicLostSec)
