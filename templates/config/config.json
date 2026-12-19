@@ -42,6 +42,7 @@
                 "conference_stop_sound":  "builtin:fall",
                 "conference_max_speakers":  4,
                 "answer_tail_sec":  0,
+                "ready_player_mics":  true,
                 "hotkey":  "Space",
                 "transport":  "tcp",
                 "jitter_ms":  40,

@@ -88,6 +88,7 @@ $script:VoiceSettingDefaults = @{
     listen_agc               = $true
     conference_max_speakers  = 4
     answer_tail_sec          = 0
+    ready_player_mics        = $true
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -164,6 +165,7 @@ function Get-VoiceSettings {
         conferenceStopSound   = (Get-VoiceSoundChoice -Kind conference_stop)
         conferenceMaxSpeakers = [int](Get-VoiceSetting -Name 'conference_max_speakers')
         answerTailSec         = [int](Get-VoiceSetting -Name 'answer_tail_sec')
+        readyPlayerMics       = [bool](Get-VoiceSetting -Name 'ready_player_mics')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
         transport             = [string](Get-VoiceSetting -Name 'transport')
         jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
@@ -918,12 +920,12 @@ function Remove-HeadsetVoiceEnabled {
 # are hashtables of hashtable entries keyed by operator path / headset id / operator path.
 # epoch counts emergency stops (see Stop-VoiceAll). Internal. Example: $s = Get-VoiceStateData; $s.listens.Count
 function Get-VoiceStateData {
-    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{}; micFails = @{}; warm = @{} }
+    $state = @{ epoch = 0; operators = @{}; listens = @{}; pushes = @{}; stops = @{}; micFails = @{}; warm = @{}; readyMics = @{} }
     $raw = $null
     try { $raw = Get-DbKeyValue -Key $script:VoiceStateKey } catch { $raw = $null }
     if (-not $raw) { return $state }
     if ($raw.PSObject.Properties['epoch'] -and $null -ne $raw.epoch) { $state.epoch = [int]$raw.epoch }
-    foreach ($section in @('operators', 'listens', 'pushes', 'stops', 'micFails', 'warm')) {
+    foreach ($section in @('operators', 'listens', 'pushes', 'stops', 'micFails', 'warm', 'readyMics')) {
         $prop = $raw.PSObject.Properties[$section]
         if (-not $prop -or -not $prop.Value) { continue }
         foreach ($p in $prop.Value.PSObject.Properties) {
@@ -1091,7 +1093,7 @@ function Invoke-VoiceStateMaintenance {
             [void](Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = [string]$k })
             Write-Log ("Voice: ready link {0} not renewed for {1} s, closed on {2} headset(s)" -f $k, $script:VoiceWarmMaxAgeSec, $rows.Count) -Level INFO
         }
-        if ($staleWarm.Count -gt 0) { $voiceWarm = $staleWarm; Edit-VoiceState -Edit { param($s) foreach ($k in $voiceWarm) { [void]$s.warm.Remove($k) } } }
+        if ($staleWarm.Count -gt 0) { $voiceWarm = $staleWarm; Edit-VoiceState -Edit { param($s) foreach ($k in $voiceWarm) { [void]$s.warm.Remove($k) } }; [void](Sync-VoiceReadyMics) }
         if ($staleOps.Count -eq 0 -and $deadListens.Count -eq 0 -and $deadPushes.Count -eq 0) { return $staleWarm.Count }
         foreach ($k in $staleOps) {
             $ids = @(@($state.operators[$k].headsetIds) | ForEach-Object { [int]$_ })
@@ -1412,6 +1414,75 @@ function Send-VoiceStopOrReady {
     return $raw
 }
 
+# The headsets whose microphone is kept ready (Sync-VoiceReadyMics), as ints. Example: Get-VoiceReadyMicIds
+function Get-VoiceReadyMicIds {
+    param([hashtable]$State)
+    if (-not $State) { $State = Get-VoiceStateData }
+    return @($State.readyMics.Keys | ForEach-Object { [int]$_ } | Sort-Object)
+}
+
+# Players' microphones kept ready (ADR-0059): while a voice link is kept ready on a headset (Set-VoiceReady), its
+# headset app keeps sending its microphone to mediamtx mic/<name>, unheard, so a press (walkie-talkie) or a Listen
+# is heard at once instead of after the app opens the microphone and connects (about 1 s). Only for a headset app
+# 1.8 or newer whose microphone did not fail lately: never scrcpy (one capture process per headset on the PC).
+# Off with PTT.ready_player_mics = false, with PTT.record_player_answers on (nothing unheard may be kept) or with
+# PTT.headset_mic_source = scrcpy. A headset in a conference, or already listened to, is left to that session.
+# Headsets no longer ready get /voice/mic/stop. Called by Set-VoiceReady, the maintenance and on its own.
+# Returns @{ Ok; Ready = ids; Started = ids; Stopped = ids }. Never throws. Example: Sync-VoiceReadyMics
+function Sync-VoiceReadyMics {
+    param([hashtable]$State)
+    $out = @{ Ok = $true; Ready = @(); Started = @(); Stopped = @() }
+    try {
+        if (-not $State) { $State = Get-VoiceStateData }
+        $on = [bool](Get-VoiceSetting -Name 'enabled') -and [bool](Get-VoiceSetting -Name 'ready_player_mics') -and
+              -not [bool](Get-VoiceSetting -Name 'record_player_answers') -and [string](Get-VoiceSetting -Name 'headset_mic_source') -ne 'scrcpy'
+        $wantIds = @()
+        if ($on) {
+            $ids = @($State.warm.Values | ForEach-Object { @($_.headsetIds) } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+            $conf = [bool](Get-Command -Name Test-VoiceConferenceMember -ErrorAction SilentlyContinue)
+            foreach ($id in $ids) {
+                if ($conf -and (Test-VoiceConferenceMember -HeadsetId $id)) { continue }
+                $version = ''
+                $tel = Get-CompanionTelemetry -HeadsetId $id
+                if ($tel -and $tel._cap) { $version = [string]$tel._cap.appVersion }
+                $failedAgo = [int]::MaxValue
+                if ($State.micFails[[string]$id]) { $failedAgo = Get-VoiceAgeSec -Stamp ([string]$State.micFails[[string]$id].at) }
+                if ((Resolve-VoiceMicSource -Setting 'auto' -AppVersion $version -FailedAgoSec $failedAgo) -eq 'companion') { $wantIds += $id }
+            }
+            if ($wantIds.Count -gt 0 -and -not (Get-ExternalStreamAvailability).Available) { $wantIds = @() }
+        }
+        $rows = @(Resolve-VoiceTarget -Type all | Where-Object { $wantIds -contains [int]$_.Id })
+        $start = @($rows | Where-Object { -not $State.listens[[string]$_.Id] })
+        $okIds = @($rows | Where-Object { $State.listens[[string]$_.Id] } | ForEach-Object { [int]$_.Id })
+        $micPaths = @{}
+        foreach ($r in $rows) { $micPaths[[string]$r.Id] = Get-VoiceMicPath -HeadsetName ([string]$r.Name) }
+        if ($start.Count -gt 0) {
+            $requests = @($start | ForEach-Object { @{ Key = [string]$_.Id; IP = [string]$_.IPAddress; Path = '/voice/mic/start'; Body = @{ path = $micPaths[[string]$_.Id]; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $false } } })
+            foreach ($a in @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))) { if ($a.Ok) { $okIds += [int]$a.Key } }
+        }
+        $old = @(Get-VoiceReadyMicIds -State $State)
+        $conf2 = [bool](Get-Command -Name Test-VoiceConferenceMember -ErrorAction SilentlyContinue)
+        $stop = @($old | Where-Object { $okIds -notcontains $_ -and -not $State.listens[[string]$_] -and -not ($conf2 -and (Test-VoiceConferenceMember -HeadsetId $_)) })
+        if ($stop.Count -gt 0) {
+            $stopRows = @(Resolve-VoiceTarget -Type all | Where-Object { $stop -contains [int]$_.Id })
+            [void](Invoke-CompanionPostMany -Requests @($stopRows | ForEach-Object { @{ Key = [string]$_.Id; IP = [string]$_.IPAddress; Path = '/voice/mic/stop'; Body = @{} } }) -TimeoutMs 1000)
+        }
+        $okIds = @($okIds | Sort-Object -Unique)
+        $voiceMics = @{}; $voiceNow = Get-VoiceNowText
+        foreach ($id in $okIds) { $voiceMics[[string]$id] = @{ micPath = $micPaths[[string]$id]; at = $voiceNow } }
+        Edit-VoiceState -Edit { param($s) $s.readyMics.Clear(); foreach ($k in $voiceMics.Keys) { $s.readyMics[$k] = $voiceMics[$k] } }
+        $added = @($okIds | Where-Object { $old -notcontains $_ })
+        if ($added.Count -gt 0 -or $stop.Count -gt 0) {
+            Write-Log ("Voice: player microphones kept ready on {0} headset(s) (+{1} -{2})" -f $okIds.Count, $added.Count, $stop.Count) -Level INFO
+        }
+        $out.Ready = $okIds; $out.Started = $added; $out.Stopped = $stop
+    } catch {
+        Write-Log ("Sync-VoiceReadyMics failed: {0}" -f $_.Exception.Message) -Level WARNING
+        $out.Ok = $false
+    }
+    return $out
+}
+
 # Keeps the talk path of an operator page ready on -HeadsetIds (instant press, ADR-0056): each headset plays the
 # path silently (no chime, game not lowered) so a press only updates that session. Call it again within
 # $script:VoiceWarmMaxAgeSec to keep it (the Talk page and the capture pages renew every 60 s); headsets left out
@@ -1457,6 +1528,7 @@ function Set-VoiceReady {
             if ($voiceIds.Count -eq 0) { [void]$s.warm.Remove($voicePath) }
             else { $s.warm[$voicePath] = @{ operator = $voiceOp; headsetIds = $voiceIds; at = $voiceNow } }
         }
+        [void](Sync-VoiceReadyMics)
         $added = @($ready | Where-Object { $old -notcontains $_ })
         if ($added.Count -gt 0 -or $drop.Count -gt 0) {
             Write-Log ("Voice: ready link {0} on {1} headset(s) (+{2} -{3})" -f $path, $ready.Count, $added.Count, $drop.Count) -Level INFO
@@ -1642,7 +1714,10 @@ function Stop-VoicePtt {
 # open. Returns @{ Ok; Results; ListensStopped }. Example: Stop-VoiceAll
 function Stop-VoiceAll {
     try {
-        Edit-VoiceState -Edit { param($s) $s.epoch = [int]$s.epoch + 1; $s.operators.Clear(); $s.warm.Clear() }
+        $micState = Get-VoiceStateData
+        $micIds = @($micState.readyMics.Keys | Where-Object { -not $micState.listens[$_] })
+        Edit-VoiceState -Edit { param($s) $s.epoch = [int]$s.epoch + 1; $s.operators.Clear(); $s.warm.Clear(); $s.readyMics.Clear() }
+        if ($micIds.Count -gt 0) { [void](Invoke-CompanionPostMany -Requests @(@(Resolve-VoiceTarget -Type all | Where-Object { $micIds -contains [string]$_.Id }) | ForEach-Object { @{ Key = [string]$_.Id; IP = [string]$_.IPAddress; Path = '/voice/mic/stop'; Body = @{} } }) -TimeoutMs 1000) }
         [void](Clear-VoiceConference)
         $rows = @(Resolve-VoiceTarget -Type all)
         $results = @(ConvertTo-VoiceResults -Raw (Send-VoiceCompanion -Rows $rows -Path '/voice/stop' -Body @{ path = '*' }) -Rows $rows)
@@ -2351,13 +2426,13 @@ function Save-VoiceListenEntry {
 # when a stop did not reach it. Never throws. Example: Test-VoiceMicWanted -HeadsetId 10
 function Test-VoiceMicWanted {
     param([Parameter(Mandatory)][int]$HeadsetId)
-    try { if (Test-VoiceConferenceMember -HeadsetId $HeadsetId) { return $true }; $e = (Get-VoiceStateData).listens[[string]$HeadsetId]; return [bool]($e -and ([string]$e['state'] -eq 'starting' -or [string]$e['source'] -eq 'companion')) } catch { return $true }
+    try { if (Test-VoiceConferenceMember -HeadsetId $HeadsetId) { return $true }; $vs = Get-VoiceStateData; if ($vs.readyMics[[string]$HeadsetId]) { return $true }; $e = $vs.listens[[string]$HeadsetId]; return [bool]($e -and ([string]$e['state'] -eq 'starting' -or [string]$e['source'] -eq 'companion')) } catch { return $true }
 }
 
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'announce_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000
@@ -2512,7 +2587,7 @@ function Stop-VoiceListen {
         $local = $script:VoiceListenLocal[$key]
         if ($entry) {
             $was = $true
-            if ([string]$entry['source'] -eq 'companion') { [void](Invoke-CompanionPostMany -Requests @(@{ Key = $key; IP = [string]$entry['ip']; Path = '/voice/mic/stop'; Body = @{} }) -TimeoutMs 1000) }
+            if ([string]$entry['source'] -eq 'companion' -and -not $state.readyMics[$key]) { [void](Invoke-CompanionPostMany -Requests @(@{ Key = $key; IP = [string]$entry['ip']; Path = '/voice/mic/stop'; Body = @{} }) -TimeoutMs 1000) }
             $ffId = [int]$entry.ffmpegPid; $ffStart = [long]$entry['ffmpegStart']
             Stop-VoiceProcess -ProcessId ([int]$entry.scrcpyPid) -Name 'scrcpy' -StartTicks ([long]$entry['scrcpyStart'])
             $sw = [System.Diagnostics.Stopwatch]::StartNew()

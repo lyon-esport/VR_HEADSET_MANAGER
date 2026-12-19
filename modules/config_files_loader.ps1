@@ -332,6 +332,8 @@ function Get-Config {
     # Talk button of the capture pages: seconds the player is still heard after the operator stopped talking.
     $pttTail = if ($pttCfg -and $null -ne $pttCfg.answer_tail_sec) { try { [int]$pttCfg.answer_tail_sec } catch { 0 } } else { 0 }
     $global:PTT_answer_tail_sec = [Math]::Min(60, [Math]::Max(0, $pttTail))
+    # Players' microphones kept ready (unheard) while a voice link is ready, headset app 1.8+ only (ADR-0059).
+    $global:PTT_ready_player_mics = if ($pttCfg -and $null -ne $pttCfg.ready_player_mics) { [bool]$pttCfg.ready_player_mics } else { $true }
     # Players heard at the same time in a conference (the loudest ones).
     $pttMaxSpk = if ($pttCfg -and $null -ne $pttCfg.conference_max_speakers) { try { [int]$pttCfg.conference_max_speakers } catch { 4 } } else { 4 }
     $global:PTT_conference_max_speakers = [Math]::Min(8, [Math]::Max(1, $pttMaxSpk))

@@ -1507,6 +1507,7 @@
         CliMicSource        = 'Headset microphone source: {0}'
         CliMicSourceSet     = 'Headset microphone source is now: {0}. It applies to the next listen.'
         CliNear             = 'Lower the voice in a headset near the operator: {0}'
+        CliReadyMics        = 'Players'' microphones kept ready (headset app 1.8+): {0}'
         CliSounds           = 'Sounds: announcement, conference start and end'
         CliSoundsTitle      = 'VOICE SOUNDS'
         CliSoundNone        = 'No sound'

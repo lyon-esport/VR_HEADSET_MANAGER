@@ -1371,6 +1371,8 @@
           desc: 'A quiet headset microphone is turned up on the PC (up to +20 dB) for Listen, conferences and the answers of the Talk button, so every player is heard at about the same level. Paused while a sound loop is seen.' },
         { path: 'PTT.conference_max_speakers', label: 'Voices at the same time in a conference', type: 'number', min: 1, max: 8,
           desc: 'In a conference only the loudest players are heard at the same moment, so a big team stays understandable. Applies to the next conference.' },
+        { path: 'PTT.ready_player_mics', label: 'Keep the players\' microphones ready (instant answer)', type: 'boolean',
+          desc: 'While voice is on in a page, each headset app (1.8 or newer) keeps sending its microphone, unheard, so a press hears the player at once. About 50 kbit/s per headset. Off while answers are recorded. Never uses scrcpy.' },
         { path: 'PTT.answer_tail_sec', label: 'Walkie-talkie: hear the players after the release', type: 'number', min: 0, max: 60, unit: 's',
           desc: 'In walkie-talkie mode the operator and the players hear each other while Hold to talk is held. This keeps hearing the players that long after the release, once they went quiet. 0 = only while held.' },
         { path: 'PTT.headset_mic_source', label: 'Headset microphone source', type: 'select', options: ['auto','companion','scrcpy'],

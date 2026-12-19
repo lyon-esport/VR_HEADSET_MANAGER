@@ -1507,6 +1507,7 @@
         CliMicSource        = 'Source du micro des casques : {0}'
         CliMicSourceSet     = 'Source du micro des casques : {0}. Effet a la prochaine ecoute.'
         CliNear             = 'Baisser la voix dans un casque proche de l''operateur : {0}'
+        CliReadyMics        = 'Micros des joueurs gardes prets (app casque 1.8+) : {0}'
         CliSounds           = 'Sons : annonce, debut et fin de conference'
         CliSoundsTitle      = 'SONS DE LA VOIX'
         CliSoundNone        = 'Aucun son'

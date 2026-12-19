@@ -776,6 +776,49 @@ Reset-Fakes
     Assert-Case 'ready: off with nothing ready sends nothing' ($off.Ok -and $script:calls.Count -eq 0)
 }
 
+# ------------------------------------------------------------------ players' microphones kept ready (ADR-0059)
+Reset-Fakes
+& {
+    function Get-VoiceConference { return @() }
+    function Test-VoiceConferenceMember { param([int]$HeadsetId) return ($script:confIds -contains $HeadsetId) }
+    function Get-ExternalStreamAvailability { return @{ Available = $true; Reason = '' } }
+    function Get-CompanionTelemetry { param([int]$HeadsetId, [int]$MaxAgeSec = 0) if ($HeadsetId -eq 1) { return @{ _cap = @{ appVersion = '1.8.0' } } } if ($HeadsetId -eq 2) { return @{ _cap = @{ appVersion = '1.7.2' } } } return $null }
+    $script:confIds = @()
+    [void](Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 1, 2)
+    $ms = @($script:calls | Where-Object { $_.Path -eq '/voice/mic/start' })
+    Assert-Case 'ready mics: only a headset app 1.8+ is asked to keep its microphone ready, unheard path mic/<name>' ($ms.Count -eq 1 -and [int]$ms[0].Key -eq 1 -and $ms[0].Body.path -like 'mic/*' -and -not $ms[0].Body.speechOnly)
+    Assert-Case 'ready mics: recorded in the voice state' ((@(Get-VoiceReadyMicIds) -join ',') -eq '1')
+    Assert-Case 'ready mics: the headset app is told to keep it (telemetry answer)' (Test-VoiceMicWanted -HeadsetId 1)
+    Edit-VoiceState -Edit { param($s) $s.listens['1'] = @{ headsetId = 1; source = 'companion'; state = 'on'; ip = '10.0.0.1'; micPath = 'mic/a' } }
+    $script:calls.Clear()
+    [void](Stop-VoiceListen -HeadsetId 1)
+    Assert-Case 'ready mics: the end of a Listen keeps a ready microphone running' (@($script:calls | Where-Object { $_.Path -eq '/voice/mic/stop' }).Count -eq 0 -and -not (Get-VoiceStateData).listens['1'])
+    $script:calls.Clear()
+    [void](Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 2)
+    $stops = @($script:calls | Where-Object { $_.Path -eq '/voice/mic/stop' })
+    Assert-Case 'ready mics: a headset no longer ready gets its microphone stopped' ($stops.Count -eq 1 -and [int]$stops[0].Key -eq 1 -and (Get-VoiceReadyMicIds).Count -eq 0)
+    $global:PTT_record_player_answers = $true
+    $script:calls.Clear()
+    [void](Set-VoiceReady -Operator 'manu' -VoiceId 'pg01' -HeadsetIds 1, 2)
+    Assert-Case 'ready mics: none while the answers are recorded' (@($script:calls | Where-Object { $_.Path -eq '/voice/mic/start' }).Count -eq 0)
+    $global:PTT_record_player_answers = $false
+    $global:PTT_ready_player_mics = $false
+    $script:calls.Clear()
+    [void](Sync-VoiceReadyMics)
+    Assert-Case 'ready mics: none when PTT.ready_player_mics is off' (@($script:calls | Where-Object { $_.Path -eq '/voice/mic/start' }).Count -eq 0)
+    $global:PTT_ready_player_mics = $true
+    [void](Sync-VoiceReadyMics)
+    $script:confIds = @(1)
+    $script:calls.Clear()
+    [void](Sync-VoiceReadyMics)
+    Assert-Case 'ready mics: a headset in a conference is left to the conference (no start, no stop)' (@($script:calls | Where-Object { $_.Path -like '/voice/mic/*' }).Count -eq 0 -and (Get-VoiceReadyMicIds).Count -eq 0)
+    $script:confIds = @()
+    [void](Sync-VoiceReadyMics)
+    $script:calls.Clear()
+    [void](Stop-VoiceAll)
+    Assert-Case 'ready mics: STOP ALL stops the ready microphones and forgets them' (@($script:calls | Where-Object { $_.Path -eq '/voice/mic/stop' -and [int]$_.Key -eq 1 }).Count -eq 1 -and (Get-VoiceReadyMicIds).Count -eq 0)
+}
+
 # Get-VoiceDelivery over the fake fan-out: headset 1 plays the path, headset 2 does not answer.
 $script:kv.Remove('voice_state')
 $script:failIds = @(); $script:calls.Clear()

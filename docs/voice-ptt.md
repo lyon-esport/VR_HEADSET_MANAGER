@@ -45,6 +45,7 @@ Player voice
 | `conference_start_sound` | `builtin:rise` | Sound the players (and the Talk pages that joined) hear when a conference starts: `none`, `builtin:<id>` or `custom:<id>`. |
 | `conference_stop_sound` | `builtin:fall` | Same, just before a conference stops. |
 | `answer_tail_sec` | 0 | Walkie-talkie (Talk page and capture pages): the players stay heard this long after the release, once they went quiet (0 to 60). 0 = they are heard only while *Hold to talk* is held. Sent to the pages as `answerTailSec`. CLI: Voice menu, option T. |
+| `ready_player_mics` | true | While a voice link is kept ready on a headset (instant press), its headset app (1.8 or newer) also keeps sending its microphone to the PC, unheard, so a press hears the player at once (ADR-0059). About 50 kbit/s per headset. Off while `record_player_answers` is on or `headset_mic_source` is `scrcpy`; never starts scrcpy. Console: Voice menu, R. |
 | `headset_mic_source` | `auto` | Who sends the headset microphone: `auto` (Companion app, scrcpy when it cannot), `companion` or `scrcpy`. |
 | `latch_mode` | false | Call mode of a browser where nobody chose one yet: false = walkie-talkie, true = phone call. |
 | `hotkey` | Space | Talk page key: walkie-talkie = held to talk, phone call = press to mute / unmute. A `KeyboardEvent.code` (`Space`, `F9`, `KeyT`, `Numpad0`...); a value typed by hand (`t`, `F9`) still works. Set on the config page with *Set key* + a key press (`website/assets/hotkey.js`): Tab, Escape, F5, F11, F12 and keys held with Ctrl / Alt / Windows are refused (the Talk page ignores those). |
@@ -288,6 +289,8 @@ A headset ends a talk by itself 10 minutes after the last request, so the page r
 ## Instant press (links kept ready)
 
 ADR-0056. While voice is on (the Talk page is open, or voice is turned on on a capture page), the page keeps its voice path ready on the headsets it shows (online, push to talk on, in the operator's place, not in a running conference): `POST /api/voice/ready`, renewed every 60 s. Each headset then plays that path silently (no chime, game not lowered) and the page keeps its microphone open without sending it (the browser shows the microphone as in use; the Talk page says *Ready on N headset(s)*). A press only updates that session on the headset (talk options, chime) and routes the microphone: the voice is heard at once. A release puts the session back to silent instead of stopping it. A headset that does not take it is stopped as before. Closing the page releases everything (beacon); a page that died is cleaned after 150 s. STOP ALL forgets the ready links.
+
+**Players' microphones (ADR-0059).** With `PTT.ready_player_mics` (default on), each ready headset whose headset app is 1.8 or newer also keeps sending its microphone (`mic/<name>`), unheard and never recorded, so a walkie-talkie press or a Listen hears the player from the first word. A headset without the app, with an older app, in a conference or with answers being recorded is not kept ready (it starts on the press as before).
 
 ## Push to talk on the captures
 

@@ -4706,6 +4706,7 @@ function Show-SubMenu-Voice {
             @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
             @{ Key = 'N'; Label = ((Get-VoiceText -Key 'CliNear' -Fallback 'Lower the voice in a headset near the operator: {0}') -f $(if (Get-VoiceSetting -Name 'near_voice_reduction') { 'ON' } else { 'OFF' })) },
+            @{ Key = 'R'; Label = ((Get-VoiceText -Key 'CliReadyMics' -Fallback 'Players'' microphones kept ready (headset app 1.8+): {0}') -f $(if (Get-VoiceSetting -Name 'ready_player_mics') { 'ON' } else { 'OFF' })) },
             @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
             @{ Key = 'U'; Label = (Get-VoiceText -Key 'CliSounds' -Fallback 'Sounds: announcement, conference start and end') },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
@@ -4917,6 +4918,11 @@ function Show-SubMenu-Voice {
                 Wait-UiKey
             }
             'U' { Show-VoiceSoundsMenu }
+            'R' {
+                $r = Set-VoiceConfigValue -Name ready_player_mics -Value (-not [bool](Get-VoiceSetting -Name 'ready_player_mics'))
+                if ($r.Ok) { [void](Sync-VoiceReadyMics); Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
             'N' {
                 $r = Set-VoiceConfigValue -Name near_voice_reduction -Value (-not [bool](Get-VoiceSetting -Name 'near_voice_reduction'))
                 if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
