@@ -35,7 +35,8 @@ Player voice
 | `enabled` | true | Master switch. When false talk and listen requests are refused (HTTP 409). |
 | `chime` | true | The headset plays a short tone when the operator starts talking. |
 | `duck` | true | Ask the headset to lower the game audio while the operator speaks. |
-| `min_voice_volume_pct` | 50 | The operator voice is never quieter than this percentage of the headset volume range, even when the player turned the sound down (0 = it follows the player volume). Sent as `minVolumePct`. The voice itself is amplified first (up to 6 dB, peaks rounded off): the game does not change. When the player volume is too low for that (under about 40 % for a minimum of 50), the headset volume is raised by the missing part during the talk, game included, then put back; a volume the player changes meanwhile is kept. Companion 1.7.1+. |
+| `headset_mic_pct` | 100 | How loud the operators hear the players, 0 to 200 % (100 = as received). Applied by the pages (Talk page Listen, the talk button answer). Global value of the **Headset mic** slider of the Talk page. |
+| `headset_speaker_pct` | 50 | Global value of the **Headset speaker** slider of the Talk page (was `min_voice_volume_pct`, renamed by the configuration update with its value kept). The operator voice is never quieter than this percentage of the headset volume range, even when the player turned the sound down (0 = it follows the player volume). Sent as `minVolumePct`. The voice itself is amplified first (up to 6 dB, peaks rounded off): the game does not change. When the player volume is too low for that (under about 40 % for a minimum of 50), the headset volume is raised by the missing part during the talk, game included, then put back; a volume the player changes meanwhile is kept. Companion 1.7.1+. |
 | `duck_level` | 30 | Requested game volume in percent (0-100), sent as `duckLevel`. Only a request: the Companion app decides the real ducking depth. |
 | `operator_voice_in_stream` | false | Sent as `allowCapture`: whether the operator voice may be captured with the headset audio (cast, recordings). |
 | `record_player_answers` | false | While listening, also write the microphone to an `.mka` file in the headset recordings folder (`<recordFolder>\<date>\<name>\<name>_<stamp>_mic.mka`). |
@@ -355,3 +356,20 @@ The request does not carry the server address: the Companion uses the address of
 * The Companion is expected to end a talk session by itself after 10 minutes (`maxTalkSec`).
 * The Talk page cannot publish the operator voice from a plain HTTP page opened over the network: use HTTPS (see *HTTPS for tablets and phones* above).
 * The test tone and the PC microphone push publish through ffmpeg on the VRHM PC (needs `ffmpeg.exe` and a running MediaMTX); the browser microphone is published by the Talk page itself.
+
+## Headset voice levels (Talk page sliders)
+
+The Global block of the Talk page has two sliders: **Headset speaker** (how loud the operator voice plays in the
+headsets, `PTT.headset_speaker_pct`) and **Headset mic** (how loud the operators hear the players,
+`PTT.headset_mic_pct`). **Customize per headset** shows the same two sliders on every tile; a headset value wins over
+the global one, and **Same as all** removes it. The button is remembered per browser; the values are on the server
+(per-headset values in the database, `app_kv` row `voice_levels`), so every tab and every operator sees the same.
+
+- A speaker change reaches the voices playing now (talks and ready links): the same `/voice/play` is sent again
+  without the chime (`Update-VoiceSpeakerLive`). Announcements keep their own floor (80 %).
+- A conference plays at the speaker level of each headset.
+- The mic level is a gain in the page that plays the player (0 to 200 %).
+- API: `GET /api/voice/levels`, `POST /api/voice/levels {headsetId (0 = all), kind: speaker|mic, value}` or
+  `{headsetId, reset: true}`; the levels are also in every `/api/voice/state` answer.
+- Console: Voice menu, key **L**.
+- A client that still saves `PTT.min_voice_volume_pct` (Stream Deck **Voice min -/+**) sets the global speaker level.

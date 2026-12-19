@@ -81,7 +81,8 @@ $script:VoiceSettingDefaults = @{
     chime                    = $true
     duck                     = $true
     duck_level               = 30
-    min_voice_volume_pct     = 50
+    headset_speaker_pct      = 50
+    headset_mic_pct          = 100
     operator_voice_in_stream = $false
     record_player_answers    = $false
     latch_mode               = $false
@@ -155,7 +156,9 @@ function Get-VoiceSettings {
         chime                 = [bool](Get-VoiceSetting -Name 'chime')
         duck                  = [bool](Get-VoiceSetting -Name 'duck')
         duckLevel             = [int](Get-VoiceSetting -Name 'duck_level')
-        minVoiceVolumePct     = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
+        minVoiceVolumePct     = [int](Get-VoiceSetting -Name 'headset_speaker_pct')   # same value, the name older clients read
+        headsetSpeakerPct     = [int](Get-VoiceSetting -Name 'headset_speaker_pct')
+        headsetMicPct         = [int](Get-VoiceSetting -Name 'headset_mic_pct')
         operatorVoiceInStream = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
         recordPlayerAnswers   = [bool](Get-VoiceSetting -Name 'record_player_answers')
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
@@ -1186,7 +1189,18 @@ function Send-VoiceCompanion {
     if (@($Rows).Count -gt 1) {
         $wait = @(@($Rows) | Where-Object { $ReachedIds -contains [int]$_.Id -or (Get-CompanionTelemetry -HeadsetId ([int]$_.Id)) } | ForEach-Object { [string]$_.Id })
     }
-    $requests = @(@($Rows) | ForEach-Object { @{ Key = $_.Id; IP = $_.Ip; Path = $Path; Body = $Body } })
+    # The voice level of each headset (Get-VoiceHeadsetLevel): an announcement is never below its own floor.
+    $perHeadset = ($Path -eq '/voice/play' -and $Body.ContainsKey('minVolumePct'))
+    $levels = if ($perHeadset) { Get-VoiceLevels } else { $null }
+    $requests = @(@($Rows) | ForEach-Object {
+        $b = $Body
+        if ($perHeadset) {
+            $b = $Body.Clone()
+            $lv = Get-VoiceHeadsetLevel -HeadsetId ([int]$_.Id) -Kind speaker -Levels $levels
+            $b.minVolumePct = $(if ($Body['exclusive']) { [Math]::Max($script:VoiceAnnounceMinVolPct, $lv) } else { $lv })
+        }
+        @{ Key = $_.Id; IP = $_.Ip; Path = $Path; Body = $b }
+    })
     return @(Invoke-CompanionPostMany -Requests $requests -WaitKeys $wait -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))
 }
 
@@ -1379,7 +1393,7 @@ function Get-VoicePlayBody {
         chime        = [bool](Get-VoiceSetting -Name 'chime')
         duck         = [bool](Get-VoiceSetting -Name 'duck')
         duckLevel    = [int](Get-VoiceSetting -Name 'duck_level')
-        minVolumePct = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
+        minVolumePct = [int](Get-VoiceSetting -Name 'headset_speaker_pct')   # per headset in Send-VoiceCompanion
         allowCapture = [bool](Get-VoiceSetting -Name 'operator_voice_in_stream')
         jitterMs     = [int](Get-VoiceSetting -Name 'jitter_ms')
     }
@@ -2463,7 +2477,7 @@ function Test-VoiceMicWanted {
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'headset_speaker_pct', 'headset_mic_pct', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000
@@ -2477,6 +2491,122 @@ function Set-VoiceConfigValue {
         Set-Variable -Scope Global -Name ('PTT_' + $Name) -Value $Value
         return @{ Ok = $true; Error = '' }
     } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# ---- voice levels of the headsets (Talk page sliders) -------------------------------------------------------
+# speaker = how loud the operator voice plays in a headset: the minimum share of the headset volume range (0-100 %,
+#           was PTT.min_voice_volume_pct). The player cannot turn it lower; the near-operator reduction still can.
+# mic     = how loud the player is heard by the operators (0-200 %, 100 = as received), applied by the pages.
+# Global values: PTT.headset_speaker_pct / PTT.headset_mic_pct in config.json. Per headset overrides: app_kv row
+# 'voice_levels' = { headsets: { "<id>": { speaker, mic } } } (a missing value follows the global one).
+$script:VoiceLevelsKey = 'voice_levels'
+$script:VoiceLevelMax = @{ speaker = 100; mic = 200 }
+
+# The voice levels: @{ Speaker; Mic; Headsets = @{ id(int) -> @{ speaker = int or $null; mic = int or $null } } }.
+# Never throws. Example: (Get-VoiceLevels).Speaker
+function Get-VoiceLevels {
+    $out = @{ Speaker = [int](Get-VoiceSetting -Name 'headset_speaker_pct'); Mic = [int](Get-VoiceSetting -Name 'headset_mic_pct'); Headsets = @{} }
+    try {
+        $doc = Get-DbKeyValue -Key $script:VoiceLevelsKey
+        $hs = if ($doc) { $doc.headsets } else { $null }
+        if ($hs) {
+            $names = if ($hs -is [System.Collections.IDictionary]) { @($hs.Keys) } else { @($hs.PSObject.Properties.Name) }
+            foreach ($n in $names) {
+                if ([string]$n -notmatch '^\d{1,9}$') { continue }
+                $e = $hs.$n
+                $v = @{ speaker = $null; mic = $null }
+                foreach ($k in 'speaker', 'mic') { if ($e -and $null -ne $e.$k) { try { $v[$k] = [Math]::Min($script:VoiceLevelMax[$k], [Math]::Max(0, [int]$e.$k)) } catch {} } }
+                if ($null -ne $v.speaker -or $null -ne $v.mic) { $out.Headsets[[int]$n] = $v }
+            }
+        }
+    } catch { }
+    return $out
+}
+
+# The level -Kind (speaker or mic) of one headset: its own value, else the global one. -Levels = a Get-VoiceLevels
+# answer to reuse. Example: Get-VoiceHeadsetLevel -HeadsetId 10 -Kind speaker
+function Get-VoiceHeadsetLevel {
+    param([Parameter(Mandatory)][int]$HeadsetId, [Parameter(Mandatory)][ValidateSet('speaker', 'mic')][string]$Kind, $Levels = $null)
+    if (-not $Levels) { $Levels = Get-VoiceLevels }
+    $h = $Levels.Headsets[$HeadsetId]
+    if ($h -and $null -ne $h[$Kind]) { return [int]$h[$Kind] }
+    return $(if ($Kind -eq 'speaker') { [int]$Levels.Speaker } else { [int]$Levels.Mic })
+}
+
+# Sets a voice level. -HeadsetId 0 = the global value (config.json), else that headset's own value. A speaker change
+# reaches the voices playing now (Update-VoiceSpeakerLive). Returns @{ Ok; Error }.
+# Example: Set-VoiceLevel -Kind speaker -Value 70; Set-VoiceLevel -Kind mic -Value 150 -HeadsetId 10
+function Set-VoiceLevel {
+    param([Parameter(Mandatory)][ValidateSet('speaker', 'mic')][string]$Kind, [Parameter(Mandatory)][int]$Value, [int]$HeadsetId = 0)
+    $v = [Math]::Min($script:VoiceLevelMax[$Kind], [Math]::Max(0, $Value))
+    try {
+        if ($HeadsetId -le 0) {
+            $r = Set-VoiceConfigValue -Name ('headset_{0}_pct' -f $Kind) -Value $v
+            if (-not $r.Ok) { return $r }
+        } else {
+            Edit-VoiceLevelsDoc -Edit { param($h) if (-not $h[[string]$HeadsetId]) { $h[[string]$HeadsetId] = @{} }; $h[[string]$HeadsetId][$Kind] = $v }
+        }
+        Write-Log ("Voice: {0} level {1} % on {2}" -f $Kind, $v, $(if ($HeadsetId -le 0) { 'all headsets' } else { 'headset ' + $HeadsetId })) -Level INFO
+        if ($Kind -eq 'speaker') { [void](Update-VoiceSpeakerLive -HeadsetIds $(if ($HeadsetId -le 0) { @() } else { @($HeadsetId) })) }
+        return @{ Ok = $true; Error = '' }
+    } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# The headset follows the global levels again (both, or only -Kind). Example: Reset-VoiceLevel -HeadsetId 10
+function Reset-VoiceLevel {
+    param([Parameter(Mandatory)][int]$HeadsetId, [ValidateSet('', 'speaker', 'mic')][string]$Kind = '')
+    try {
+        Edit-VoiceLevelsDoc -Edit {
+            param($h)
+            $k = [string]$HeadsetId
+            if (-not $h[$k]) { return }
+            if ($Kind) { $h[$k].Remove($Kind) } else { $h[$k].Clear() }
+            if ($h[$k].Count -eq 0) { $h.Remove($k) }
+        }
+        Write-Log ("Voice: headset {0} follows the global voice levels again" -f $HeadsetId) -Level INFO
+        [void](Update-VoiceSpeakerLive -HeadsetIds @($HeadsetId))
+        return @{ Ok = $true; Error = '' }
+    } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# Internal: read-modify-write of the per-headset levels (hashtable id string -> hashtable). Example: see Set-VoiceLevel
+function Edit-VoiceLevelsDoc {
+    param([Parameter(Mandatory)][scriptblock]$Edit)
+    $cur = Get-VoiceLevels
+    $h = @{}
+    foreach ($id in $cur.Headsets.Keys) {
+        $e = @{}
+        foreach ($k in 'speaker', 'mic') { if ($null -ne $cur.Headsets[$id][$k]) { $e[$k] = $cur.Headsets[$id][$k] } }
+        $h[[string]$id] = $e
+    }
+    & $Edit $h
+    Set-DbKeyValue -Key $script:VoiceLevelsKey -Value @{ headsets = $h } | Out-Null
+}
+
+# Sends the new speaker level to the voices playing now (talks and ready links) on -HeadsetIds (all when empty): the
+# same /voice/play again updates the live session in place, without the chime. Returns the number of requests.
+# Example: Update-VoiceSpeakerLive -HeadsetIds 10
+function Update-VoiceSpeakerLive {
+    param([int[]]$HeadsetIds = @())
+    $n = 0
+    try {
+        $state = Get-VoiceStateData
+        $all = @(Resolve-VoiceTarget -Type all)
+        foreach ($src in @(@{ Map = $state.operators; Ready = $false }, @{ Map = $state.warm; Ready = $true })) {
+            foreach ($p in @($src.Map.Keys)) {
+                $e = $src.Map[$p]
+                if (-not $src.Ready -and $e['announce']) { continue }
+                $ids = @(@($e.headsetIds) | ForEach-Object { [int]$_ } | Where-Object { $HeadsetIds.Count -eq 0 -or $HeadsetIds -contains $_ })
+                if ($ids.Count -eq 0) { continue }
+                $rows = @($all | Where-Object { $ids -contains [int]$_.Id })
+                $body = Get-VoicePlayBody -Path ([string]$p) -Ready:$src.Ready
+                $body.chime = $false
+                [void](Send-VoiceCompanion -Rows $rows -Path '/voice/play' -Body $body)
+                $n += $rows.Count
+            }
+        }
+    } catch { Write-Log ("Update-VoiceSpeakerLive failed: {0}" -f $_.Exception.Message) -Level WARNING }
+    return $n
 }
 
 # Who sends the headset microphone (auto, companion or scrcpy). Example: Set-VoiceMicSource -Source scrcpy

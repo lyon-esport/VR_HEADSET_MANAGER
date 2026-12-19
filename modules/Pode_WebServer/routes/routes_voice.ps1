@@ -585,7 +585,7 @@ function Invoke-RouteVoiceState {
         Send-JsonResponse -Response $response -Body @{
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
             registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId -or $script:VoicePresence.ContainsKey($_.Device) } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; path = $_.Path; connected = $script:VoicePresence.ContainsKey($_.Device); active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName; role = $_.Role } })
-            operators = $ops; listens = $listens; lostListens = @($s.Lost); pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
+            levels = (ConvertTo-VoiceLevelsAnswer); operators = $ops; listens = $listens; lostListens = @($s.Lost); pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
             conferences = @(@(Get-VoiceConference) | ForEach-Object { [ordered]@{ key = $_.Key; type = $_.Type; id = $_.Id; by = $_.By; path = $_.Path; running = $_.Running; paused = $_.Paused; waiting = $_.Waiting
                 headsets = @($_.Headsets | ForEach-Object { [ordered]@{ id = $_.Id; name = $_.Name; state = $_.State; speaking = $_.Speaking } }) } })
         } -Depth 6
@@ -627,6 +627,61 @@ function Invoke-RouteVoiceDelivery {
 
 # API: POST /api/voice/reduce  body {operator, voiceId, headsetIds:[..], db, holdMs} -> {ok, sent:[..], error}. The voice of
 # this talk is played more quietly on these headsets only (the page heard its own voice come back). 400 on bad input.
+# The voice levels as the pages read them: { speaker, mic, headsets: [ { id, speaker, mic } ] } (null = global).
+function ConvertTo-VoiceLevelsAnswer {
+    $l = Get-VoiceLevels
+    return [ordered]@{ speaker = [int]$l.Speaker; mic = [int]$l.Mic; headsets = @($l.Headsets.Keys | Sort-Object | ForEach-Object { [ordered]@{ id = [int]$_; speaker = $l.Headsets[$_].speaker; mic = $l.Headsets[$_].mic } }) }
+}
+
+# API: GET /api/voice/levels -> { ok, speaker, mic, headsets }. Backend: Get-VoiceLevels.
+function Invoke-RouteVoiceLevels {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $a = ConvertTo-VoiceLevelsAnswer
+        $a.ok = $true
+        Send-JsonResponse -Response $response -Body $a -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
+# API: POST /api/voice/levels body { headsetId (0 = every headset), kind: speaker | mic, value } or { headsetId, reset: true }.
+# Backend: Set-VoiceLevel / Reset-VoiceLevel. Answers the levels like GET.
+function Invoke-RouteVoiceLevelsSet {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'levels')) { return }
+        $hid = 0; $val = 0
+        [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
+        if ($json.reset -eq $true) {
+            if ($hid -le 0) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId required' } -StatusCode 400; return }
+            $r = Reset-VoiceLevel -HeadsetId $hid
+        } else {
+            if ([string]$json.kind -notin @('speaker', 'mic') -or -not [int]::TryParse([string]$json.value, [ref]$val)) {
+                Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'kind (speaker or mic) and value required' } -StatusCode 400
+                return
+            }
+            $r = Set-VoiceLevel -Kind ([string]$json.kind) -Value $val -HeadsetId $hid
+        }
+        $a = ConvertTo-VoiceLevelsAnswer
+        $a.ok = [bool]$r.Ok; $a.error = [string]$r.Error
+        Send-JsonResponse -Response $response -Body $a -StatusCode $(if ($r.Ok) { 200 } else { 500 }) -Depth 5
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally {
+        Close-HttpResponse -Response $response
+    }
+    return
+}
+
 function Invoke-RouteVoiceReduce {
     param([Parameter(Mandatory = $true)] $Context)
     $request  = $Context.Request

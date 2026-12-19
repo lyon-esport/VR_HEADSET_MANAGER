@@ -8,6 +8,14 @@
             "kind": "retire",
             "key": "apk.companionVersion",
             "reason": "The bundled companion version is now read from the APK file itself"
+        },
+        {
+            "id": "2026-12-voice-speaker-level",
+            "since": "2026-12.RC3",
+            "kind": "rename",
+            "key": "PTT.min_voice_volume_pct",
+            "to": "PTT.headset_speaker_pct",
+            "reason": "The minimum operator voice volume is now the headset speaker level of the Talk page sliders (global value; each headset can have its own)"
         }
     ]
 }

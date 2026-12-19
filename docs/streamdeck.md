@@ -140,7 +140,8 @@ the Talk page of that group.
 - \* a group only: adds the headset the Sound page was opened from to the group, or removes it
   (`POST /api/voice/groups/member`).
 - **Voice min -/+** (Sound page): minimum voice volume of every headset (`PTT.min_voice_volume_pct`,
-  saved in the configuration like the configuration page).
+  saved in the configuration like the configuration page). The app now stores it as `PTT.headset_speaker_pct`, the
+  global **Headset speaker** slider of the Talk page; a headset with its own level keeps it.
 - **Call** joins the call of the target (green *IN CALL*, press again to leave; amber when in another
   call, press to switch). **Mute** mutes the microphone in a call. **Walkie / phone** switches the
   Talk page mode. These go through `POST /api/voice/remote-ptt` (join / leave / mute / unmute / phone /

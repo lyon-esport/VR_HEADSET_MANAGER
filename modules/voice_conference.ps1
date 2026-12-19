@@ -232,7 +232,7 @@ function Sync-VoiceConferenceHeadsets {
         if ($need.Play) {
             $send += @{ Key = [string]$a.Key + 'p'; IP = $m.Ip; Path = '/voice/play'; Body = @{
                 path = $m.PlayPath; rtspPort = [int]$global:mediamtxRtspPort; transport = 'tcp'; chime = $false; conference = $true; maxSec = 86400
-                duck = [bool](Get-VoiceSetting -Name 'duck'); duckLevel = [int](Get-VoiceSetting -Name 'duck_level'); minVolumePct = [int](Get-VoiceSetting -Name 'min_voice_volume_pct')
+                duck = [bool](Get-VoiceSetting -Name 'duck'); duckLevel = [int](Get-VoiceSetting -Name 'duck_level'); minVolumePct = (Get-VoiceHeadsetLevel -HeadsetId ([int]$a.Key) -Kind speaker)
                 allowCapture = $false; jitterMs = [int](Get-VoiceSetting -Name 'jitter_ms') } }
         }
         if ($need.Mic) { $send += @{ Key = [string]$a.Key + 'm'; IP = $m.Ip; Path = '/voice/mic/start'; Body = @{ path = $m.MicPath; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $true; codec = 'g722' } } }

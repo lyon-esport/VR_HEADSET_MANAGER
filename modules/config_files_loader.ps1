@@ -338,8 +338,15 @@ function Get-Config {
     $pttMaxSpk = if ($pttCfg -and $null -ne $pttCfg.conference_max_speakers) { try { [int]$pttCfg.conference_max_speakers } catch { 4 } } else { 4 }
     $global:PTT_conference_max_speakers = [Math]::Min(8, [Math]::Max(1, $pttMaxSpk))
     # The operator voice is never quieter than this on the headset (0 = it follows the game volume).
-    $pttMinVol = if ($pttCfg -and $null -ne $pttCfg.min_voice_volume_pct) { try { [int]$pttCfg.min_voice_volume_pct } catch { 50 } } else { 50 }
-    $global:PTT_min_voice_volume_pct = [Math]::Min(100, [Math]::Max(0, $pttMinVol))
+    # Voice levels of the headsets (Talk page sliders): headset_speaker_pct was min_voice_volume_pct (read while an
+    # old config still has it), headset_mic_pct = how loud the players are heard (100 = as received).
+    $pttSpk = 50
+    if ($pttCfg -and $null -ne $pttCfg.headset_speaker_pct) { try { $pttSpk = [int]$pttCfg.headset_speaker_pct } catch { $pttSpk = 50 } }
+    elseif ($pttCfg -and $null -ne $pttCfg.min_voice_volume_pct) { try { $pttSpk = [int]$pttCfg.min_voice_volume_pct } catch { $pttSpk = 50 } }
+    $global:PTT_headset_speaker_pct = [Math]::Min(100, [Math]::Max(0, $pttSpk))
+    $pttMic = 100
+    if ($pttCfg -and $null -ne $pttCfg.headset_mic_pct) { try { $pttMic = [int]$pttCfg.headset_mic_pct } catch { $pttMic = 100 } }
+    $global:PTT_headset_mic_pct = [Math]::Min(200, [Math]::Max(0, $pttMic))
     $pttTransport = if ($pttCfg -and $null -ne $pttCfg.transport) { ([string]$pttCfg.transport).Trim().ToLowerInvariant() } else { 'tcp' }
     if ($pttTransport -notin @('tcp', 'udp')) { $pttTransport = 'tcp' }
     $global:PTT_transport = $pttTransport

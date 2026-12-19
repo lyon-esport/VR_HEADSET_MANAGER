@@ -149,9 +149,17 @@
     if (voice && voice.talk && !voice.talk.target.announce) voice.stop();
     answerSync(); renderAll();
   }
+  // The headset mic level of the Talk page sliders (levels of GET /api/voice/state) as a gain, 1 = as received.
+  function micGain(lv, id) {
+    if (!lv) return 1;
+    var own = (lv.headsets || []).filter(function (h) { return h.id === id; })[0];
+    var v = own && own.mic != null ? own.mic : lv.mic;
+    return v == null ? 1 : Math.max(0, v) / 100;
+  }
   function answerOpen(id) {
     var a = answer = { id: id, play: null, owned: false, until: 0, since: 0, timer: setInterval(function () { answerTick(a); }, 100) };
     VC.api('GET', '/api/voice/state', undefined, 4000).then(function (r) {
+      a.lv = (r.data || {}).levels || null;
       var on = ((r.data || {}).listens || []).filter(function (l) { return l.headsetId === id && l.micPath && l.state === 'active'; })[0];
       if (on) return on.micPath;
       var conf = ((r.data || {}).conferences || []).filter(function (c) { return !c.waiting && c.path && (c.headsets || []).some(function (h) { return h.id === id && h.state === 'ok'; }); })[0];
@@ -165,7 +173,7 @@
       });
     }).then(function (path) {
       if (a !== answer) { answerRelease(a); return; }      // closed while it was starting
-      if (path) a.play = VC.playMic(path, { cfg: function () { return cfg; }, reference: voice.output });
+      if (path) a.play = VC.playMic(path, { cfg: function () { return cfg; }, reference: voice.output, gain: micGain(a.lv, id) });
     }).catch(function (e) {
       if (a !== answer) return;
       if (!answerFailed || !a.call) toast(t('PttNoAnswer', e.message || '?'));

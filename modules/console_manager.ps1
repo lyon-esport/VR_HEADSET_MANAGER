@@ -4707,6 +4707,7 @@ function Show-SubMenu-Voice {
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
             @{ Key = 'N'; Label = ((Get-VoiceText -Key 'CliNear' -Fallback 'Lower the voice in a headset near the operator: {0}') -f $(if (Get-VoiceSetting -Name 'near_voice_reduction') { 'ON' } else { 'OFF' })) },
             @{ Key = 'R'; Label = ((Get-VoiceText -Key 'CliReadyMics' -Fallback 'Players'' microphones kept ready (headset app 1.8+): {0}') -f $(if (Get-VoiceSetting -Name 'ready_player_mics') { 'ON' } else { 'OFF' })) },
+            @{ Key = 'L'; Label = ((Get-VoiceText -Key 'CliLevels' -Fallback 'Headset voice levels: speaker {0} %, mic {1} %') -f (Get-VoiceSetting -Name 'headset_speaker_pct'), (Get-VoiceSetting -Name 'headset_mic_pct')) },
             @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
             @{ Key = 'U'; Label = (Get-VoiceText -Key 'CliSounds' -Fallback 'Sounds: announcement, conference start and end') },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
@@ -4918,6 +4919,27 @@ function Show-SubMenu-Voice {
                 Wait-UiKey
             }
             'U' { Show-VoiceSoundsMenu }
+            'L' {
+                # Same levels as the Talk page sliders: 0 = every headset, else one headset (its own value wins).
+                Write-Host ''
+                $lv = Get-VoiceLevels
+                Write-Host ('  {0,3}  {1,-24} {2,8} {3,8}' -f 0, (Get-VoiceText -Key 'CliLevelsAll' -Fallback 'All headsets'), ('{0} %' -f $lv.Speaker), ('{0} %' -f $lv.Mic)) -ForegroundColor Cyan
+                foreach ($h in @(Get-KnownHeadsets)) {
+                    $hid = [int]$h.ID; $own = $lv.Headsets[$hid]
+                    Write-Host ('  {0,3}  {1,-24} {2,8} {3,8}' -f $hid, $h.Name, ('{0} %' -f (Get-VoiceHeadsetLevel -HeadsetId $hid -Kind speaker -Levels $lv)), ('{0} %' -f (Get-VoiceHeadsetLevel -HeadsetId $hid -Kind mic -Levels $lv))) -ForegroundColor $(if ($own) { 'Yellow' } else { 'DarkGray' })
+                }
+                $hid = -1
+                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsWho' -Fallback 'Headset id, or 0 for all headsets')))).Trim(), [ref]$hid) -or $hid -lt 0) { continue }
+                $what = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsWhat' -Fallback 'S = speaker (0-100), M = mic (0-200), R = same as all headsets')))).Trim().ToUpper()
+                if ($what -eq 'R' -and $hid -gt 0) { $r = Reset-VoiceLevel -HeadsetId $hid }
+                elseif ($what -in @('S', 'M')) {
+                    $val = -1
+                    if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsValue' -Fallback 'Level in %')))).Trim(), [ref]$val) -or $val -lt 0) { continue }
+                    $r = Set-VoiceLevel -Kind $(if ($what -eq 'S') { 'speaker' } else { 'mic' }) -Value $val -HeadsetId $hid
+                } else { continue }
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
             'R' {
                 $r = Set-VoiceConfigValue -Name ready_player_mics -Value (-not [bool](Get-VoiceSetting -Name 'ready_player_mics'))
                 if ($r.Ok) { [void](Sync-VoiceReadyMics); Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }

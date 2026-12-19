@@ -105,6 +105,17 @@
     Mute: 'Mute',
     Muted: 'Muted',
     MuteTip: 'Muted: you only listen. Tap again to talk.',
+    LevelsTitle: 'Headset voice levels',
+    LevelSpeaker: 'Headset speaker',
+    LevelMic: 'Headset mic',
+    LevelSpeakerTip: 'How loud your voice plays in the headsets: never quieter than this share of the headset volume, even when the player turned the sound down.',
+    LevelMicTip: 'How loud you hear the players (100 % = as received).',
+    LevelsCustom: 'Customize per headset',
+    LevelsCustomOn: 'Hide per headset levels',
+    LevelReset: 'Same as all',
+    LevelResetTip: 'This headset follows the global levels again.',
+    LevelOwn: 'Own levels',
+    LevelFailed: 'The level was not saved: {0}',
     HoldToTalk: 'Hold to talk',
     HoldTalking: 'Talking...',
     HoldToTalkTip: 'Your microphone is open while held. You keep hearing the players.',
@@ -235,7 +246,7 @@
   var online = {};              // display name (underscored) -> true
   var onlineKnown = false;      // the first /api/headsets-status answer arrived
   var talkIssue = {};           // display name -> why talk cannot work on this online headset
-  var serverState = { operators: [], listens: [], conferences: [], enabled: true, off: {} };
+  var serverState = { operators: [], listens: [], conferences: [], enabled: true, off: {}, levels: null };
   var confSeen = false;      // first state read done: a conference already on then is not a "start"
   var netError = false;
   var selected = { type: 'all', id: 0 };   // last selected target (the hotkey talks to it)
@@ -399,10 +410,70 @@
 
   // The sound of a Listen goes through the mixed output (listenBus); its own <audio> then stays muted.
   function listenSetMute(hid, l) {
-    var m = listenMuted(hid);
-    if (l.gain) l.gain.gain.value = m ? 0 : (l.nearPc ? NEAR_PC_GAIN : 1);
-    if (l.audio) l.audio.muted = l.viaBus || m;
+    var m = listenMuted(hid), lv = levelOf(Number(hid), 'mic') / 100;
+    l.micLevel = lv;
+    if (l.gain) l.gain.gain.value = m ? 0 : (l.nearPc ? NEAR_PC_GAIN : 1) * lv;
+    if (l.audio) { l.audio.muted = l.viaBus || m; try { l.audio.volume = Math.min(1, lv); } catch (e) {} }
   }
+
+  // ---- voice levels of the headsets (GET/POST /api/voice/levels, also in every state poll) -----------------------
+  // speaker = how loud the operator voice plays in a headset (0-100 %), mic = how loud the player is heard here
+  // (0-200 %). One global pair; "Customize per headset" shows a pair on each tile (a headset value wins).
+  var LEVEL_MAX = { speaker: 100, mic: 200 }, LEVEL_STEP = { speaker: 5, mic: 10 };
+  var levelsCustom = VC.lsGet('vrhm-levels-custom') === '1', levelEdit = null, levelSent = {};
+  function levelsKeep(l) { return (levelEdit && serverState.levels) ? serverState.levels : (l || serverState.levels); }   // never under a moving slider
+  function levelOwn(id) { var l = serverState.levels; if (!l) return null; for (var i = 0; i < (l.headsets || []).length; i++) if (l.headsets[i].id === id) return l.headsets[i]; return null; }
+  function levelOf(id, kind) {
+    var l = serverState.levels, own = id ? levelOwn(id) : null;
+    if (own && own[kind] != null) return own[kind];
+    if (l && l[kind] != null) return l[kind];
+    return kind === 'mic' ? 100 : 50;
+  }
+  function levelSlider(kind, id) {
+    var v = levelOf(id, kind), own = id && levelOwn(id) && levelOwn(id)[kind] != null;
+    return '<label class="lv' + (own ? ' own' : '') + '" title="' + esc(t(kind === 'speaker' ? 'LevelSpeakerTip' : 'LevelMicTip')) + '"><span>' + (kind === 'speaker' ? '\uD83D\uDD0A' : '\uD83C\uDFA4') + (id ? '' : ' ' + esc(t(kind === 'speaker' ? 'LevelSpeaker' : 'LevelMic'))) + '</span>' +
+      '<input type="range" min="0" max="' + LEVEL_MAX[kind] + '" step="' + LEVEL_STEP[kind] + '" value="' + v + '" data-level="' + kind + '" data-lhid="' + id + '" aria-label="' + esc(t(kind === 'speaker' ? 'LevelSpeaker' : 'LevelMic')) + '">' +
+      '<output>' + v + ' %</output></label>';
+  }
+  function renderLevels() {
+    var g = $('levels-global');
+    if (g && !(levelEdit && g.contains(levelEdit))) {
+      var sig = ['g', levelOf(0, 'speaker'), levelOf(0, 'mic'), levelsCustom].join('|');
+      if (g.getAttribute('data-sig') !== sig) {
+        g.innerHTML = levelSlider('speaker', 0) + levelSlider('mic', 0) +
+          '<button type="button" class="btn small btn-custom" data-levels-custom aria-pressed="' + levelsCustom + '">' + esc(t(levelsCustom ? 'LevelsCustomOn' : 'LevelsCustom')) + '</button>';
+        g.setAttribute('data-sig', sig);
+      }
+    }
+    var tiles = document.querySelectorAll('.tile[data-hid]');
+    for (var i = 0; i < tiles.length; i++) {
+      var tile = tiles[i], id = parseInt(tile.getAttribute('data-hid'), 10), box = tile.querySelector('[data-tlevels]');
+      if (!box) { box = document.createElement('div'); box.className = 'tile-levels'; box.setAttribute('data-tlevels', id); tile.appendChild(box); }
+      box.hidden = !levelsCustom;
+      if (!levelsCustom || (levelEdit && box.contains(levelEdit))) continue;
+      var own = levelOwn(id), sig2 = [levelOf(id, 'speaker'), levelOf(id, 'mic'), !!own, own && own.speaker, own && own.mic].join('|');
+      if (box.getAttribute('data-sig') === sig2) continue;
+      box.innerHTML = levelSlider('speaker', id) + levelSlider('mic', id) + (own ? '<button type="button" class="btn small" data-level-reset="' + id + '" title="' + esc(t('LevelResetTip')) + '">' + esc(t('LevelReset')) + '</button>' : '');
+      box.setAttribute('data-sig', sig2);
+    }
+    Object.keys(listens).forEach(function (k) { var l = listens[k]; if (l.micLevel !== levelOf(Number(k), 'mic') / 100) listenSetMute(k, l); });
+  }
+  function levelPost(body) {
+    return VC.api('POST', '/api/voice/levels', body, 8000).then(function (r) {
+      if (r.data && r.data.speaker != null) serverState.levels = r.data;
+      if (!r.ok || !(r.data && r.data.ok)) toast(t('LevelFailed', (r.data && r.data.error) || t('ErrGeneric')), true);
+      renderLevels();
+    }).catch(function () { toast(t('LevelFailed', t('ErrGeneric')), true); });
+  }
+  function levelSend(input, now) {
+    var kind = input.getAttribute('data-level'), id = parseInt(input.getAttribute('data-lhid'), 10) || 0, key = kind + ':' + id;
+    var out = input.parentNode.querySelector('output');
+    if (out) out.textContent = input.value + ' %';
+    clearTimeout(levelSent[key]);
+    levelSent[key] = setTimeout(function () { levelPost({ headsetId: id, kind: kind, value: parseInt(input.value, 10) || 0 }); }, now ? 0 : 300);
+  }
+  document.addEventListener('input', function (e) { var el = e.target; if (el.matches && el.matches('input[data-level]')) { levelEdit = el; levelSend(el, false); } });
+  document.addEventListener('change', function (e) { var el = e.target; if (el.matches && el.matches('input[data-level]')) { levelSend(el, true); setTimeout(function () { if (levelEdit === el) levelEdit = null; }, 1500); } });
 
   function selectTarget(tg) { if (tg.announce) return; selected = { type: tg.type, id: tg.id || 0 }; updateDynamic(); }
 
@@ -1576,6 +1647,7 @@
   function updateDynamic() {
     readySync();
     link.publish();
+    renderLevels();
     // The operator name cannot change while talking.
     var nameLock = !!talk;
     var nameEl = $('op-name');
@@ -1732,7 +1804,7 @@
       var off = {};
       (r.data.offHeadsetIds || []).forEach(function (id) { off[id] = true; });
       var confBefore = serverState.conferences.map(function (c) { return c.key; });
-      serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [], conferences: r.data.conferences || [], off: off };
+      serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [], conferences: r.data.conferences || [], off: off, levels: levelsKeep(r.data.levels) };
       if (r.data.maxTalkSec > 0) maxTalkSec = r.data.maxTalkSec;
       // a local listen whose server side ended (headset gone, scrcpy died, other operator stopped it)
       listenedHeadsets().forEach(function (k) {
@@ -1912,6 +1984,10 @@
     var jb = el.closest('[data-join]');
     if (jb) { pressJoin(sessTarget(jb.closest('[data-sess]'))); return; }
     if (el.closest('[data-mute]')) { pressMute(); return; }
+    if (el.closest('[data-levels-custom]')) { levelsCustom = !levelsCustom; VC.lsSet('vrhm-levels-custom', levelsCustom ? '1' : '0'); renderLevels(); return; }
+    var lr = el.closest('[data-level-reset]');
+    if (lr) { levelPost({ headsetId: parseInt(lr.getAttribute('data-level-reset'), 10), reset: true }); return; }
+    if (el.closest('.tile-levels, .levels')) return;
     var lt = el.closest('[data-listen-target]');
     if (lt) { toggleListenTarget({ type: lt.getAttribute('data-listen-target'), id: parseInt(lt.getAttribute('data-listen-id'), 10) || 0 }); return; }
     var lb = el.closest('[data-listen]');

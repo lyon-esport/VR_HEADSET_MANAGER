@@ -477,6 +477,7 @@ $script:SlowRoutes = @{
     '/api/voice/sound'                   = $true   # ffmpeg push + companion HTTP
     '/api/voice/reduce'                  = $true   # companion HTTP to the headsets
     '/api/voice/enabled'                 = $true   # companion HTTP to the headset
+    '/api/voice/levels'                  = $true   # a speaker change is sent to the headsets playing now
     '/api/voice/ready'                   = $true   # companion HTTP to the headsets kept ready (instant press)
     '/api/voice/delivery'                = $true   # GET /voice/status of each target headset (parallel, <= 800 ms)
     '/api/firewall/blocks'               = $true   # GET: bulk read of the firewall rules through CIM (1-2 s on a cache miss)
@@ -943,6 +944,8 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/sound',                       'Invoke-RouteVoiceSoundPlay')      # announcement sound in the headsets
     ,@('GET',   '/api/voice/listen-target',               'Invoke-RouteVoiceListenTarget')
     ,@('GET',   '/api/voice/state',                       'Invoke-RouteVoiceState')
+    ,@('GET',   '/api/voice/levels',                      'Invoke-RouteVoiceLevels')         # voice levels of the headsets (Talk page sliders)
+    ,@('POST',  '/api/voice/levels',                      'Invoke-RouteVoiceLevelsSet')
     ,@('POST',  '/api/voice/reduce',                      'Invoke-RouteVoiceReduce')         # voice quieter on the headset next to the operator
     ,@('GET',   '/api/voice/delivery',                    'Invoke-RouteVoiceDelivery')
     ,@('GET',   '/api/voice/config',                      'Invoke-RouteVoiceConfig')

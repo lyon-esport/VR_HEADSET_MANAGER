@@ -244,6 +244,15 @@ function Invoke-RouteConfigSave {
         $body = Read-RequestBody -Request $request -Response $response -MaxBytes 1048576
         # Validate JSON before touching disk
         $newCfg = $body | ConvertFrom-Json
+        $speakerNew = $null
+        # PTT.min_voice_volume_pct is now PTT.headset_speaker_pct (ADR-0047 rename): a client that still sends the old
+        # name (Stream Deck Voice min -/+) sets the new one.
+        if ($newCfg -and $newCfg.PTT -and $newCfg.PTT.PSObject.Properties['min_voice_volume_pct']) {
+            $oldMin = $newCfg.PTT.min_voice_volume_pct
+            $newCfg.PTT.PSObject.Properties.Remove('min_voice_volume_pct')
+            if ($null -ne $oldMin -and [int]$oldMin -ne [int]$global:PTT_headset_speaker_pct) { $speakerNew = [Math]::Min(100, [Math]::Max(0, [int]$oldMin)); $newCfg.PTT | Add-Member -NotePropertyName headset_speaker_pct -NotePropertyValue $speakerNew -Force }
+            $body = $newCfg | ConvertTo-Json -Depth 30
+        }
         $cfgFile = Join-Path $ScriptPath "config\config.json"
 
         # Snapshot the live-applicable mediamtx streaming fields against
@@ -309,6 +318,7 @@ function Invoke-RouteConfigSave {
         } finally {
             if ($saveLock) { Exit-VqaLock -Stream $saveLock }
         }
+        if ($null -ne $speakerNew) { $global:PTT_headset_speaker_pct = $speakerNew; try { [void](Update-VoiceSpeakerLive) } catch {} }
 
         if ($oldAdbSig -ne $newAdbSig) {
             # The ADB section (WiFi ADB modes, classic port) changed: this lane's resolver follows

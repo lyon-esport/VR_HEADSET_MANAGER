@@ -160,6 +160,17 @@
     .odot.warn { width: 20px; height: 20px; margin: -5px; border-radius: 0; background: none; color: var(--warn); cursor: help; }
     .odot.warn svg { display: block; width: 100%; height: 100%; }
     .tile-actions { display: flex; gap: 6px; align-items: stretch; }
+    /* ---- headset voice levels (speaker = operator voice in the headset, mic = player heard here) ---- */
+    .levels { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+    .levels .lv { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; flex: 1 1 220px; min-width: 0; }
+    .levels .lv input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+    .levels .lv output { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+    .levels .lv.own output { color: var(--accent); }
+    .tile-levels { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px dashed var(--border); }
+    .tile-levels .lv { font-size: 12px; gap: 6px; flex: 0 0 auto; }
+    .tile-levels .lv span { min-width: 18px; }
+    .tile-levels .btn { align-self: flex-end; }
+    .scoped .levels .btn-custom { display: none; }
     .tile-actions .ptt { flex: 1; }
     .listen { min-width: 92px; min-height: 44px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg2); font-weight: 700; font-size: 12px; padding: 4px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
     .listen:hover:not(:disabled) { border-color: var(--accent); }
@@ -369,6 +380,7 @@
       <h2 data-t="GlobalTitle">Global</h2>
       <div class="ops"><span class="ops-label" data-t="OperatorsTitle">Operators</span><div class="ops-list" data-ops="0"></div></div>
       <div class="sess sess-all" data-sess data-type="all" data-id="0"></div>
+      <div class="levels" id="levels-global"></div>
       <div class="global-actions">
     <button class="ptt announce" type="button" data-target="all" data-announce="1" aria-pressed="false">Announce</button>
       </div>

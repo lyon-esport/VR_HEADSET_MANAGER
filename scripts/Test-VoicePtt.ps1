@@ -78,7 +78,7 @@ function Get-CompanionTelemetry { param([int]$HeadsetId, [int]$MaxAgeSec = 0) if
 function Reset-Fakes { $script:freshIds = @(); $script:calls.Clear(); $script:failIds = @(); $script:kv = @{}; $script:onPlay = $null }
 
 $global:mediamtxRtspPort = 8554
-foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'min_voice_volume_pct', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
+foreach ($v in 'enabled', 'chime', 'duck', 'duck_level', 'headset_speaker_pct', 'headset_mic_pct', 'operator_voice_in_stream', 'jitter_ms', 'companion_timeout_ms', 'transport') {
     Remove-Variable -Name ("PTT_{0}" -f $v) -Scope Global -ErrorAction SilentlyContinue
 }
 
@@ -834,6 +834,28 @@ Reset-Fakes
     $script:calls.Clear()
     [void](Stop-VoiceAll)
     Assert-Case 'ready mics: STOP ALL stops the ready microphones and forgets them' (@($script:calls | Where-Object { $_.Path -eq '/voice/mic/stop' -and [int]$_.Key -eq 1 -and $_.IP -eq '10.0.0.1' }).Count -eq 1 -and (Get-VoiceReadyMicIds).Count -eq 0)
+}
+
+# ------------------------------------------------------------------ voice levels of the headsets
+Reset-Fakes
+& {
+    function Get-VoiceConference { return @() }
+    [void](Set-VoiceLevel -Kind speaker -Value 30 -HeadsetId 2)
+    [void](Start-VoicePtt -Operator 'manu' -VoiceId 'lv01' -TargetType all)
+    $p = @($script:calls | Where-Object { $_.Path -eq '/voice/play' })
+    $p1 = @($p | Where-Object { [int]$_.Key -eq 1 })[0]; $p2 = @($p | Where-Object { [int]$_.Key -eq 2 })[0]
+    Assert-Case 'levels: a headset with its own speaker level plays at it, the others at the global one' ($p2.Body.minVolumePct -eq 30 -and $p1.Body.minVolumePct -eq 50)
+    Assert-Case 'levels: the request body of the caller is not changed' ($p1.Body -ne $p2.Body)
+    [void](Stop-VoiceAll)
+    $script:calls.Clear()
+    [void](Start-VoicePtt -Operator 'manu' -VoiceId 'lv01' -TargetType all -Announce)
+    $a2 = @($script:calls | Where-Object { $_.Path -eq '/voice/play' -and [int]$_.Key -eq 2 })[0]
+    Assert-Case 'levels: an announcement is never below its own floor' ($a2.Body.minVolumePct -ge 80)
+    [void](Stop-VoiceAll)
+    [void](Set-VoiceLevel -Kind mic -Value 500 -HeadsetId 2)
+    Assert-Case 'levels: mic level clamped to 200 %, speaker kept' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind mic) -eq 200 -and (Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 30)
+    [void](Reset-VoiceLevel -HeadsetId 2)
+    Assert-Case 'levels: reset follows the global values again' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 50 -and (Get-VoiceHeadsetLevel -HeadsetId 2 -Kind mic) -eq 100 -and (Get-VoiceLevels).Headsets.Count -eq 0)
 }
 
 # Get-VoiceDelivery over the fake fan-out: headset 1 plays the path, headset 2 does not answer.
