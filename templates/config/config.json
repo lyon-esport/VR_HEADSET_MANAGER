@@ -108,6 +108,7 @@
                    "usb_switch_mode":  "stable",
                    "usb_switch_stable_sec":  10,
                    "preferred_wifi_wait_sec":  8,
+                   "allow_control":  false,
                    "boot_settle_sec":  15,
                    "log_level":  "info",
                    "parameters":  {

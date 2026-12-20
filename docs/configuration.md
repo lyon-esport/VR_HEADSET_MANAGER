@@ -109,6 +109,7 @@ Each scrcpy version lives in its own folder under `sources\scrcpy\`, so several 
 | `recordMinFreeSpaceGB` | `5` | Below this free space, recording is disabled automatically |
 | `usb_switch_mode` | `stable` | What a RUNNING capture does when its headset gets cabled: `stable` (switch after the delay below, never while recording), `immediate`, or `next_start` (never interrupt, use USB at the next start). A capture on USB always falls back to WiFi when the cable is removed |
 | `usb_switch_stable_sec` | `10` | How long the cable must stay connected before `stable` mode moves a capture to USB |
+| `allow_control` | `false` | `false`: every capture starts with `--no-control`, so nothing (mouse, keyboard, clipboard) is sent to the headset and no cursor can appear in it. `true` only for tests that drive the headset from a capture window; it also brings back the models' `stay_awake` (scrcpy refuses `--stay-awake` without control) |
 | `preferred_wifi_wait_sec` | `8` | A capture that would start over the non-preferred WiFi ADB mode (classic while TLS is preferred) waits up to this long (0-30 s) for the preferred one, so it is not moved, and its stream frozen again, a moment after it starts. `0` = never wait |
 | `parameters.<Model>` | — | Per-model capture profiles (see below) |
 
@@ -118,7 +119,7 @@ Each supported model (`Quest 3`, `Quest 2`, `PICO 4 Ultra`) defines:
 - `max_size` — long-edge resolution cap in pixels (`0` = uncapped)
 - `video_codec` / `video_encoder` — codec (h264) and optional specific Android encoder
 - `video_buffer` — buffering in ms (jitter smoothing vs latency)
-- `stay_awake` — keep the headset awake while captured
+- `stay_awake` — keep the headset awake while captured (plugged in only; applied only when `scrcpy.allow_control` is `true`)
 - `eye_merge` — *optional*, the **eye merge calibration** that enables the Merged (`M`) eye for this model. Its presence (and `enabled: true`) is what makes a model "supported". Written by the **Calibrate** / **Import JSON** buttons, not by hand:
 
   | Key | Meaning |

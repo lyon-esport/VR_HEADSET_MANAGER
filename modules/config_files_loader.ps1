@@ -258,6 +258,9 @@ function Get-Config {
     $global:scrcpyUsbSwitchStableSec = if ($null -ne $configContent.scrcpy.usb_switch_stable_sec) { [Math]::Max(1, [int]$configContent.scrcpy.usb_switch_stable_sec) } else { 10 }
     # A capture resolved over the non-preferred WiFi ADB mode waits up to this many seconds for the
     # preferred one before starting, so the watchdog does not move it (and freeze it) right after. 0 = never wait.
+    # Captures send no input to the headset (scrcpy --no-control) unless this is true: only for tests
+    # that need to drive the headset from the capture. true also brings back the models' stay_awake.
+    $global:scrcpyAllowControl = ($configContent.scrcpy.allow_control -eq $true)
     $global:scrcpyPreferredWifiWaitSec = if ($null -ne $configContent.scrcpy.preferred_wifi_wait_sec) { [Math]::Max(0, [Math]::Min(30, [int]$configContent.scrcpy.preferred_wifi_wait_sec)) } else { 8 }
     # A capture started while the headset is still booting records black frames (the compositor is
     # not up yet). start-screenCopy waits until the headset uptime reaches this many seconds

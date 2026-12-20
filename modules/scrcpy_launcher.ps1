@@ -164,7 +164,7 @@ function Get-HeadsetScreenFrame {
         $result.Transport = [string]$device.ConnectionType
 
         $tmpMkv = Join-Path ([System.IO.Path]::GetTempPath()) ("vrhm_frame_{0}_{1}.mkv" -f $Headset.ID, [guid]::NewGuid().ToString('N'))
-        $scrcpyArgs = @('-s', $device.DeviceId, '--no-window', '--no-playback', '--no-audio',
+        $scrcpyArgs = @('-s', $device.DeviceId, '--no-window', '--no-playback', '--no-audio', '--no-control',
                         '--video-codec=h264', "--record=`"$tmpMkv`"", '--record-format=mkv',
                         "--time-limit=$DurationSec")
         $tpl = if ($Headset.Model) { $global:scrcpyParameters.(Resolve-ScrcpyModelKey -Model ([string]$Headset.Model)) } else { $null }
@@ -341,7 +341,13 @@ function ConvertTo-ScrcpyArguments {
         $argParts.Add("--video-buffer=$($modelTemplate.video_buffer)")
         $argParts.Add("--audio-buffer=$($modelTemplate.video_buffer)")
     }
-    if ($modelTemplate.stay_awake -eq $true) { $argParts.Add("--stay-awake") }
+    # A capture only watches the headset: no input goes back to it (scrcpy.allow_control, default
+    # off). With control on, the control channel can inject mouse / keyboard events, and the player
+    # saw a mouse cursor in the headset. scrcpy refuses --stay-awake without control ("Cannot request
+    # to stay awake if control is disabled"); it only applied while the headset was plugged in, the
+    # headset app's keep-awake covers the rest.
+    if (-not $global:scrcpyAllowControl) { $argParts.Add("--no-control") }
+    elseif ($modelTemplate.stay_awake -eq $true) { $argParts.Add("--stay-awake") }
     $argParts.Add($audioArg)
 
     return ($argParts -join ' ')

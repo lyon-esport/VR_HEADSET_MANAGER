@@ -406,6 +406,11 @@ Invoke-RegressionTest -Name 'scrcpy arguments honour view, eye and audio' -Test 
     # fullscreen is defined as crop 0:0:0:0 / angle 0, both of which are skipped.
     Assert-True ($built.Fullscreen -notlike '*--crop*')  'fullscreen must not emit --crop'
     Assert-True ($built.Fullscreen -notlike '*--angle*') 'fullscreen must not emit --angle'
+
+    # No input goes back to the headset (scrcpy.allow_control off by default), and scrcpy refuses
+    # --stay-awake without control.
+    Assert-True ($built.RightNoAudio -like '*--no-control*')     'a capture must start with --no-control'
+    Assert-True ($built.RightNoAudio -notlike '*--stay-awake*')  '--stay-awake must not be passed with --no-control'
 }
 
 # ---------------------------------------------------------------------------
