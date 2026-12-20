@@ -68,6 +68,16 @@
     .snd-list { flex-direction:column; align-items:flex-start; gap:6px; }
     .snd-item { display:flex; align-items:center; gap:4px; }
     .snd-up { margin-left:0; cursor:pointer; }
+    .opn-box { flex-direction:column; align-items:stretch; gap:8px; }
+    .opn-chips { display:flex; flex-wrap:wrap; gap:6px; max-height:220px; overflow-y:auto; padding:2px 0; }
+    .opn-chip { display:inline-flex; align-items:center; gap:4px; max-width:100%; padding:3px 4px 3px 10px; border:1px solid var(--card-border); border-radius:14px; font-size:12px; background:rgba(59,130,246,.06); }
+    .opn-chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .opn-chip button { border:none; background:none; color:var(--muted); cursor:pointer; font-size:13px; line-height:1; padding:2px 5px; border-radius:50%; }
+    .opn-chip button:hover { color:#ef4444; background:rgba(239,68,68,.12); }
+    .opn-add { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+    .opn-add input { flex:1 1 160px; min-width:0; }
+    .opn-foot { display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+    @media (max-width:600px) { #ptt-opnames { flex-direction:column; gap:8px; } #ptt-opnames .fld-lbl-col { flex:none; } #ptt-opnames .fld-ctl-col { width:100%; } }
 
     /* Toggle */
     .fld-toggle { display:inline-flex; align-items:center; cursor:pointer; flex-shrink:0; }
@@ -431,7 +441,7 @@
     <div class="acc" id="acc-ptt">
       <button class="acc-hdr" onclick="accToggle('acc-ptt')">
         <svg class="acc-hdr-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-        Push to talk
+        Talk
         <span class="acc-chevron">&#9654;</span>
       </button>
       <div class="acc-body" id="acc-ptt-body"></div>
@@ -1059,6 +1069,9 @@
       fields.forEach(function(f) {
         if (f.type === 'subgroup') {
           html += '<div class="fld-subgroup">' + esc(f.label) + '</div>';
+        } else if (f.type === 'opnames') {
+          html += '<div id="ptt-opnames" class="fld-row"><div class="fld-lbl-col"><span class="fld-lbl">Names</span></div><div class="fld-ctl-col">Loading the names...</div></div>';
+          setTimeout(loadOpNames, 0);
         } else if (f.type === 'sounds') {
           html += '<div id="ptt-sounds" class="snd-box">Loading the sounds...</div>';
           setTimeout(function () { if (_sounds) renderSounds(); loadSounds(); }, 0);
@@ -1073,7 +1086,8 @@
     // ── Sounds of the voice (PTT section): announcement, conference start / end, uploads ──
     // GET /api/voice/sounds lists them; a choice is saved like any field (PTT.<kind>_sound).
     var SOUND_KINDS = [
-      { kind: 'announce', label: 'Announcement sound', desc: 'Played in the headsets before an Announce. "Headset chime" is the two short tones the headset app plays itself.' },
+      { kind: 'announce', label: 'Announcement sound', desc: 'Played in the headsets and on the Talk page of the announcer before an Announce; the microphone opens when it ends. "Headset chime" is the two short tones the headset app plays itself.' },
+      { kind: 'announce_end', label: 'Announcement end sound', desc: 'Played in the headsets (and on the Talk page of the announcer) when an Announce ends.' },
       { kind: 'conference_start', label: 'Conference start sound', desc: 'Played in the headsets of the team (and on the Talk pages that joined) when a conference starts.' },
       { kind: 'conference_stop', label: 'Conference end sound', desc: 'Played in the headsets of the team just before a conference stops.' }
     ];
@@ -1172,6 +1186,61 @@
           fetch('/api/config', { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(c) { if (c) _cfg = c; }).catch(function() {}).then(loadSounds);
         })
         .catch(function() { showToast('Server unreachable', 2500); });
+    }
+
+    // ── Random operator names (PTT section): the list the dice of the Talk page draws from ──
+    // GET /api/voice/operator-names; add, delete and reset are POST routes. Stored in the database
+    // (table voice_operator_names). Removing a name does not rename a device that uses it.
+    var _opn = null;
+    function loadOpNames() {
+      fetch('/api/voice/operator-names', { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(j) {
+        if (!j || !j.ok) throw new Error('no list');
+        _opn = j; renderOpNames();
+      }).catch(function() {
+        var box = document.getElementById('ptt-opnames');
+        if (box) box.querySelector('.fld-ctl-col').textContent = 'The name list did not load (restart the web server after an update).';
+      });
+    }
+    function renderOpNames() {
+      var box = document.getElementById('ptt-opnames');
+      if (!box || !_opn) return;
+      var keep = document.getElementById('opn-input');
+      var typed = keep ? keep.value : '';
+      var h = '<div class="fld-lbl-col"><span class="fld-lbl">Names</span><div class="fld-desc">'
+        + 'The dice of the Talk page (and a new device without a name) draws one of these names. A name used by another device in the last 15 minutes is skipped. '
+        + 'Removing a name does not rename an operator who uses it. 1 to ' + _opn.maxLength + ' characters, no &lt; &gt; &amp; &quot; \\.</div></div>';
+      h += '<div class="fld-ctl-col opn-box"><div class="opn-chips">';
+      _opn.names.forEach(function(n) {
+        h += '<span class="opn-chip" title="' + esc(n) + '"><span>' + esc(n) + '</span><button type="button" data-name="' + esc(n) + '" title="Remove" aria-label="Remove ' + esc(n) + '" onclick="opNameRemove(this.dataset.name)">&#10005;</button></span>';
+      });
+      h += '</div><div class="opn-add"><input id="opn-input" class="cfg-input" type="text" maxlength="' + _opn.maxLength + '" placeholder="New name" onkeydown="if(event.key===\'Enter\'){event.preventDefault();opNameAdd();}">'
+        + '<button type="button" class="cfg-cancel-btn snd-btn" style="margin-left:0" onclick="opNameAdd()">Add</button><span class="fld-status" id="opn-status"></span></div>';
+      h += '<div class="opn-foot"><span>' + _opn.names.length + ' name' + (_opn.names.length === 1 ? '' : 's') + (_opn.isDefault ? ' (built-in list)' : '') + '</span>'
+        + '<button type="button" class="cfg-cancel-btn snd-btn" style="margin-left:0" onclick="opNamesReset()">Restore default names</button></div></div>';
+      box.innerHTML = h;
+      var inp = document.getElementById('opn-input');
+      if (inp && typed) inp.value = typed;
+    }
+    function opNamePost(url, body, done) {
+      return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function(r) { return r.json(); })
+        .then(function(j) { if (!j.ok) { showToast(j.error || 'Not saved', 3500); return; } done(j); })
+        .catch(function() { showToast('Server unreachable', 2500); });
+    }
+    function opNameAdd() {
+      var inp = document.getElementById('opn-input');
+      var n = inp ? inp.value.trim() : '';
+      if (!n) return;
+      if (/[<>&"\\`]/.test(n)) { showToast('A name cannot hold < > & " \\ or `', 3000); return; }
+      if (_opn.names.some(function(x) { return x.toLowerCase() === n.toLowerCase(); })) { showToast('This name is already in the list', 2500); return; }
+      opNamePost('/api/voice/operator-names', { name: n }, function() { inp.value = ''; showToast('Name added', 1500); loadOpNames(); });
+    }
+    function opNameRemove(n) {
+      opNamePost('/api/voice/operator-names/delete', { name: n }, function() { loadOpNames(); });
+    }
+    function opNamesReset() {
+      if (!confirm('Put the ' + _opn.defaults.length + ' default names back? The names you added are removed.')) return;
+      opNamePost('/api/voice/operator-names/reset', { reset: true }, function() { showToast('Default names restored', 2000); loadOpNames(); });
     }
 
     // ── Section definitions ──────────────────────────────────────────────────
@@ -1352,7 +1421,7 @@
       ],
       'acc-ptt-body': [
         { path: 'PTT.enabled', label: 'Enabled', type: 'boolean',
-          desc: 'Allow the operator to talk to players (push to talk) and to listen to their headset microphone. When off, talk requests are refused. Takes effect on the next request, no restart.' },
+          desc: 'Allow the operator to talk to players and to listen to their headset microphone. When off, talk requests are refused. Takes effect on the next request, no restart.' },
         { path: 'PTT.chime', label: 'Chime', type: 'boolean',
           desc: 'The headset plays a short tone when an operator starts talking.' },
         { type: 'subgroup', label: 'Sounds' },
@@ -1373,6 +1442,8 @@
           desc: 'In a conference only the loudest players are heard at the same moment, so a big team stays understandable. Applies to the next conference.' },
         { path: 'PTT.ready_player_mics', label: 'Keep the players\' microphones ready (instant answer)', type: 'boolean',
           desc: 'While voice is on in a page, each headset app (1.8 or newer) keeps sending its microphone, unheard, so a press hears the player at once. About 50 kbit/s per headset. Off while answers are recorded. Never uses scrcpy.' },
+        { path: 'PTT.announce_wait_chime', label: 'Announce: wait for the end of the sound before talking', type: 'boolean',
+          desc: 'Off (default): the microphone opens as soon as the announcement sound starts, so the voice is heard at once, together with the sound. On: the microphone opens only once the sound ended.' },
         { path: 'PTT.answer_tail_sec', label: 'Walkie-talkie: hear the players after the release', type: 'number', min: 0, max: 60, unit: 's',
           desc: 'In walkie-talkie mode the operator and the players hear each other while Hold to talk is held. This keeps hearing the players that long after the release, once they went quiet. 0 = only while held.' },
         { path: 'PTT.headset_mic_source', label: 'Headset microphone source', type: 'select', options: ['auto','companion','scrcpy'],
@@ -1390,7 +1461,9 @@
         { path: 'PTT.https_enabled', label: 'HTTPS Talk page', type: 'boolean',
           desc: 'Also serve the Talk page over HTTPS, next to the normal HTTP site. Browsers on tablets and phones only give the microphone to an HTTPS page. Only the Talk page opened from another device is sent there; everything else stays on HTTP.' },
         { path: 'PTT.https_port', label: 'HTTPS port', type: 'number', min: 1024, max: 65535,
-          desc: 'Port of the HTTPS Talk page. After a change, restart the application so the Windows firewall rule is updated (one administrator prompt).' }
+          desc: 'Port of the HTTPS Talk page. After a change, restart the application so the Windows firewall rule is updated (one administrator prompt).' },
+        { type: 'subgroup', label: 'Random operator names' },
+        { type: 'opnames' }
       ],
       'acc-recordings-body': [
         { type: 'subgroup', label: 'Recording' },

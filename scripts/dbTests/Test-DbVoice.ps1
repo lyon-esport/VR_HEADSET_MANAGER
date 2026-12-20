@@ -313,3 +313,29 @@ Invoke-RegressionTest -Name 'voice remote ptt: lease queue, heartbeat, pages and
         Remove-TempDatabaseRoot -Sandbox $s.Sandbox | Out-Null
     }
 }
+# ---------------------------------------------------------------------------
+# Random operator names (migration 015)
+# ---------------------------------------------------------------------------
+Invoke-RegressionTest -Name 'operator names: migration 015 seeds the built-in list, add / remove / restore on a real database, the dice reads it' -Test {
+    $s = New-VoiceSandbox -Name 'voice_opnames'
+    try {
+        $d = Get-VoiceRandomNames -Detailed
+        Assert-True (-not $d.Default) 'the table is seeded (not the in-code fallback)'
+        Assert-Equal (($script:VoiceOperatorNames) -join '|') (@($d.Names) -join '|') 'seeded with the built-in list, in its order'
+        Assert-True ((Add-VoiceRandomName -Name 'Galactus').Ok) 'a new name is added'
+        Assert-True (-not (Add-VoiceRandomName -Name 'galactus').Ok) 'the same name in another case is refused (COLLATE NOCASE)'
+        Assert-Equal 'Galactus' (@(Get-VoiceRandomNames))[-1] 'a new name comes last'
+        Assert-True ((Remove-VoiceRandomName -Name 'GALACTUS').Ok) 'removed in any case'
+        Invoke-DbNonQuery -Sql "DELETE FROM voice_operator_names WHERE name <> 'Thanos';" | Out-Null
+        $picked = @(1..6 | ForEach-Object { (Register-VoiceOperatorName -DeviceId ('dbnames{0:D4}' -f $_)).Name } | Select-Object -Unique)
+        Assert-Equal 'Thanos' ($picked -join ',') 'the dice draws from the table'
+        Assert-True (-not (Remove-VoiceRandomName -Name 'Thanos').Ok) 'the last name stays'
+        Invoke-DbNonQuery -Sql 'DELETE FROM voice_operator_names;' | Out-Null
+        Assert-True ((Get-VoiceRandomNames -Detailed).Default) 'an empty table falls back to the built-in list'
+        $r = Reset-VoiceRandomNames
+        Assert-True $r.Ok 'restore works'
+        Assert-Equal $script:VoiceOperatorNames.Count @(Get-VoiceRandomNames).Count 'every built-in name is back'
+    } finally {
+        Remove-TempDatabaseRoot -Sandbox $s.Sandbox | Out-Null
+    }
+}

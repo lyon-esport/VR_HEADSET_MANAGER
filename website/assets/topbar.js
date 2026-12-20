@@ -260,7 +260,16 @@
       if (item) item.classList.toggle('checked', checked);
     },
 
+    // Talk button, left of Monitoring. Hidden until GET /api/voice/config says the Talk
+    // feature (PTT.enabled) is on (initTalkButton). It opens talk_trust.html, which jumps to
+    // the HTTPS Talk page as soon as this browser trusts the certificate (ADR-0052).
     monitoringBtnHTML:
+      '<a class="topbar-btn" href="/talk_trust.html" id="topbar-talk-btn" title="Talk" style="display:none">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+          '<line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/><line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/>' +
+        '</svg>' +
+        '<span class="topbar-btn-label">Talk</span>' +
+      '</a>' +
       '<a class="topbar-btn" href="/headsets_monitoring.html" id="headsets-monitoring-btn" title="Headsets Monitoring">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
           '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/>' +
@@ -397,7 +406,7 @@
               '<svg class="drop-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
                 '<line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/><line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/>' +
               '</svg>' +
-              'Talk (push to talk)' +
+              'Talk' +
             '</a>' +
           '</div>' +
 
@@ -552,6 +561,7 @@
       if (raf) return;
       raf = requestAnimationFrame(function () { raf = 0; fit(); });
     }
+    TopBar._autoFitSchedule = schedule;
     function boot() {
       var bar = document.querySelector('.topbar');
       if (!bar) return;
@@ -565,6 +575,84 @@
     else boot();
   };
   TopBar.initAutoFit();
+
+  // Talk button (see monitoringBtnHTML): shown only when PTT.enabled is on. The answer is kept
+  // 60 s in sessionStorage so moving between pages costs no extra request. When the HTTPS
+  // Talk front is off, the button opens the HTTP Talk page (works on this PC only).
+  TopBar.initTalkButton = function () {
+    var KEY = 'vrhm_talk_btn', MAX_AGE = 60000;
+    function apply(state) {
+      var btn = document.getElementById('topbar-talk-btn');
+      if (!btn || !state) return;
+      btn.style.display = state.enabled ? '' : 'none';
+      btn.setAttribute('href', state.https ? '/talk_trust.html' : '/vrhm_talk.html');
+      if (state.enabled && typeof TopBar._autoFitSchedule === 'function') TopBar._autoFitSchedule();
+    }
+    function boot() {
+      if (!document.getElementById('topbar-talk-btn')) return;
+      var cached = null;
+      try { cached = JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch (e) { cached = null; }
+      if (cached && (Date.now() - cached.at) < MAX_AGE) { apply(cached); return; }
+      fetch('/api/voice/config', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (c) {
+          if (!c || !c.ok) return;
+          var state = {
+            at: Date.now(),
+            enabled: !!(c.settings && c.settings.enabled),
+            https: !!(c.https && c.https.enabled)
+          };
+          try { sessionStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+          apply(state);
+        })
+        .catch(function () {});
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+    else boot();
+  };
+  TopBar.initTalkButton();
+
+  // The Talk button takes the colour of the team of the call while a Talk page of this browser is in
+  // a call: the Talk page calls setTalkColor itself, the other pages hear the call state on the
+  // BroadcastChannel 'vrhm-call' (call_mode.js link, joined.color). '' = back to the normal button.
+  var talkOwn = '', talkPeers = {};
+  function talkPaint() {
+    var btn = document.getElementById('topbar-talk-btn');
+    if (!btn) return;
+    var c = talkOwn, at = -1, now = Date.now();
+    if (!c) Object.keys(talkPeers).forEach(function (k) {
+      var p = talkPeers[k];
+      if (now - p.seen > 6000) { delete talkPeers[k]; return; }
+      if (p.color && p.at > at) { at = p.at; c = p.color; }
+    });
+    if (!/^#[0-9a-fA-F]{6}$/.test(c || '')) c = '';
+    if (c) {
+      var r = parseInt(c.substr(1, 2), 16), g = parseInt(c.substr(3, 2), 16), b = parseInt(c.substr(5, 2), 16);
+      btn.style.background = c; btn.style.borderColor = c;
+      btn.style.color = (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#111' : '#fff';
+      btn.classList.add('topbar-talk-live');
+    } else {
+      btn.style.background = ''; btn.style.borderColor = ''; btn.style.color = '';
+      btn.classList.remove('topbar-talk-live');
+    }
+  }
+  TopBar.setTalkColor = function (c) { c = c || ''; if (c === talkOwn) return; talkOwn = c; talkPaint(); };
+  (function () {
+    var ch = null;
+    try { ch = new BroadcastChannel('vrhm-call'); } catch (e) { ch = null; }
+    if (!ch) return;
+    ch.onmessage = function (e) {
+      var m = e.data || {};
+      if (!m.from) return;
+      if (m.kind === 'state') {
+        if (m.joined && m.joined.color) talkPeers[m.from] = { color: m.joined.color, at: m.joined.at || 0, seen: Date.now() };
+        else delete talkPeers[m.from];
+        talkPaint();
+      } else if (m.kind === 'gone') { delete talkPeers[m.from]; talkPaint(); }
+    };
+    try { ch.postMessage({ kind: 'hello', from: 'topbar' + Math.random().toString(36).slice(2, 8), op: '' }); } catch (e) {}
+    setInterval(talkPaint, 3000);
+  })();
 
   // Auto-highlight the topbar button/dropdown item matching the current page.
   document.addEventListener('DOMContentLoaded', function () {

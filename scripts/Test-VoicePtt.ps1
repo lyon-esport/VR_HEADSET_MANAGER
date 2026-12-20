@@ -136,9 +136,22 @@ Assert-Case 'call: a new talk counts from zero' (@((Get-VoiceState).Operators)[0
 
 # ------------------------------------------------------------------ announcement
 Reset-Fakes
+$script:freshIds = @(1, 2)    # headset 4 is disconnected
 $r = Start-VoicePtt -Operator 'manu' -TargetType all -Announce
 $b = $script:calls[0].Body
-Assert-Case 'announce: alone on the headset, with chime and a minimum volume' ($r.Ok -and $b.exclusive -and $b.chime -and [int]$b.minVolumePct -ge 80)
+Assert-Case 'announce: not sent to a disconnected headset' (@($script:calls | Where-Object { $_.Path -eq '/voice/play' -and [int]$_.Key -eq 4 }).Count -eq 0 -and @($script:calls | Where-Object { $_.Path -eq '/voice/play' }).Count -eq 2)
+Assert-Case 'announce: alone on the headset, a minimum volume, no headset chime with the default station chime' ($r.Ok -and $b.exclusive -and -not $b.chime -and [int]$b.minVolumePct -ge 80)
+[void](Stop-VoicePtt -Operator 'manu')
+Reset-Fakes
+$script:freshIds = @(1, 2)
+$r = Start-VoicePtt -Operator 'sounds' -TargetType all -NoChime -Exclusive -ConnectedOnly
+$b = $script:calls[0].Body
+Assert-Case 'announce sound: exclusive (heard with the announcement voice), no chime, not an announcement' ($r.Ok -and $b.exclusive -and -not $b.chime -and -not @((Get-VoiceState).Operators | Where-Object { $_.Announce }).Count)
+[void](Stop-VoicePtt -Operator 'sounds')
+Reset-Fakes
+$script:freshIds = @(1, 2)
+$r = Start-VoicePtt -Operator 'manu' -TargetType all -Announce
+$b = $script:calls[0].Body
 Assert-Case 'announce: shown in the state' ([bool]@((Get-VoiceState).Operators)[0].Announce)
 $ops = (Get-VoiceStateData).operators
 Assert-Case 'announce: silences the conferences it reaches, not the others' ((Test-VoiceAnnouncement -Operators $ops -HeadsetIds 2) -and -not (Test-VoiceAnnouncement -Operators $ops -HeadsetIds 77) -and -not (Test-VoiceAnnouncement))
@@ -363,6 +376,10 @@ Assert-Case 'target headset: placeholder address left out' (@(Resolve-VoiceTarge
 Assert-Case 'target headset: unknown id is empty' (@(Resolve-VoiceTarget -Type headset -Id 99).Count -eq 0)
 $all = @(Resolve-VoiceTarget -Type all)
 Assert-Case 'target all: every headset with a known address' ($all.Count -eq 3 -and (($all | ForEach-Object { $_.Id }) -join ',') -eq '1,2,4')
+$conn = @(Select-VoiceConnectedRows -Rows $all -IsConnected { param($id) $id -ne 2 })
+Assert-Case 'announce: disconnected headset left out' ((($conn | ForEach-Object { $_.Id }) -join ',') -eq '1,4')
+Assert-Case 'announce: none connected gives no row' (@(Select-VoiceConnectedRows -Rows $all -IsConnected { param($id) $false }).Count -eq 0)
+Assert-Case 'announce: a failing test counts as disconnected' (@(Select-VoiceConnectedRows -Rows $all -IsConnected { param($id) throw 'x' }).Count -eq 0)
 $fake = @([PSCustomObject]@{ ID = '7'; Name = 'Z'; IPAddress = '10.9.9.9' })
 Assert-Case 'target all: an explicit list overrides the registry' (@(Resolve-VoiceTarget -Type all -Headsets $fake).Count -eq 1)
 
@@ -513,6 +530,40 @@ Assert-Case 'names: two old names with the same base do not end up equal' ($clas
 Assert-Case 'names: a typed name with a number is left alone' ((Register-VoiceOperatorName -DeviceId 'device0003' -Name 'Table 12').Name -eq 'Table 12')
 Assert-Case 'names: the dice never gives the same name back' (@(1..20 | ForEach-Object { (Register-VoiceOperatorName -DeviceId 'device0004' -Not 'Zeus').Name } | Where-Object { $_ -eq 'Zeus' }).Count -eq 0)
 
+# ------------------------------------------------------------------ random operator names in the database (voice_operator_names)
+# An in-memory table stands for the database: the same answers as the SQL of modules\db\queries\voice_operator_names.*.
+$script:opTable = New-Object System.Collections.Generic.List[string]
+$savedDbQuery = ${function:Invoke-DbQuery}
+$savedDbNonQuery = ${function:Invoke-DbNonQuery}
+function Invoke-DbQuery { param([string]$Name, [hashtable]$Parameters)
+    if ($Name -eq 'voice_operator_names.list') { return @($script:opTable | ForEach-Object { [PSCustomObject]@{ name = $_ } }) }
+    return @() }
+function Invoke-DbNonQuery { param([string]$Name, [hashtable]$Parameters)
+    switch ($Name) {
+        'voice_operator_names.insert' { if (@($script:opTable | Where-Object { $_ -eq $Parameters.name }).Count) { return 0 }; $script:opTable.Add($Parameters.name); return 1 }
+        'voice_operator_names.delete' { $hit = @($script:opTable | Where-Object { $_ -eq $Parameters.name }); foreach ($h in $hit) { [void]$script:opTable.Remove($h) }; return $hit.Count }
+        'voice_operator_names.clear'  { $n = $script:opTable.Count; $script:opTable.Clear(); return $n }
+    }
+    return 0 }
+$seedSql = [System.IO.File]::ReadAllText((Join-Path $root 'modules\db\schema\015_voice_operator_names.sql'))
+$seeded = @([regex]::Matches($seedSql, "\('((?:[^']|'')+)'\)") | ForEach-Object { $_.Groups[1].Value -replace "''", "'" })
+Assert-Case 'names db: migration 015 seeds exactly the built-in list, in order' (($seeded -join '|') -ceq ($script:VoiceOperatorNames -join '|'))
+Assert-Case 'names db: an empty table gives the built-in list' ((Get-VoiceRandomNames -Detailed).Default -and @(Get-VoiceRandomNames).Count -eq $script:VoiceOperatorNames.Count)
+$a1 = Add-VoiceRandomName -Name '  Galactus  '
+Assert-Case 'names db: adding to an empty table keeps the built-in names and adds the new one, trimmed' ($a1.Ok -and $a1.Name -ceq 'Galactus' -and $script:opTable.Count -eq ($script:VoiceOperatorNames.Count + 1) -and -not (Get-VoiceRandomNames -Detailed).Default)
+Assert-Case 'names db: a duplicate in another case is refused' (-not (Add-VoiceRandomName -Name 'GALACTUS').Ok -and -not (Add-VoiceRandomName -Name 'zeus').Ok)
+Assert-Case 'names db: empty, too long and HTML-like names are refused' (-not (Add-VoiceRandomName -Name '   ').Ok -and -not (Add-VoiceRandomName -Name ('x' * 33)).Ok -and (Add-VoiceRandomName -Name ('y' * 32)).Ok -and -not (Add-VoiceRandomName -Name '<b>Boss</b>').Ok -and -not (Add-VoiceRandomName -Name 'Tom & Jerry').Ok -and -not (Add-VoiceRandomName -Name ("Bad" + [char]7)).Ok)
+Assert-Case 'names db: a name is removed in any case, an unknown one is refused' ((Remove-VoiceRandomName -Name 'galactus').Ok -and -not ($script:opTable -contains 'Galactus') -and -not (Remove-VoiceRandomName -Name 'Nobody Here').Ok)
+$script:opTable.Clear(); $script:opTable.Add('Solo Name'); $script:opTable.Add('Duo Name')
+Assert-Case 'names db: the dice draws from the table only' (@(1..15 | ForEach-Object { (Register-VoiceOperatorName -DeviceId ('dbdice{0:D4}' -f $_)).Name } | Where-Object { $_ -notin @('Solo Name', 'Duo Name') }).Count -eq 0)
+Assert-Case 'names db: the dice never gives back the name to replace, also with two names' (@(1..10 | ForEach-Object { (Register-VoiceOperatorName -DeviceId 'dbdice9999' -Not 'Solo Name').Name } | Where-Object { $_ -ne 'Duo Name' }).Count -eq 0)
+Assert-Case 'names db: a removed name stays with the device that uses it' ((Remove-VoiceRandomName -Name 'Duo Name').Ok -and (Register-VoiceOperatorName -DeviceId 'dbdice9999' -Name 'Duo Name').Name -ceq 'Duo Name')
+Assert-Case 'names db: the last name cannot be removed' (-not (Remove-VoiceRandomName -Name 'Solo Name').Ok -and $script:opTable.Count -eq 1)
+$rs = Reset-VoiceRandomNames
+Assert-Case 'names db: restore puts the built-in list back and drops the added names' ($rs.Ok -and $rs.Count -eq $script:VoiceOperatorNames.Count -and (($script:opTable -join '|') -ceq ($script:VoiceOperatorNames -join '|')))
+Set-Item -Path function:Invoke-DbQuery -Value $savedDbQuery
+if ($savedDbNonQuery) { Set-Item -Path function:Invoke-DbNonQuery -Value $savedDbNonQuery } else { Remove-Item -Path function:Invoke-DbNonQuery -ErrorAction SilentlyContinue }
+
 # ------------------------------------------------------------------ loop guard (needs node, skipped without it)
 $node = Get-Command node -ErrorAction SilentlyContinue
 if ($node) {
@@ -556,7 +607,9 @@ if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsP
     $bytes = [System.IO.File]::ReadAllBytes($talkJsPath) + [System.IO.File]::ReadAllBytes($voiceJsPath) + [System.IO.File]::ReadAllBytes($guardJsPath) + [System.IO.File]::ReadAllBytes($talkHtmlPath)
     Assert-Case 'talk page: ASCII only, no BOM' (@($bytes | Where-Object { $_ -gt 127 }).Count -eq 0)
     Assert-Case 'talk page: the microphone is closed when a talk ends and never gets automatic gain' ($talkJs -match '(?s)function endLocal\(\).*?micClose\(\)' -and $talkJs.Contains('autoGainControl: false') -and $talkJs.Contains('stopStream(mic.stream)'))
+    Assert-Case 'talk page: a held talk button keeps talking when the finger slides off it (no touch pan, pointer capture)' ($talkHtml -match '\.ptt \{ touch-action: none;' -and $talkJs.Contains('btn.setPointerCapture(e.pointerId)') -and -not $talkJs.Contains("addEventListener('pointerleave'"))
     Assert-Case 'talk page: the voice goes through the loop guard' ($talkJs.Contains("'voice-guard'") -and $talkHtml -match '(?s)voice_client\.js.*vrhm_talk\.js')
+    Assert-Case 'talk page: the Listen of a headset row press ends with the press, also after a quick new press' ($talkJs -match '(?s)function privateDown\(.*?privOwned\[target\.id\]' -and $talkJs -match '(?s)function privateListenEnd\(.*?if \(!privOwned\[id\] \|\| \(priv && priv\.id === id\)\) return;.*?delete privOwned\[id\];\s+toggleListen\(id\);')
     Assert-Case 'talk page: no hardcoded port or CDN' ($talkJs -notmatch ':(8889|8554|8888)\b' -and ($talkJs + $talkHtml) -notmatch 'https?://(cdn|unpkg|cdnjs|fonts\.)')
     Assert-Case 'talk page: uses the Voice API routes it needs' (@('/api/voice/ptt/start', '/api/voice/ptt/stop', '/api/voice/stop-all', '/api/voice/listen', '/api/voice/state', '/api/voice/config', '/api/voice/groups', '/api/voice/groups/member', '/api/voice/groups/delete') | Where-Object { $talkJs.Contains("'$_") } | Measure-Object | ForEach-Object { $_.Count -eq 9 })
 }
@@ -848,6 +901,7 @@ Reset-Fakes
     Assert-Case 'levels: the request body of the caller is not changed' ($p1.Body -ne $p2.Body)
     [void](Stop-VoiceAll)
     $script:calls.Clear()
+    $script:freshIds = @(1, 2)
     [void](Start-VoicePtt -Operator 'manu' -VoiceId 'lv01' -TargetType all -Announce)
     $a2 = @($script:calls | Where-Object { $_.Path -eq '/voice/play' -and [int]$_.Key -eq 2 })[0]
     Assert-Case 'levels: an announcement is never below its own floor' ($a2.Body.minVolumePct -ge 80)
@@ -856,6 +910,16 @@ Reset-Fakes
     Assert-Case 'levels: mic level clamped to 200 %, speaker kept' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind mic) -eq 200 -and (Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 30)
     [void](Reset-VoiceLevel -HeadsetId 2)
     Assert-Case 'levels: reset follows the global values again' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 50 -and (Get-VoiceHeadsetLevel -HeadsetId 2 -Kind mic) -eq 100 -and (Get-VoiceLevels).Headsets.Count -eq 0)
+    function Get-VoiceGroups { return @([PSCustomObject]@{ Id = 7; Name = 'Team Red'; HeadsetIds = @(2) }) }
+    [void](Set-VoiceLevel -Kind speaker -Value 70 -GroupId 7)
+    Assert-Case 'levels: a team level applies to its headsets only' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 70 -and (Get-VoiceHeadsetLevel -HeadsetId 1 -Kind speaker) -eq 50 -and (Get-VoiceHeadsetLevel -HeadsetId 2 -Kind mic) -eq 100)
+    [void](Set-VoiceLevel -Kind speaker -Value 20 -HeadsetId 2)
+    Assert-Case 'levels: a headset value wins over its team value' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 20 -and (Get-VoiceLevels).Groups[7].speaker -eq 70)
+    [void](Reset-VoiceLevel -HeadsetId 2)
+    Assert-Case 'levels: a headset reset keeps the team value' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 70)
+    [void](Reset-VoiceLevel -GroupId 7)
+    Assert-Case 'levels: a team reset follows the global values again' ((Get-VoiceHeadsetLevel -HeadsetId 2 -Kind speaker) -eq 50 -and (Get-VoiceLevels).Groups.Count -eq 0)
+    Assert-Case 'levels: a reset needs a headset or a team' (-not (Reset-VoiceLevel).Ok)
 }
 
 # Get-VoiceDelivery over the fake fan-out: headset 1 plays the path, headset 2 does not answer.

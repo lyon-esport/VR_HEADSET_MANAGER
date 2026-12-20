@@ -627,13 +627,18 @@ function Invoke-RouteVoiceDelivery {
 
 # API: POST /api/voice/reduce  body {operator, voiceId, headsetIds:[..], db, holdMs} -> {ok, sent:[..], error}. The voice of
 # this talk is played more quietly on these headsets only (the page heard its own voice come back). 400 on bad input.
-# The voice levels as the pages read them: { speaker, mic, headsets: [ { id, speaker, mic } ] } (null = global).
+# The voice levels as the pages read them: { speaker, mic, headsets: [ { id, speaker, mic } ], groups: [ { id, speaker, mic } ] }
+# (null = the next level up: team, then global).
 function ConvertTo-VoiceLevelsAnswer {
     $l = Get-VoiceLevels
-    return [ordered]@{ speaker = [int]$l.Speaker; mic = [int]$l.Mic; headsets = @($l.Headsets.Keys | Sort-Object | ForEach-Object { [ordered]@{ id = [int]$_; speaker = $l.Headsets[$_].speaker; mic = $l.Headsets[$_].mic } }) }
+    return [ordered]@{
+        speaker = [int]$l.Speaker; mic = [int]$l.Mic
+        headsets = @($l.Headsets.Keys | Sort-Object | ForEach-Object { [ordered]@{ id = [int]$_; speaker = $l.Headsets[$_].speaker; mic = $l.Headsets[$_].mic } })
+        groups = @($l.Groups.Keys | Sort-Object | ForEach-Object { [ordered]@{ id = [int]$_; speaker = $l.Groups[$_].speaker; mic = $l.Groups[$_].mic } })
+    }
 }
 
-# API: GET /api/voice/levels -> { ok, speaker, mic, headsets }. Backend: Get-VoiceLevels.
+# API: GET /api/voice/levels -> { ok, speaker, mic, headsets, groups }. Backend: Get-VoiceLevels.
 function Invoke-RouteVoiceLevels {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
@@ -649,7 +654,8 @@ function Invoke-RouteVoiceLevels {
     return
 }
 
-# API: POST /api/voice/levels body { headsetId (0 = every headset), kind: speaker | mic, value } or { headsetId, reset: true }.
+# API: POST /api/voice/levels body { headsetId (0 = every headset), groupId (team, optional), kind: speaker | mic, value }
+# or { headsetId | groupId, reset: true }.
 # Backend: Set-VoiceLevel / Reset-VoiceLevel. Answers the levels like GET.
 function Invoke-RouteVoiceLevelsSet {
     param([Parameter(Mandatory = $true)] $Context)
@@ -659,17 +665,18 @@ function Invoke-RouteVoiceLevelsSet {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
         if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'levels')) { return }
-        $hid = 0; $val = 0
+        $hid = 0; $gid = 0; $val = 0
         [void][int]::TryParse([string]$json.headsetId, [ref]$hid)
+        [void][int]::TryParse([string]$json.groupId, [ref]$gid)
         if ($json.reset -eq $true) {
-            if ($hid -le 0) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId required' } -StatusCode 400; return }
-            $r = Reset-VoiceLevel -HeadsetId $hid
+            if ($hid -le 0 -and $gid -le 0) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId or groupId required' } -StatusCode 400; return }
+            $r = Reset-VoiceLevel -HeadsetId $hid -GroupId $gid
         } else {
             if ([string]$json.kind -notin @('speaker', 'mic') -or -not [int]::TryParse([string]$json.value, [ref]$val)) {
                 Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'kind (speaker or mic) and value required' } -StatusCode 400
                 return
             }
-            $r = Set-VoiceLevel -Kind ([string]$json.kind) -Value $val -HeadsetId $hid
+            $r = Set-VoiceLevel -Kind ([string]$json.kind) -Value $val -HeadsetId $hid -GroupId $gid
         }
         $a = ConvertTo-VoiceLevelsAnswer
         $a.ok = [bool]$r.Ok; $a.error = [string]$r.Error
@@ -913,7 +920,7 @@ function Invoke-RouteVoiceCaCertificate {
 $script:VoiceSoundRouteMaxBody = 4300000
 
 # API: GET /api/voice/sounds -> {ok, builtin:[{id, label}], custom:[{id, name, durationSec}],
-# choices:{announce, conference_start, conference_stop}, maxBytes, maxSec}. The sound lists of the config page.
+# choices:{announce, announce_end, conference_start, conference_stop}, maxBytes, maxSec}. The sound lists of the config page.
 function Invoke-RouteVoiceSounds {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
@@ -923,9 +930,72 @@ function Invoke-RouteVoiceSounds {
             ok = $true
             builtin = @($s.Builtin | ForEach-Object { @{ id = $_.Id; label = $_.Label } })
             custom = @($s.Custom | ForEach-Object { @{ id = $_.Id; name = $_.Name; durationSec = $_.DurationSec } })
-            choices = @{ announce = (Get-VoiceSoundChoice -Kind announce); conference_start = (Get-VoiceSoundChoice -Kind conference_start); conference_stop = (Get-VoiceSoundChoice -Kind conference_stop) }
+            choices = @{ announce = (Get-VoiceSoundChoice -Kind announce); announce_end = (Get-VoiceSoundChoice -Kind announce_end); conference_start = (Get-VoiceSoundChoice -Kind conference_start); conference_stop = (Get-VoiceSoundChoice -Kind conference_stop) }
             maxBytes = [int]$script:VoiceSoundMaxBytes; maxSec = [int]$script:VoiceSoundMaxSec
         }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: GET /api/voice/operator-names -> {ok, names[], isDefault, defaults[], maxLength}. The random operator names
+# the dice draws from (Get-VoiceRandomNames, table voice_operator_names).
+function Invoke-RouteVoiceOperatorNamesGet {
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+    try {
+        $d = Get-VoiceRandomNames -Detailed
+        Send-JsonResponse -Response $response -Body @{ ok = $true; names = @($d.Names); isDefault = [bool]$d.Default; defaults = @($d.Defaults); maxLength = [int]$d.MaxLength }
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/voice/operator-names {name} -> {ok, name, error} (400 invalid or already listed);
+# POST /api/voice/operator-names/delete {name} -> {ok, error} (404 not listed, 400 the last one);
+# POST /api/voice/operator-names/reset {} -> {ok, count, error} (the built-in list back).
+function Invoke-RouteVoiceOperatorNamesAdd {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
+        $r = Add-VoiceRandomName -Name ([string]$json.name)
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; name = [string]$r.Name; error = [string]$r.Error } -StatusCode $(if ($r.Ok) { 200 } else { 400 })
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+function Invoke-RouteVoiceOperatorNamesDelete {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
+        $r = Remove-VoiceRandomName -Name ([string]$json.name)
+        $unknown = (-not $r.Ok) -and ($r.Error -eq (Get-VoiceText -Key 'OpNameUnknown' -Fallback 'This name is not in the list.'))
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; error = [string]$r.Error } -StatusCode $(if ($r.Ok) { 200 } elseif ($unknown) { 404 } else { 400 })
+    } catch {
+        try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+function Invoke-RouteVoiceOperatorNamesReset {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request = $Context.Request; $response = $Context.Response
+    try {
+        $json = Read-VoiceRouteJson -Request $request -Response $response
+        if (-not $json) { return }
+        if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'groups.edit')) { return }
+        $r = Reset-VoiceRandomNames
+        Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; count = [int]$r.Count; error = [string]$r.Error } -StatusCode $(if ($r.Ok) { 200 } else { 500 })
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}
     } finally { Close-HttpResponse -Response $response }
@@ -997,8 +1067,10 @@ function Invoke-RouteVoiceSoundFile {
     return
 }
 
-# API: POST /api/voice/sound {kind: announce, operator} -> {ok, played, durationSec, error}. Plays the announcement
-# sound in the headsets of the operator's place (everybody, or their group) before the Announce talk starts.
+# API: POST /api/voice/sound {kind: announce | announce_end, operator, target?: {type: all | group, id}} -> {ok, played,
+# durationSec, leadMs, error}. Plays the announcement sound (announce: before the Announce talk starts) or the end
+# sound (announce_end: once it ended) in the headsets of the announced team (default everybody, always limited to
+# the operator's place).
 function Invoke-RouteVoiceSoundPlay {
     param([Parameter(Mandatory = $true)] $Context)
     $request = $Context.Request; $response = $Context.Response
@@ -1006,11 +1078,14 @@ function Invoke-RouteVoiceSoundPlay {
         $json = Read-VoiceRouteJson -Request $request -Response $response
         if (-not $json) { return }
         if (-not (Test-VoiceRoutePermission -Request $request -Response $response -Action 'announce')) { return }
-        if ([string]$json.kind -ne 'announce') { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'kind (announce) required' } -StatusCode 400; return }
+        $kind = [string]$json.kind
+        if ($kind -ne 'announce' -and $kind -ne 'announce_end') { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'kind (announce or announce_end) required' } -StatusCode 400; return }
         $op = Get-VoiceRouteOperator -Value $json.operator
-        $scoped = Resolve-VoiceScopedTarget -Operator $op -TargetType all -TargetId 0
+        $tt = 'all'; $ti = 0
+        if ($json.PSObject.Properties['target'] -and $json.target -and [string]$json.target.type -eq 'group') { $tt = 'group'; [void][int]::TryParse([string]$json.target.id, [ref]$ti) }
+        $scoped = Resolve-VoiceScopedTarget -Operator $op -TargetType $tt -TargetId $ti
         if (-not $scoped.Ok) { Send-JsonResponse -Response $response -Body @{ ok = $false; error = [string]$scoped.Error } -StatusCode 403; return }
-        $r = Send-VoiceSound -Kind announce -TargetType $scoped.Type -TargetId ([int]$scoped.Id)
+        $r = Send-VoiceSound -Kind $kind -TargetType $scoped.Type -TargetId ([int]$scoped.Id)
         Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; played = [bool]$r.Played; durationSec = $r.DurationSec; leadMs = [int]$script:VoiceSoundLeadMs; error = [string]$r.Error }
     } catch {
         try { Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'server error' } -StatusCode 500 } catch {}

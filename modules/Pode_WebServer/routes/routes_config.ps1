@@ -319,6 +319,13 @@ function Invoke-RouteConfigSave {
             if ($saveLock) { Exit-VqaLock -Stream $saveLock }
         }
         if ($null -ne $speakerNew) { $global:PTT_headset_speaker_pct = $speakerNew; try { [void](Update-VoiceSpeakerLive) } catch {} }
+        # Talk turned off for the whole application: every communication ends at once (as Set-VoiceEnabled does).
+        $pttWasOn = [bool]($oldCfgObj -and $oldCfgObj.PTT -and $oldCfgObj.PTT.enabled)
+        $pttNowOn = [bool]($newCfg -and $newCfg.PTT -and $newCfg.PTT.enabled)
+        if ($global:PTT_enabled -ne $pttNowOn) { $global:PTT_enabled = $pttNowOn }
+        if ($pttWasOn -and -not $pttNowOn) {
+            try { [void](Stop-VoiceAll); Write-Log 'Talk disabled for the whole application: every communication stopped' -Level INFO } catch { Write-Log ("Talk disabled, stop of the communications failed: " + $_.Exception.Message) -Level WARNING }
+        }
 
         if ($oldAdbSig -ne $newAdbSig) {
             # The ADB section (WiFi ADB modes, classic port) changed: this lane's resolver follows

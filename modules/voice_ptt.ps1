@@ -65,10 +65,15 @@ $script:VoiceOperatorsKey        = 'voice_operators'    # app_kv key of the oper
 $script:VoiceOperatorKeepDays    = 30              # a device not seen for this long frees its name
 $script:VoiceOperatorActiveSec   = 900             # a device seen within this time is really using its name (a page refreshes it every 5 min)
 $script:VoiceOperatorRefreshSec  = 120             # the same name of the same device is written again at most this often
+# The built-in random operator names: the seed of the voice_operator_names table (migration 015) and the default
+# (Restore default names, or an empty table). The dice reads the table (Get-VoiceRandomNames).
+$script:VoiceRandomNameMaxLen    = 32
 $script:VoiceOperatorNames       = @('God', 'Zeus', 'Odin', 'Thor', 'Athena', 'Apollo', 'Hermes', 'Poseidon', 'Anubis', 'Merlin', 'Gandalf',
     'The Master', 'The Architect', 'The Oracle', 'The Narrator', 'The Wizard', 'The Boss', 'The Chosen One', 'The Puppet Master', 'The Voice',
     'Big Boss', 'Game Master', 'Dungeon Master', 'Grand Master', 'Supreme Leader', 'Overlord', 'Captain', 'Commander', 'Admiral',
-    'Mission Control', 'Ground Control', 'Control Tower', 'Voice From Above', 'Guardian Angel', 'Deus Ex Machina', 'Final Boss', 'Morpheus')
+    'Mission Control', 'Ground Control', 'Control Tower', 'Voice From Above', 'Guardian Angel', 'Deus Ex Machina', 'Final Boss', 'Morpheus',
+    'Trinity', 'Neo', 'Niobe', 'Tank', 'Link', 'Switch', 'Apoc', 'Dozer', 'Mouse', 'Agent Smith', 'The Keymaker', 'The Merovingian', 'Persephone',
+    'Seraph', 'The Trainman', 'Zion', 'Thanos')
 $script:VoiceAnnounceMinVolPct   = 80              # an announcement is never quieter than this on the headset
 $script:VoiceDeliveryDown        = @{}             # headset id -> time before which it is not asked again (this process)
 $script:VoiceReadyMicSkip         = ''               # last "microphones not kept ready" reasons logged (Sync-VoiceReadyMics, INFO once per change)
@@ -92,6 +97,7 @@ $script:VoiceSettingDefaults = @{
     conference_max_speakers  = 4
     answer_tail_sec          = 0
     ready_player_mics        = $true
+    announce_wait_chime      = $false
     hotkey                   = 'Space'
     transport                = 'tcp'
     jitter_ms                = 40
@@ -166,11 +172,13 @@ function Get-VoiceSettings {
         nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
         listenAgc             = [bool](Get-VoiceSetting -Name 'listen_agc')
         announceSound         = (Get-VoiceSoundChoice -Kind announce)
+        announceEndSound      = (Get-VoiceSoundChoice -Kind announce_end)
         conferenceStartSound  = (Get-VoiceSoundChoice -Kind conference_start)
         conferenceStopSound   = (Get-VoiceSoundChoice -Kind conference_stop)
         conferenceMaxSpeakers = [int](Get-VoiceSetting -Name 'conference_max_speakers')
         answerTailSec         = [int](Get-VoiceSetting -Name 'answer_tail_sec')
         readyPlayerMics       = [bool](Get-VoiceSetting -Name 'ready_player_mics')
+        announceWaitChime     = [bool](Get-VoiceSetting -Name 'announce_wait_chime')
         hotkey                = [string](Get-VoiceSetting -Name 'hotkey')
         transport             = [string](Get-VoiceSetting -Name 'transport')
         jitterMs              = [int](Get-VoiceSetting -Name 'jitter_ms')
@@ -260,8 +268,90 @@ function ConvertFrom-VoiceOperatorDoc {
     return $devices
 }
 
+# Checks one name for the random operator names list: '' when valid, else the reason (translated). Trimmed by the
+# caller; 1 to 32 characters, no < > & " \ ` and no control character (it is shown in pages and the console).
+# Example: Test-VoiceRandomName -Name 'Thanos'
+function Test-VoiceRandomName {
+    param([string]$Name)
+    $n = ([string]$Name).Trim()
+    if (-not $n) { return (Get-VoiceText -Key 'OpNameEmpty' -Fallback 'A name is required.') }
+    if ($n.Length -gt $script:VoiceRandomNameMaxLen) { return ((Get-VoiceText -Key 'OpNameTooLong' -Fallback 'A name has {0} characters at most.') -f $script:VoiceRandomNameMaxLen) }
+    if ($n -match '[<>&"\\`]' -or $n -match '[\x00-\x1f\x7f]') { return (Get-VoiceText -Key 'OpNameBadChar' -Fallback 'A name cannot hold < > & " \ or control characters.') }
+    return ''
+}
+
+# The random operator names the dice draws from (table voice_operator_names, migration 015), in display order.
+# An empty table (or no database) gives the built-in list. -Detailed returns @{ Names; Default (the built-in list
+# is used); Defaults; MaxLength }. Example: Get-VoiceRandomNames
+function Get-VoiceRandomNames {
+    param([switch]$Detailed)
+    $rows = @()
+    try { $rows = @(Invoke-DbQuery -Name 'voice_operator_names.list') } catch { $rows = @() }
+    $names = @($rows | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+    $fromDb = $names.Count -gt 0
+    if (-not $fromDb) { $names = @($script:VoiceOperatorNames) }
+    if ($Detailed) { return @{ Names = $names; Default = -not $fromDb; Defaults = @($script:VoiceOperatorNames); MaxLength = $script:VoiceRandomNameMaxLen } }
+    return $names
+}
+
+# Adds a name to the random operator names. Refused when invalid (Test-VoiceRandomName) or already in the list
+# in any case. Returns @{ Ok; Name; Error }. Example: Add-VoiceRandomName -Name 'Thanos'
+function Add-VoiceRandomName {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
+    $n = $Name.Trim()
+    $bad = Test-VoiceRandomName -Name $n
+    if ($bad) { return @{ Ok = $false; Name = $n; Error = $bad } }
+    try {
+        $box = @{ Added = 0 }
+        Invoke-DbTransaction -Script {
+            # An empty table means the built-in list: keep it, the new name comes on top of it.
+            if ((Get-VoiceRandomNames -Detailed).Default) { foreach ($d in $script:VoiceOperatorNames) { Invoke-DbNonQuery -Name 'voice_operator_names.insert' -Parameters @{ name = $d } | Out-Null } }
+            $box.Added = [int](Invoke-DbNonQuery -Name 'voice_operator_names.insert' -Parameters @{ name = $n })
+        } | Out-Null
+        $added = $box.Added
+        if ([int]$added -lt 1) { return @{ Ok = $false; Name = $n; Error = (Get-VoiceText -Key 'OpNameExists' -Fallback 'This name is already in the list.') } }
+        Write-Log ("Voice: random operator name '{0}' added" -f $n) -Level INFO
+        return @{ Ok = $true; Name = $n; Error = '' }
+    } catch { return @{ Ok = $false; Name = $n; Error = [string]$_.Exception.Message } }
+}
+
+# Removes a name from the random operator names (any case). A device using it keeps it; the last name stays.
+# Returns @{ Ok; Error }.
+# Example: Remove-VoiceRandomName -Name 'Thanos'
+function Remove-VoiceRandomName {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
+    try {
+        $cur = Get-VoiceRandomNames -Detailed
+        $n = $Name.Trim()
+        if (-not (@($cur.Names) | Where-Object { $_ -eq $n })) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'OpNameUnknown' -Fallback 'This name is not in the list.') } }
+        if (@($cur.Names).Count -le 1) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'OpNameLast' -Fallback 'Keep at least one name.') } }
+        $box = @{ Gone = 0 }
+        Invoke-DbTransaction -Script {
+            if ($cur.Default) { foreach ($d in $script:VoiceOperatorNames) { Invoke-DbNonQuery -Name 'voice_operator_names.insert' -Parameters @{ name = $d } | Out-Null } }
+            $box.Gone = [int](Invoke-DbNonQuery -Name 'voice_operator_names.delete' -Parameters @{ name = $n })
+        } | Out-Null
+        $gone = $box.Gone
+        if ([int]$gone -lt 1) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'OpNameUnknown' -Fallback 'This name is not in the list.') } }
+        Write-Log ("Voice: random operator name '{0}' removed" -f $Name.Trim()) -Level INFO
+        return @{ Ok = $true; Error = '' }
+    } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
+}
+
+# Puts the built-in random operator names back, in one transaction (the names added are removed). Returns
+# @{ Ok; Count; Error }. Example: Reset-VoiceRandomNames
+function Reset-VoiceRandomNames {
+    try {
+        Invoke-DbTransaction -Script {
+            Invoke-DbNonQuery -Name 'voice_operator_names.clear' | Out-Null
+            foreach ($n in $script:VoiceOperatorNames) { Invoke-DbNonQuery -Name 'voice_operator_names.insert' -Parameters @{ name = $n } | Out-Null }
+        } | Out-Null
+        Write-Log 'Voice: random operator names back to the built-in list' -Level INFO
+        return @{ Ok = $true; Count = $script:VoiceOperatorNames.Count; Error = '' }
+    } catch { return @{ Ok = $false; Count = 0; Error = [string]$_.Exception.Message } }
+}
+
 # Gives a device its operator name and keeps it reserved (app_kv 'voice_operators', 30 days after the
-# last sign of life). -Name '' draws a random name no other device has (never -Not, the one to replace);
+# last sign of life). -Name '' draws a random name no other device used in the last 15 minutes (never -Not, the one to replace);
 # when all are taken, the one unused for the longest time. A typed name is always accepted: InUse tells
 # that another device is using it now. A name drawn by an older version ('Zeus 42') loses its number.
 # Returns @{ Ok; Name; InUse; Error }.
@@ -270,6 +360,7 @@ function Register-VoiceOperatorName {
     param([Parameter(Mandatory)][string]$DeviceId, [string]$Name = '', [string]$Not = '')
     try {
         $box = @{ Name = ''; InUse = $false }
+        $regNames = @(Get-VoiceRandomNames)
         $regDevice = $DeviceId; $regName = $Name.Trim(); $regNot = $Not; $regBox = $box
         Invoke-DbTransaction -Script {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -282,13 +373,17 @@ function Register-VoiceOperatorName {
                 if (-not $others.ContainsKey($op) -or $others[$op] -lt $devices[$k].at) { $others[$op] = [long]$devices[$k].at }
             }
             $pick = $regName
-            if ($pick -match '^(.+) \d\d\z' -and $script:VoiceOperatorNames -contains $Matches[1]) {
+            if ($pick -match '^(.+) \d\d\z' -and ($regNames -contains $Matches[1] -or $script:VoiceOperatorNames -contains $Matches[1])) {
                 $pick = $Matches[1]
                 if ($others.ContainsKey((ConvertTo-VoiceOperatorPath -Operator $pick))) { $pick = '' }
             }
             if (-not $pick) {
-                $pool = @($script:VoiceOperatorNames | Where-Object { $_ -ne $regNot })
-                $free = @($pool | Where-Object { -not $others.ContainsKey((ConvertTo-VoiceOperatorPath -Operator $_)) })
+                $pool = @($regNames | Where-Object { $_ -ne $regNot })
+                if (-not $pool.Count) { $pool = @($regNames) }
+                # Only a name another device used in the last $script:VoiceOperatorActiveSec is out of the draw: devices keep
+                # their name 30 days, and the many pages opened once (tests, other browsers) would otherwise leave only the
+                # last names of the list free. Uniform among the others.
+                $free = @($pool | Where-Object { $p = ConvertTo-VoiceOperatorPath -Operator $_; -not ($others.ContainsKey($p) -and (($now - $others[$p]) -lt $script:VoiceOperatorActiveSec)) })
                 $pick = if ($free.Count) { [string](Get-Random -InputObject $free) }
                         else { [string]($pool | Sort-Object { $others[(ConvertTo-VoiceOperatorPath -Operator $_)] } | Select-Object -First 1) }
             }
@@ -725,6 +820,30 @@ function Get-VoiceTargetLabel {
             return ('#{0}' -f $Id)
         }
     }
+}
+
+
+# The rows whose headset is connected now: its VRHM Companion reported within -MaxAgeSec (default 30 s,
+# the window of Get-HeadsetVoiceIssue). An announcement is sent only to these, so a disconnected headset
+# never gets it late. -IsConnected (scriptblock taking the id) overrides the test (tests). Wrap in @().
+# Example: @(Select-VoiceConnectedRows -Rows @(Resolve-VoiceTarget -Type all)) | ForEach-Object { $_.Name }
+function Select-VoiceConnectedRows {
+    param(
+        [array]$Rows = @(),
+        [int]$MaxAgeSec = 30,
+        [scriptblock]$IsConnected = $null
+    )
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @($Rows)) {
+        if (-not $r) { continue }
+        $ok = $false
+        try {
+            if ($IsConnected) { $ok = [bool](& $IsConnected ([int]$r.Id)) }
+            else { $ok = [bool](Get-CompanionTelemetry -HeadsetId ([int]$r.Id) -MaxAgeSec $MaxAgeSec) }
+        } catch { $ok = $false }
+        if ($ok) { $out.Add($r) }
+    }
+    return $out.ToArray()
 }
 
 
@@ -1596,8 +1715,10 @@ function Start-VoicePtt {
         [int]$TargetId = 0,
         [string]$VoiceId = '',
         [switch]$Announce,
+        [switch]$ConnectedOnly,
         [switch]$Renew,
         [switch]$NoChime,
+        [switch]$Exclusive,
         [int]$MaxSec = 0
     )
     $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
@@ -1613,6 +1734,14 @@ function Start-VoicePtt {
         $rows = @(Resolve-VoiceTarget -Type $TargetType -Id $TargetId)
         if ($rows.Count -eq 0) {
             return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'NoTarget' -Fallback 'No headset with a known address in this target.') }
+        }
+        # An announcement (and its sound) goes only to the headsets connected now: a disconnected one is
+        # left out instead of getting it when it comes back.
+        if ($Announce -or $ConnectedOnly) {
+            $rows = @(Select-VoiceConnectedRows -Rows $rows)
+            if ($rows.Count -eq 0) {
+                return @{ Ok = $false; Disabled = $false; Path = $path; Results = @(); Error = (Get-VoiceText -Key 'NoConnected' -Fallback 'No connected headset in this target.') }
+            }
         }
         # Headsets whose push to talk is off are left out of every talk.
         $skipped = @($rows | Where-Object { -not (Get-HeadsetVoiceEnabled -HeadsetId $_.Id) })
@@ -1646,6 +1775,9 @@ function Start-VoicePtt {
             # The headset silences every other voice while an exclusive one plays.
             $body.exclusive = $true; $body.chime = ((Get-VoiceSoundChoice -Kind announce) -eq 'chime'); $body.minVolumePct = [Math]::Max($script:VoiceAnnounceMinVolPct, $body.minVolumePct)
         }
+        # -Exclusive: an exclusive voice that is not an announcement (the announcement sound): heard together with the
+        # announcement voice instead of silenced by it.
+        if ($Exclusive) { $body.exclusive = $true }
         if ($Renew -or $NoChime) { $body.chime = $false }
         if ($MaxSec -gt 0) { $body.maxSec = [Math]::Min(600, $MaxSec) }
         $raw = Send-VoiceCompanion -Rows $rows -Path '/voice/play' -Body $body
@@ -2481,7 +2613,7 @@ function Test-VoiceMicWanted {
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('headset_mic_source', 'headset_speaker_pct', 'headset_mic_pct', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('enabled', 'headset_mic_source', 'headset_speaker_pct', 'headset_mic_pct', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_wait_chime', 'announce_sound', 'announce_end_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000
@@ -2497,94 +2629,151 @@ function Set-VoiceConfigValue {
     } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
 }
 
+# Talk on / off for the whole application (PTT.enabled). Turning it off also ends every communication at once
+# (Stop-VoiceAll: talks, calls, announcements, conferences, listens), so nothing keeps playing on a headset.
+# Returns @{ Ok; Error; Stopped }. Backs the configuration page save (PTT.enabled) and the console Voice menu key E.
+# Example: Set-VoiceEnabled -Enabled $false
+function Set-VoiceEnabled {
+    param([Parameter(Mandatory)][bool]$Enabled)
+    $was = [bool](Get-VoiceSetting -Name 'enabled')
+    $r = Set-VoiceConfigValue -Name enabled -Value $Enabled
+    if (-not $r.Ok) { return @{ Ok = $false; Error = $r.Error; Stopped = $false } }
+    $stopped = $false
+    if ($was -and -not $Enabled) {
+        try { [void](Stop-VoiceAll); $stopped = $true } catch { Write-Log ("Talk disabled, stop of the communications failed: " + $_.Exception.Message) -Level WARNING }
+        Write-Log 'Talk disabled for the whole application: every communication stopped' -Level INFO
+    }
+    return @{ Ok = $true; Error = ''; Stopped = $stopped }
+}
+
 # ---- voice levels of the headsets (Talk page sliders) -------------------------------------------------------
 # speaker = how loud the operator voice plays in a headset: the minimum share of the headset volume range (0-100 %,
 #           was PTT.min_voice_volume_pct). The player cannot turn it lower; the near-operator reduction still can.
 # mic     = how loud the player is heard by the operators (0-200 %, 100 = as received), applied by the pages.
-# Global values: PTT.headset_speaker_pct / PTT.headset_mic_pct in config.json. Per headset overrides: app_kv row
-# 'voice_levels' = { headsets: { "<id>": { speaker, mic } } } (a missing value follows the global one).
+# Global values: PTT.headset_speaker_pct / PTT.headset_mic_pct in config.json. Team and per headset overrides: app_kv row
+# 'voice_levels' = { headsets: { "<id>": { speaker, mic } }, groups: { "<group id>": { speaker, mic } } }.
+# A headset value wins, then the value of its team (voice group), then the global one.
 $script:VoiceLevelsKey = 'voice_levels'
 $script:VoiceLevelMax = @{ speaker = 100; mic = 200 }
 
-# The voice levels: @{ Speaker; Mic; Headsets = @{ id(int) -> @{ speaker = int or $null; mic = int or $null } } }.
-# Never throws. Example: (Get-VoiceLevels).Speaker
+# Internal: one { "<id>": { speaker, mic } } map of the levels document as @{ id(int) -> @{ speaker; mic } }.
+function ConvertFrom-VoiceLevelMap {
+    param($Map)
+    $out = @{}
+    if (-not $Map) { return $out }
+    $names = if ($Map -is [System.Collections.IDictionary]) { @($Map.Keys) } else { @($Map.PSObject.Properties.Name) }
+    foreach ($n in $names) {
+        if ([string]$n -notmatch '^\d{1,9}$') { continue }
+        $e = $Map.$n
+        $v = @{ speaker = $null; mic = $null }
+        foreach ($k in 'speaker', 'mic') { if ($e -and $null -ne $e.$k) { try { $v[$k] = [Math]::Min($script:VoiceLevelMax[$k], [Math]::Max(0, [int]$e.$k)) } catch {} } }
+        if ($null -ne $v.speaker -or $null -ne $v.mic) { $out[[int]$n] = $v }
+    }
+    return $out
+}
+
+# The voice levels: @{ Speaker; Mic; Headsets = @{ id -> @{ speaker; mic } }; Groups = @{ group id -> @{ speaker; mic } };
+# GroupOf = @{ headset id -> group id } (filled only when a team has a level) }. A missing value is $null. Never throws.
+# Example: (Get-VoiceLevels).Groups[2].speaker
 function Get-VoiceLevels {
-    $out = @{ Speaker = [int](Get-VoiceSetting -Name 'headset_speaker_pct'); Mic = [int](Get-VoiceSetting -Name 'headset_mic_pct'); Headsets = @{} }
+    $out = @{ Speaker = [int](Get-VoiceSetting -Name 'headset_speaker_pct'); Mic = [int](Get-VoiceSetting -Name 'headset_mic_pct'); Headsets = @{}; Groups = @{}; GroupOf = @{} }
     try {
         $doc = Get-DbKeyValue -Key $script:VoiceLevelsKey
-        $hs = if ($doc) { $doc.headsets } else { $null }
-        if ($hs) {
-            $names = if ($hs -is [System.Collections.IDictionary]) { @($hs.Keys) } else { @($hs.PSObject.Properties.Name) }
-            foreach ($n in $names) {
-                if ([string]$n -notmatch '^\d{1,9}$') { continue }
-                $e = $hs.$n
-                $v = @{ speaker = $null; mic = $null }
-                foreach ($k in 'speaker', 'mic') { if ($e -and $null -ne $e.$k) { try { $v[$k] = [Math]::Min($script:VoiceLevelMax[$k], [Math]::Max(0, [int]$e.$k)) } catch {} } }
-                if ($null -ne $v.speaker -or $null -ne $v.mic) { $out.Headsets[[int]$n] = $v }
-            }
+        if ($doc) {
+            $out.Headsets = ConvertFrom-VoiceLevelMap -Map $doc.headsets
+            $out.Groups = ConvertFrom-VoiceLevelMap -Map $doc.groups
+        }
+        if ($out.Groups.Count -gt 0) {
+            foreach ($g in @(Get-VoiceGroups)) { foreach ($id in @($g.HeadsetIds)) { $out.GroupOf[[int]$id] = [int]$g.Id } }
         }
     } catch { }
     return $out
 }
 
-# The level -Kind (speaker or mic) of one headset: its own value, else the global one. -Levels = a Get-VoiceLevels
-# answer to reuse. Example: Get-VoiceHeadsetLevel -HeadsetId 10 -Kind speaker
+# The level -Kind (speaker or mic) of one headset: its own value, else the value of its team, else the global one.
+# -Levels = a Get-VoiceLevels answer to reuse. Example: Get-VoiceHeadsetLevel -HeadsetId 10 -Kind speaker
 function Get-VoiceHeadsetLevel {
     param([Parameter(Mandatory)][int]$HeadsetId, [Parameter(Mandatory)][ValidateSet('speaker', 'mic')][string]$Kind, $Levels = $null)
     if (-not $Levels) { $Levels = Get-VoiceLevels }
     $h = $Levels.Headsets[$HeadsetId]
     if ($h -and $null -ne $h[$Kind]) { return [int]$h[$Kind] }
+    if ($Levels.GroupOf -and $Levels.GroupOf.ContainsKey($HeadsetId)) {
+        $g = $Levels.Groups[[int]$Levels.GroupOf[$HeadsetId]]
+        if ($g -and $null -ne $g[$Kind]) { return [int]$g[$Kind] }
+    }
     return $(if ($Kind -eq 'speaker') { [int]$Levels.Speaker } else { [int]$Levels.Mic })
 }
 
-# Sets a voice level. -HeadsetId 0 = the global value (config.json), else that headset's own value. A speaker change
-# reaches the voices playing now (Update-VoiceSpeakerLive). Returns @{ Ok; Error }.
-# Example: Set-VoiceLevel -Kind speaker -Value 70; Set-VoiceLevel -Kind mic -Value 150 -HeadsetId 10
+# Sets a voice level. -HeadsetId 0 and -GroupId 0 = the global value (config.json); -GroupId = the value of that team;
+# -HeadsetId = that headset's own value. A speaker change reaches the voices playing now (Update-VoiceSpeakerLive).
+# Returns @{ Ok; Error }. Example: Set-VoiceLevel -Kind speaker -Value 70; Set-VoiceLevel -Kind mic -Value 150 -GroupId 2
 function Set-VoiceLevel {
-    param([Parameter(Mandatory)][ValidateSet('speaker', 'mic')][string]$Kind, [Parameter(Mandatory)][int]$Value, [int]$HeadsetId = 0)
+    param([Parameter(Mandatory)][ValidateSet('speaker', 'mic')][string]$Kind, [Parameter(Mandatory)][int]$Value, [int]$HeadsetId = 0, [int]$GroupId = 0)
     $v = [Math]::Min($script:VoiceLevelMax[$Kind], [Math]::Max(0, $Value))
     try {
-        if ($HeadsetId -le 0) {
+        $live = @()
+        if ($HeadsetId -gt 0) {
+            Edit-VoiceLevelsDoc -Edit { param($h, $g) if (-not $h[[string]$HeadsetId]) { $h[[string]$HeadsetId] = @{} }; $h[[string]$HeadsetId][$Kind] = $v }
+            $where = 'headset ' + $HeadsetId; $live = @($HeadsetId)
+        } elseif ($GroupId -gt 0) {
+            Edit-VoiceLevelsDoc -Edit { param($h, $g) if (-not $g[[string]$GroupId]) { $g[[string]$GroupId] = @{} }; $g[[string]$GroupId][$Kind] = $v }
+            $where = 'team ' + $GroupId
+            $live = @(@(Get-VoiceGroups) | Where-Object { [int]$_.Id -eq $GroupId } | ForEach-Object { @($_.HeadsetIds) } | ForEach-Object { [int]$_ })
+            if ($live.Count -eq 0) { $live = @(-1) }
+        } else {
             $r = Set-VoiceConfigValue -Name ('headset_{0}_pct' -f $Kind) -Value $v
             if (-not $r.Ok) { return $r }
-        } else {
-            Edit-VoiceLevelsDoc -Edit { param($h) if (-not $h[[string]$HeadsetId]) { $h[[string]$HeadsetId] = @{} }; $h[[string]$HeadsetId][$Kind] = $v }
+            $where = 'all headsets'
         }
-        Write-Log ("Voice: {0} level {1} % on {2}" -f $Kind, $v, $(if ($HeadsetId -le 0) { 'all headsets' } else { 'headset ' + $HeadsetId })) -Level INFO
-        if ($Kind -eq 'speaker') { [void](Update-VoiceSpeakerLive -HeadsetIds $(if ($HeadsetId -le 0) { @() } else { @($HeadsetId) })) }
+        Write-Log ("Voice: {0} level {1} % on {2}" -f $Kind, $v, $where) -Level INFO
+        if ($Kind -eq 'speaker' -and -not ($live.Count -eq 1 -and $live[0] -eq -1)) { [void](Update-VoiceSpeakerLive -HeadsetIds $live) }
         return @{ Ok = $true; Error = '' }
     } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
 }
 
-# The headset follows the global levels again (both, or only -Kind). Example: Reset-VoiceLevel -HeadsetId 10
+# The headset (-HeadsetId) or the team (-GroupId) follows the next level up again (both values, or only -Kind).
+# Example: Reset-VoiceLevel -HeadsetId 10; Reset-VoiceLevel -GroupId 2 -Kind mic
 function Reset-VoiceLevel {
-    param([Parameter(Mandatory)][int]$HeadsetId, [ValidateSet('', 'speaker', 'mic')][string]$Kind = '')
+    param([int]$HeadsetId = 0, [int]$GroupId = 0, [ValidateSet('', 'speaker', 'mic')][string]$Kind = '')
+    if ($HeadsetId -le 0 -and $GroupId -le 0) { return @{ Ok = $false; Error = 'HeadsetId or GroupId required' } }
     try {
+        $isGroup = ($HeadsetId -le 0)
+        $lvKey = [string]$(if ($isGroup) { $GroupId } else { $HeadsetId })   # not $k: Edit-VoiceLevelsDoc has its own
         Edit-VoiceLevelsDoc -Edit {
-            param($h)
-            $k = [string]$HeadsetId
-            if (-not $h[$k]) { return }
-            if ($Kind) { $h[$k].Remove($Kind) } else { $h[$k].Clear() }
-            if ($h[$k].Count -eq 0) { $h.Remove($k) }
+            param($h, $g)
+            $map = if ($isGroup) { $g } else { $h }
+            if (-not $map[$lvKey]) { return }
+            if ($Kind) { $map[$lvKey].Remove($Kind) } else { $map[$lvKey].Clear() }
+            if ($map[$lvKey].Count -eq 0) { $map.Remove($lvKey) }
         }
-        Write-Log ("Voice: headset {0} follows the global voice levels again" -f $HeadsetId) -Level INFO
-        [void](Update-VoiceSpeakerLive -HeadsetIds @($HeadsetId))
+        if ($isGroup) {
+            Write-Log ("Voice: team {0} follows the global voice levels again" -f $GroupId) -Level INFO
+            $ids = @(@(Get-VoiceGroups) | Where-Object { [int]$_.Id -eq $GroupId } | ForEach-Object { @($_.HeadsetIds) } | ForEach-Object { [int]$_ })
+            if ($ids.Count) { [void](Update-VoiceSpeakerLive -HeadsetIds $ids) }
+        } else {
+            Write-Log ("Voice: headset {0} follows its team or the global voice levels again" -f $HeadsetId) -Level INFO
+            [void](Update-VoiceSpeakerLive -HeadsetIds @($HeadsetId))
+        }
         return @{ Ok = $true; Error = '' }
     } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
 }
 
-# Internal: read-modify-write of the per-headset levels (hashtable id string -> hashtable). Example: see Set-VoiceLevel
+# Internal: read-modify-write of the team and per-headset levels (two hashtables id string -> hashtable, headsets then
+# groups). Example: see Set-VoiceLevel
 function Edit-VoiceLevelsDoc {
     param([Parameter(Mandatory)][scriptblock]$Edit)
     $cur = Get-VoiceLevels
-    $h = @{}
-    foreach ($id in $cur.Headsets.Keys) {
-        $e = @{}
-        foreach ($k in 'speaker', 'mic') { if ($null -ne $cur.Headsets[$id][$k]) { $e[$k] = $cur.Headsets[$id][$k] } }
-        $h[[string]$id] = $e
+    $maps = @(@{}, @{})
+    $src = @($cur.Headsets, $cur.Groups)
+    for ($i = 0; $i -lt 2; $i++) {
+        foreach ($id in $src[$i].Keys) {
+            $e = @{}
+            foreach ($k in 'speaker', 'mic') { if ($null -ne $src[$i][$id][$k]) { $e[$k] = $src[$i][$id][$k] } }
+            $maps[$i][[string]$id] = $e
+        }
     }
-    & $Edit $h
-    Set-DbKeyValue -Key $script:VoiceLevelsKey -Value @{ headsets = $h } | Out-Null
+    & $Edit $maps[0] $maps[1]
+    Set-DbKeyValue -Key $script:VoiceLevelsKey -Value @{ headsets = $maps[0]; groups = $maps[1] } | Out-Null
 }
 
 # Sends the new speaker level to the voices playing now (talks and ready links) on -HeadsetIds (all when empty): the
@@ -2798,14 +2987,15 @@ function Remove-VoiceHeadsetState {
 # use (no third-party audio); uploaded ones are converted from the file the operator sends (MP3, WAV, OGG, FLAC,
 # M4A), at most $script:VoiceSoundMaxSec long. A sound plays like a talk of the operator 'VRHM sounds' (ffmpeg
 # push, POST /voice/play with maxSec, no chime) and ends by itself. Choices (config.json PTT section, read from the
-# file so a save on the config page applies at once): announce_sound (default 'chime' = the two tones the headset
-# app plays itself), conference_start_sound, conference_stop_sound. A choice is 'none', 'chime' (announcement only),
-# 'builtin:<id>' or 'custom:<id>'.
+# file so a save on the config page applies at once): announce_sound (default 'builtin:station'; 'chime' = the two tones
+# the headset app plays itself), announce_end_sound (default 'builtin:roger', played when the announcement ends),
+# conference_start_sound, conference_stop_sound. A choice is 'none', 'chime' (announcement only), 'builtin:<id>' or
+# 'custom:<id>'.
 $script:VoiceSoundOperator    = 'VRHM sounds'
 $script:VoiceSoundMaxBytes    = 3MB
 $script:VoiceSoundMaxSec      = 8
 $script:VoiceSoundLeadMs      = 1000       # silence in front of the stream: the headset connects meanwhile
-$script:VoiceSoundDefaults    = @{ announce = 'chime'; conference_start = 'builtin:rise'; conference_stop = 'builtin:fall' }
+$script:VoiceSoundDefaults    = @{ announce = 'builtin:station'; announce_end = 'builtin:roger'; conference_start = 'builtin:rise'; conference_stop = 'builtin:fall' }
 # Built-in sounds: notes @(frequency Hz, start s, length s, decay per s). Own designs, simple intervals.
 $script:VoiceSoundBuiltins = [ordered]@{
     station = @{ Label = 'Station chime'; Notes = @(@(659.3, 0, 0.55, 5), @(784.0, 0.45, 0.55, 5), @(1046.5, 0.9, 1.1, 3.5)) }
@@ -2814,6 +3004,9 @@ $script:VoiceSoundBuiltins = [ordered]@{
     beep    = @{ Label = 'Radio beep';    Notes = @(@(1500, 0, 0.09, 0), @(1500, 0.16, 0.09, 0)) }
     rise    = @{ Label = 'Rising (conference start)';  Notes = @(@(523.3, 0, 0.3, 6), @(659.3, 0.14, 0.3, 6), @(784.0, 0.28, 0.6, 4)) }
     fall    = @{ Label = 'Falling (conference end)';   Notes = @(@(784.0, 0, 0.3, 6), @(659.3, 0.14, 0.3, 6), @(523.3, 0.28, 0.6, 4)) }
+    # two short blasts of a major-third chord, held (announcement start); a quick two-tone end beep (announcement end)
+    horn    = @{ Label = 'Horn (announcement)';        Notes = @(@(440, 0, 0.42, 0.8), @(554.4, 0, 0.42, 0.8), @(440, 0.55, 0.75, 0.8), @(554.4, 0.55, 0.75, 0.8)) }
+    roger   = @{ Label = 'Roger beep (announcement end)'; Notes = @(@(1200, 0, 0.08, 0), @(1650, 0.1, 0.12, 0)) }
 }
 
 # Folder of the sound files (created). Example: Get-VoiceSoundFolder
@@ -2915,7 +3108,7 @@ function Get-VoiceSounds {
 # The sound chosen for -Kind, read from config.json (a save on the config page applies at once); a choice whose
 # file is gone falls back to the default. Example: Get-VoiceSoundChoice -Kind announce
 function Get-VoiceSoundChoice {
-    param([Parameter(Mandatory)][ValidateSet('announce', 'conference_start', 'conference_stop')][string]$Kind)
+    param([Parameter(Mandatory)][ValidateSet('announce', 'announce_end', 'conference_start', 'conference_stop')][string]$Kind)
     $v = ''
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
@@ -2930,7 +3123,7 @@ function Get-VoiceSoundChoice {
 
 # Sets the sound of -Kind (config.json). Returns @{ Ok; Error }. Example: Set-VoiceSound -Kind announce -Id 'builtin:station'
 function Set-VoiceSound {
-    param([Parameter(Mandatory)][ValidateSet('announce', 'conference_start', 'conference_stop')][string]$Kind, [Parameter(Mandatory)][string]$Id)
+    param([Parameter(Mandatory)][ValidateSet('announce', 'announce_end', 'conference_start', 'conference_stop')][string]$Kind, [Parameter(Mandatory)][string]$Id)
     $ok = $Id -eq 'none' -or ($Id -eq 'chime' -and $Kind -eq 'announce') -or ($Id -match '^builtin:' -and $script:VoiceSoundBuiltins[$Id.Substring(8)]) -or ($Id -match '^custom:' -and (Get-VoiceSoundFile -Id $Id))
     if (-not $ok) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'SoundUnknown' -Fallback 'Unknown sound.') } }
     return (Set-VoiceConfigValue -Name ($Kind + '_sound') -Value $Id)
@@ -2984,7 +3177,7 @@ function Remove-VoiceSound {
     $file = Get-VoiceSoundFile -Id $Id
     if ($Id -notmatch '^custom:' -or -not $file) { return @{ Ok = $false; Error = (Get-VoiceText -Key 'SoundUnknown' -Fallback 'Unknown sound.') } }
     try {
-        foreach ($k in @('announce', 'conference_start', 'conference_stop')) {
+        foreach ($k in @('announce', 'announce_end', 'conference_start', 'conference_stop')) {
             if ((Get-VoiceSoundChoice -Kind $k) -eq $Id) { [void](Set-VoiceConfigValue -Name ($k + '_sound') -Value $script:VoiceSoundDefaults[$k]) }
         }
         Remove-Item -LiteralPath $file -Force
@@ -2998,7 +3191,7 @@ function Remove-VoiceSound {
 # (Played = $false when the choice is 'none' or 'chime'). Example: Send-VoiceSound -Kind conference_start -TargetType group -TargetId 2
 function Send-VoiceSound {
     param(
-        [ValidateSet('', 'announce', 'conference_start', 'conference_stop')][string]$Kind = '',
+        [ValidateSet('', 'announce', 'announce_end', 'conference_start', 'conference_stop')][string]$Kind = '',
         [string]$Id = '',
         [Parameter(Mandatory)][ValidateSet('headset', 'group', 'all')][string]$TargetType,
         [int]$TargetId = 0
@@ -3013,6 +3206,8 @@ function Send-VoiceSound {
         -InputArgs @('-i', $file, '-af', ('adelay={0}:all=1,apad=pad_dur=0.5,arealtime' -f $lead))
     if (-not $push.Ok) { return @{ Ok = $false; Played = $false; DurationSec = 0; Error = $push.Error } }
     [void](Wait-VoicePathReady -Path $push.Path -TimeoutMs 1500)
-    $res = Start-VoicePtt -Operator $script:VoiceSoundOperator -TargetType $TargetType -TargetId $TargetId -NoChime -MaxSec ([int][Math]::Ceiling($sec + $lead / 1000.0 + 2))
+    # The announcement sound is exclusive like the announcement itself: the voice that starts during it does not
+    # silence it (the headset mixes two exclusive voices) and every other voice stays silenced.
+    $res = Start-VoicePtt -Operator $script:VoiceSoundOperator -TargetType $TargetType -TargetId $TargetId -NoChime -Exclusive:($Kind -eq 'announce') -ConnectedOnly:($Kind -eq 'announce' -or $Kind -eq 'announce_end') -MaxSec ([int][Math]::Ceiling($sec + $lead / 1000.0 + 2))
     return @{ Ok = [bool]$res.Ok; Played = [bool]$res.Ok; DurationSec = $sec; Error = [string]$res.Error }
 }

@@ -1,7 +1,11 @@
 // hotkey.js - the talk hotkey (config.json PTT.hotkey), shared by the config page and the Talk page.
 // The value is a KeyboardEvent.code ('Space', 'F9', 'KeyT', 'Numpad0'...). Older values typed by hand
 // ('Space', 't', 'F9') still match. No modifiers: the Talk page ignores keys held with Ctrl, Alt or Meta.
-// window.VRHMHotkey = { label(code), matches(event, value), refusal(event), capture(onKey, onCancel) }.
+// Matching uses the code (the physical key, the same on every layout); the label shows the key as THIS keyboard
+// prints it (an AZERTY A is the code KeyQ): navigator.keyboard.getLayoutMap() where the browser has it (Chrome, Edge
+// on HTTPS or localhost), else the character typed when the key was set on this device (localStorage
+// vrhm-hotkey-labels), else the US name of the code.
+// window.VRHMHotkey = { label(code), matches(event, value), refusal(event), capture(onKey, onCancel), onLayout(fn) }.
 (function () {
   'use strict';
   var NAMES = {
@@ -16,10 +20,36 @@
   var REFUSED = { Tab: 'moves between fields', Escape: 'cancels', F5: 'reloads the page', F11: 'full screen', F12: 'developer tools' };
   var MODIFIERS = { ShiftLeft: 1, ShiftRight: 1, ControlLeft: 1, ControlRight: 1, AltLeft: 1, AltRight: 1, MetaLeft: 1, MetaRight: 1, OSLeft: 1, OSRight: 1 };
 
-  // Readable name of a stored value: 'KeyT' -> 'T', 'Digit1' -> '1', 'Numpad3' -> 'Num 3', 't' -> 'T'.
+  var LABELS_KEY = 'vrhm-hotkey-labels', layout = null, layoutFns = [];
+  function seen() { try { return JSON.parse(localStorage.getItem(LABELS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function remember(code, key) {
+    if (!code || !key || key.length !== 1 || key === ' ') return;
+    try { var m = seen(); m[code] = key.toUpperCase(); localStorage.setItem(LABELS_KEY, JSON.stringify(m)); } catch (e) {}
+  }
+  try {
+    if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
+      navigator.keyboard.getLayoutMap().then(function (m) {
+        layout = m;
+        layoutFns.forEach(function (fn) { try { fn(); } catch (e) {} });
+      }, function () {});
+    }
+  } catch (e) {}
+  // fn() runs once the keyboard layout is known (labels may change then).
+  function onLayout(fn) { if (typeof fn === 'function') { layoutFns.push(fn); if (layout) { try { fn(); } catch (e) {} } } }
+  // Character a printing key gives on this keyboard, '' when unknown.
+  function printed(c) {
+    if (!/^(Key[A-Z]|Digit\d|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|IntlBackslash)$/.test(c)) return '';
+    var k = '';
+    try { if (layout) k = layout.get(c) || ''; } catch (e) {}
+    if (!k) k = seen()[c] || '';
+    return k && k !== ' ' ? k.toUpperCase() : '';
+  }
+  // Readable name of a stored value as this keyboard shows it: 'KeyQ' -> 'A' on AZERTY ('Q' on QWERTY),
+  // 'Digit1' -> '1' (or '&' on AZERTY when the layout is known), 'Numpad3' -> 'Num 3', 't' -> 'T'.
   function label(code) {
     var c = String(code || 'Space');
-    if (NAMES[c]) return NAMES[c];
+    if (NAMES[c] && !printed(c)) return NAMES[c];
+    var p = printed(c); if (p) return p;
     var m = /^Key([A-Z])$/.exec(c); if (m) return m[1];
     m = /^Digit(\d)$/.exec(c); if (m) return m[1];
     m = /^Numpad(\d)$/.exec(c); if (m) return 'Num ' + m[1];
@@ -52,6 +82,7 @@
       if (e.code === 'Escape') { stop(); if (onCancel) onCancel(); return; }
       var why = refusal(e);
       if (why) { if (onRefused) onRefused(e, why); return; }
+      remember(e.code, e.key);
       stop(); onKey(e.code || e.key);
     }
     function away(e) { if (e.target.closest && e.target.closest('[data-hk-keep]')) return; stop(); if (onCancel) onCancel(); }
@@ -59,5 +90,5 @@
     document.addEventListener('mousedown', away, true);
     return stop;
   }
-  window.VRHMHotkey = { label: label, matches: matches, refusal: refusal, capture: capture };
+  window.VRHMHotkey = { label: label, matches: matches, refusal: refusal, capture: capture, onLayout: onLayout };
 })();

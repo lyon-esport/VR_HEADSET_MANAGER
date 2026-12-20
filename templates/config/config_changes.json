@@ -16,6 +16,15 @@
             "key": "PTT.min_voice_volume_pct",
             "to": "PTT.headset_speaker_pct",
             "reason": "The minimum operator voice volume is now the headset speaker level of the Talk page sliders (global value; each headset can have its own)"
+        },
+        {
+            "id": "2026-12-announce-station",
+            "since": "2026-12.RC3",
+            "kind": "set",
+            "key": "PTT.announce_sound",
+            "value": "builtin:station",
+            "default": "accept",
+            "reason": "An announcement now starts with the station chime, heard in the headsets and by the announcer, before the microphone opens"
         }
     ]
 }

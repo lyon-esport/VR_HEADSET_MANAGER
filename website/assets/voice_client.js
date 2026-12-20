@@ -446,7 +446,8 @@
     function micConstraints() {
       // No automatic gain: it turns the microphone up in every pause, which is what feeds a loop. The guard
       // levels the voice itself and stops doing so when it sees a loop.
-      var c = { echoCancellation: true, noiseSuppression: true, autoGainControl: false };
+      // Echo remover switch of the Talk settings sheet (this browser, on by default).
+      var c = { echoCancellation: lsGet('vrhm-talk-echo') !== '0', noiseSuppression: true, autoGainControl: false };
       var dev = lsGet('vrhm-talk-micdevice') || '';
       if (dev) c.deviceId = { exact: dev };
       return c;
@@ -584,7 +585,8 @@
         if (r.status === 409) { abort(mine, d.error || t('Disabled')); return; }
         if (!r.ok || !d.ok) { abort(mine, t('TalkFailed', d.error || t('ErrGeneric'))); return; }
         nearReady((d.results || []).filter(function (x) { return x.ok; }).map(function (x) { return x.headsetId; }));
-        var failed = (d.results || []).filter(function (x) { return !x.ok; });
+        // A headset the page knows is disconnected is expected to miss the talk: only a connected one is an error.
+        var failed = (d.results || []).filter(function (x) { return !x.ok && !(hooks.isOffline && hooks.isOffline(x.headsetId)); });
         if (failed.length) call('toast', t('TalkPartial', failed.map(function (x) { return x.name || x.headsetId; }).join(', ')), true);
       }).catch(function () {
         // timeout or network error: the server may still be starting headsets, stop them (now and once more later)

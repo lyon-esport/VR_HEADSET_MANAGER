@@ -4627,6 +4627,7 @@ function Show-VoiceSoundsMenu {
         $sounds = Get-VoiceSounds
         $items = @(
             @{ Key = '1'; Label = ((Get-VoiceText -Key 'CliSoundAnnounce' -Fallback 'Announcement sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind announce) -Sounds $sounds)) },
+            @{ Key = '7'; Label = ((Get-VoiceText -Key 'CliSoundAnnounceEnd' -Fallback 'Announcement end sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind announce_end) -Sounds $sounds)) },
             @{ Key = '2'; Label = ((Get-VoiceText -Key 'CliSoundConfStart' -Fallback 'Conference start sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind conference_start) -Sounds $sounds)) },
             @{ Key = '3'; Label = ((Get-VoiceText -Key 'CliSoundConfStop' -Fallback 'Conference end sound: {0}') -f (Get-VoiceSoundName -Id (Get-VoiceSoundChoice -Kind conference_stop) -Sounds $sounds)) },
             @{ Key = '4'; Label = (Get-VoiceText -Key 'CliSoundAdd' -Fallback 'Add a sound from a file (MP3, WAV, OGG, FLAC, M4A)') },
@@ -4636,7 +4637,7 @@ function Show-VoiceSoundsMenu {
         Write-UiMenu -Title (Get-VoiceText -Key 'CliSoundsTitle' -Fallback 'VOICE SOUNDS') -Subtitle 'VRHM > Voice > Sounds' -Items $items -Footer $c.Back -Bg 'DarkBlue'
         $choice = Read-UiKey
         if ($choice -in @('0', 'ESC')) { return }
-        $kind = switch ($choice) { '1' { 'announce' } '2' { 'conference_start' } '3' { 'conference_stop' } default { '' } }
+        $kind = switch ($choice) { '1' { 'announce' } '7' { 'announce_end' } '2' { 'conference_start' } '3' { 'conference_stop' } default { '' } }
         if ($kind) {
             Write-Host ''
             $id = Read-VoiceSoundPick -Sounds $sounds -WithNone -WithChime:($kind -eq 'announce')
@@ -4680,6 +4681,52 @@ function Show-VoiceSoundsMenu {
     } while ($true)
 }
 
+# Console side of the "Random operator names" block of the config page: list, add, remove, restore the built-in list.
+function Show-VoiceRandomNamesMenu {
+    $c = $msg.Console
+    do {
+        $d = Get-VoiceRandomNames -Detailed
+        $items = @(
+            @{ Separator = $true; Label = ((Get-VoiceText -Key 'CliNamesCount' -Fallback '{0} names{1}') -f @($d.Names).Count, $(if ($d.Default) { ' (' + (Get-VoiceText -Key 'CliNamesBuiltIn' -Fallback 'built-in list') + ')' } else { '' })) },
+            @{ Separator = $true },
+            @{ Key = '1'; Label = (Get-VoiceText -Key 'CliNamesList' -Fallback 'List the names') },
+            @{ Key = '2'; Label = (Get-VoiceText -Key 'CliNamesAdd' -Fallback 'Add a name') },
+            @{ Key = '3'; Label = (Get-VoiceText -Key 'CliNamesRemove' -Fallback 'Remove a name') },
+            @{ Key = '4'; Label = (Get-VoiceText -Key 'CliNamesReset' -Fallback 'Restore the default names') }
+        )
+        Write-UiMenu -Title (Get-VoiceText -Key 'CliNamesTitle' -Fallback 'RANDOM OPERATOR NAMES') -Subtitle 'VRHM > Voice > Names' -Items $items -Footer $c.Back -Bg 'DarkBlue'
+        $choice = Read-UiKey
+        if ($choice -in @('0', 'ESC')) { return }
+        switch ($choice) {
+            '1' { Write-Host ''; Write-Host ('  ' + ((@($d.Names)) -join ', ')); Wait-UiKey }
+            '2' {
+                Write-Host ''
+                $name = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptOpName' -Fallback 'Name')))).Trim()
+                if (-not $name) { continue }
+                $r = Add-VoiceRandomName -Name $name
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '3' {
+                Write-Host ''
+                $name = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliPromptOpName' -Fallback 'Name')))).Trim()
+                if (-not $name) { continue }
+                $r = Remove-VoiceRandomName -Name $name
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            '4' {
+                Write-Host ''
+                $ack = ([string](Read-Host ('  ' + ((Get-VoiceText -Key 'CliNamesResetConfirm' -Fallback 'Put the {0} default names back? Names you added are removed. (Y/N)') -f @($d.Defaults).Count)))).Trim().ToUpper()
+                if ($ack -notin @('Y', 'O')) { Write-Host ('  ' + $c.Cancelled) -ForegroundColor DarkGray; Start-Sleep -Seconds 1; continue }
+                $r = Reset-VoiceRandomNames
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+        }
+    } while ($true)
+}
+
 function Show-SubMenu-Voice {
     $c = $msg.Console
     do {
@@ -4703,13 +4750,16 @@ function Show-SubMenu-Voice {
             @{ Key = 'V'; Label = ((Get-VoiceText -Key 'CliMaxSpeakers' -Fallback 'Voices at the same time in a conference: {0}') -f (Get-VoiceSetting -Name 'conference_max_speakers')) },
             @{ Key = 'T'; Label = ((Get-VoiceText -Key 'CliAnswerTail' -Fallback 'Walkie-talkie: the players stay heard {0} s after the release (0 = only while held)') -f (Get-VoiceSetting -Name 'answer_tail_sec')) },
             @{ Key = 'O'; Label = (Get-VoiceText -Key 'CliOperators' -Fallback 'Operators: everyone or one group') },
+            @{ Key = 'D'; Label = (Get-VoiceText -Key 'CliNames' -Fallback 'Random operator names (dice)') },
             @{ Key = 'P'; Label = (Get-VoiceText -Key 'CliPttSwitch' -Fallback 'Push to talk on/off for a headset') },
             @{ Key = 'M'; Label = ((Get-VoiceText -Key 'CliMicSource' -Fallback 'Headset microphone source: {0}') -f (Get-VoiceSetting -Name 'headset_mic_source')) },
             @{ Key = 'N'; Label = ((Get-VoiceText -Key 'CliNear' -Fallback 'Lower the voice in a headset near the operator: {0}') -f $(if (Get-VoiceSetting -Name 'near_voice_reduction') { 'ON' } else { 'OFF' })) },
             @{ Key = 'R'; Label = ((Get-VoiceText -Key 'CliReadyMics' -Fallback 'Players'' microphones kept ready (headset app 1.8+): {0}') -f $(if (Get-VoiceSetting -Name 'ready_player_mics') { 'ON' } else { 'OFF' })) },
+            @{ Key = 'W'; Label = ((Get-VoiceText -Key 'CliAnnounceWait' -Fallback 'Announce: wait for the end of the sound before the voice: {0}') -f $(if (Get-VoiceSetting -Name 'announce_wait_chime') { 'ON' } else { 'OFF' })) },
             @{ Key = 'L'; Label = ((Get-VoiceText -Key 'CliLevels' -Fallback 'Headset voice levels: speaker {0} %, mic {1} %') -f (Get-VoiceSetting -Name 'headset_speaker_pct'), (Get-VoiceSetting -Name 'headset_mic_pct')) },
             @{ Key = 'H'; Label = (Get-VoiceText -Key 'CliHttps' -Fallback 'Tablet and phone access (HTTPS)') },
             @{ Key = 'U'; Label = (Get-VoiceText -Key 'CliSounds' -Fallback 'Sounds: announcement, conference start and end') },
+            @{ Key = 'E'; Label = ((Get-VoiceText -Key 'CliEnabled' -Fallback 'Talk for the whole application: {0} (off stops every communication)') -f $(if (Get-VoiceSetting -Name 'enabled') { 'ON' } else { 'OFF' })) },
             @{ Key = 'S'; Label = (Get-VoiceText -Key 'CliStopAll' -Fallback 'Stop everything'); Color = 'Red' }
         )
         Write-UiMenu -Title (Get-VoiceText -Key 'CliTitle' -Fallback 'VOICE / PUSH TO TALK') -Subtitle 'VRHM > Voice' -Items $items -Footer $c.Back -Bg 'DarkBlue'
@@ -4919,23 +4969,33 @@ function Show-SubMenu-Voice {
                 Wait-UiKey
             }
             'U' { Show-VoiceSoundsMenu }
+            'D' { Show-VoiceRandomNamesMenu }
             'L' {
                 # Same levels as the Talk page sliders: 0 = every headset, else one headset (its own value wins).
                 Write-Host ''
                 $lv = Get-VoiceLevels
                 Write-Host ('  {0,3}  {1,-24} {2,8} {3,8}' -f 0, (Get-VoiceText -Key 'CliLevelsAll' -Fallback 'All headsets'), ('{0} %' -f $lv.Speaker), ('{0} %' -f $lv.Mic)) -ForegroundColor Cyan
+                foreach ($g in @(Get-VoiceGroups)) {
+                    $gl = $lv.Groups[[int]$g.Id]
+                    $gs = if ($gl -and $null -ne $gl.speaker) { $gl.speaker } else { $lv.Speaker }
+                    $gm = if ($gl -and $null -ne $gl.mic) { $gl.mic } else { $lv.Mic }
+                    Write-Host ('  {0,3}  {1,-24} {2,8} {3,8}' -f ('G' + $g.Id), $g.Name, ('{0} %' -f $gs), ('{0} %' -f $gm)) -ForegroundColor $(if ($gl) { 'Yellow' } else { 'DarkGray' })
+                }
                 foreach ($h in @(Get-KnownHeadsets)) {
                     $hid = [int]$h.ID; $own = $lv.Headsets[$hid]
                     Write-Host ('  {0,3}  {1,-24} {2,8} {3,8}' -f $hid, $h.Name, ('{0} %' -f (Get-VoiceHeadsetLevel -HeadsetId $hid -Kind speaker -Levels $lv)), ('{0} %' -f (Get-VoiceHeadsetLevel -HeadsetId $hid -Kind mic -Levels $lv))) -ForegroundColor $(if ($own) { 'Yellow' } else { 'DarkGray' })
                 }
-                $hid = -1
-                if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsWho' -Fallback 'Headset id, or 0 for all headsets')))).Trim(), [ref]$hid) -or $hid -lt 0) { continue }
+                # A team is typed G<id> (G2), a headset by its id, 0 = all headsets.
+                $who = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsWho' -Fallback 'Headset id, G + team id (G2), or 0 for all headsets')))).Trim().ToUpper()
+                $hid = -1; $gid = 0
+                if ($who -match '^G(\d{1,9})$') { $gid = [int]$Matches[1]; $hid = 0 }
+                elseif (-not [int]::TryParse($who, [ref]$hid) -or $hid -lt 0) { continue }
                 $what = ([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsWhat' -Fallback 'S = speaker (0-100), M = mic (0-200), R = same as all headsets')))).Trim().ToUpper()
-                if ($what -eq 'R' -and $hid -gt 0) { $r = Reset-VoiceLevel -HeadsetId $hid }
+                if ($what -eq 'R' -and ($hid -gt 0 -or $gid -gt 0)) { $r = Reset-VoiceLevel -HeadsetId $hid -GroupId $gid }
                 elseif ($what -in @('S', 'M')) {
                     $val = -1
                     if (-not [int]::TryParse(([string](Read-Host ('  ' + (Get-VoiceText -Key 'CliLevelsValue' -Fallback 'Level in %')))).Trim(), [ref]$val) -or $val -lt 0) { continue }
-                    $r = Set-VoiceLevel -Kind $(if ($what -eq 'S') { 'speaker' } else { 'mic' }) -Value $val -HeadsetId $hid
+                    $r = Set-VoiceLevel -Kind $(if ($what -eq 'S') { 'speaker' } else { 'mic' }) -Value $val -HeadsetId $hid -GroupId $gid
                 } else { continue }
                 if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
@@ -4943,6 +5003,16 @@ function Show-SubMenu-Voice {
             'R' {
                 $r = Set-VoiceConfigValue -Name ready_player_mics -Value (-not [bool](Get-VoiceSetting -Name 'ready_player_mics'))
                 if ($r.Ok) { [void](Sync-VoiceReadyMics); Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            'W' {
+                $r = Set-VoiceConfigValue -Name announce_wait_chime -Value (-not [bool](Get-VoiceSetting -Name 'announce_wait_chime'))
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
+                Wait-UiKey
+            }
+            'E' {
+                $r = Set-VoiceEnabled -Enabled (-not [bool](Get-VoiceSetting -Name 'enabled'))
+                if ($r.Ok) { Write-UiMessage -Text (Get-VoiceText -Key 'CliSaved' -Fallback 'Saved.') -Kind ok } else { Write-UiMessage -Text $r.Error -Kind err }
                 Wait-UiKey
             }
             'N' {

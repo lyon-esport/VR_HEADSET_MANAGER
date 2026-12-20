@@ -704,8 +704,6 @@
       <button class="actions-btn" id="talk-toggle" type="button" hidden style="display:none">
         <span class="topbar-btn-label">Talk</span>
       </button>
-      <!-- Walkie-talkie or phone call (assets/call_mode.js) -->
-      <div class="small" id="call-mode" hidden></div>
       <button class="actions-btn" id="hidetopbar-toggle" title="Hide status bar (wall view: keeps the current filter, fills the window)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><line x1="3" y1="3" x2="21" y2="21"/>
@@ -1416,7 +1414,7 @@
     // ------ Haptic accessory chips (shared helper: assets/accessories.js) ------------------------------------------------
     // innerHTML is only rewritten when the markup changed, so a 5 s poll does not churn the DOM.
     // Push to talk button of each tile: shown while the server says a talk to that headset can work.
-    PttButton.bindToggle(document.getElementById('talk-toggle'), document.getElementById('call-mode'));
+    PttButton.bindToggle(document.getElementById('talk-toggle'));   // the walkie / phone mode is chosen on the Talk page
     function updatePttButtons() {
       document.querySelectorAll('[data-ptt-cell]').forEach(function(el) {
         var st = headsetStatus[el.dataset.pttCell];
@@ -1566,8 +1564,12 @@
       var topbarH = topbar ? (topbar.offsetHeight + 1) : 47;
       var gap = 6;
       var padding = gap;
-      var availW = window.innerWidth;
-      var availH = window.innerHeight - topbarH;
+      // The space of the grid itself, not of the window: the docked Talk panel, a hidden top bar or full screen
+      // change it without any window resize (the window width made the tiles wrap under a docked panel, and the
+      // overflow correction then shrank them to a fraction of the free space).
+      var gridEl = document.getElementById('grid');
+      var availW = gridEl && gridEl.clientWidth ? gridEl.clientWidth : window.innerWidth;
+      var availH = gridEl && gridEl.clientHeight ? gridEl.clientHeight : window.innerHeight - topbarH;
       var innerW = availW - padding * 2;
       var innerH = availH - padding * 2;
 
@@ -2265,9 +2267,23 @@
       new ResizeObserver(checkCompact).observe(topbar);
     });
 
-    var ro = new ResizeObserver(function() { applyAll(); });
+    // Every size change of the grid (window resize or move to another screen, Talk panel docked or closed, top bar
+    // hidden, full screen) lays the tiles out again, once per frame at most.
+    var _layoutFrame = 0;
+    function scheduleApplyAll() {
+      if (_layoutFrame) return;
+      _layoutFrame = requestAnimationFrame(function() { _layoutFrame = 0; applyAll(); });
+    }
+    var ro = new ResizeObserver(scheduleApplyAll);
     ro.observe(document.getElementById('grid'));
-    window.addEventListener('resize', function() { applyAll(); });
+    window.addEventListener('resize', scheduleApplyAll);
+    // A tile added, removed, hidden or shown (filters, headset list changes, stream up or down) too.
+    new MutationObserver(function(list) {
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i].target;
+        if (list[i].type === 'childList' ? t.id === 'grid' : (t.classList && t.classList.contains('cell'))) { scheduleApplyAll(); return; }
+      }
+    }).observe(document.getElementById('grid'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
     document.addEventListener('DOMContentLoaded', function() {
       buildGrid(function() {
@@ -2318,6 +2334,7 @@
     });
   </script>
   <script src="assets/app_launcher.js"></script>
+  <script src="assets/talk_dock.js"></script>
   <script>appLauncher.setStatusResolver(function(dn) { return !!(headsetStatus[dn] && headsetStatus[dn].adb); });</script>
 </body>
 </html>

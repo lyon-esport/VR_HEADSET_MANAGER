@@ -934,6 +934,10 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/voice/enabled',                     'Invoke-RouteVoiceEnabled')        # push to talk on / off for one headset
     ,@('POST',  '/api/voice/listen',                      'Invoke-RouteVoiceListen')
     ,@('POST',  '/api/voice/operator',                    'Invoke-RouteVoiceOperator')       # operator name of a device (unique random name)
+    ,@('GET',   '/api/voice/operator-names',              'Invoke-RouteVoiceOperatorNamesGet')    # random operator names (dice)
+    ,@('POST',  '/api/voice/operator-names',              'Invoke-RouteVoiceOperatorNamesAdd')
+    ,@('POST',  '/api/voice/operator-names/delete',       'Invoke-RouteVoiceOperatorNamesDelete')
+    ,@('POST',  '/api/voice/operator-names/reset',        'Invoke-RouteVoiceOperatorNamesReset')  # back to the built-in list
     ,@('POST',  '/api/voice/operator/scope',              'Invoke-RouteVoiceOperatorScope')  # limits an operator to one group
     ,@('POST',  '/api/voice/conference',                  'Invoke-RouteVoiceConference')     # players of a group (or all) hear each other
     ,@('GET',   '/api/voice/my-operator',                 'Invoke-RouteVoiceMyOperator')     # operator of the Talk page of the calling PC
