@@ -60,6 +60,7 @@ The **Conference** switch of a team lets its players hear each other, as in a gr
 
 - The tab on the right edge of the Video Monitor opens the Talk page beside the videos (`|<` / `>|`).
 - Each video tile can show a talk button for its headset. The **Talk buttons** toggle of the top bar shows or hides all of them (kept per browser). Off, no talk button is shown on any tile.
+- Switching walkie-talkie / phone call keeps a running tile call: only your microphone follows the new mode.
 
 ## My settings
 
@@ -96,4 +97,5 @@ The microphone only works on a secure page. From another device the Talk button 
 | "Microphone blocked" on a phone | Open the page over HTTPS (port 8443) and allow the microphone in the browser. |
 | A headset does not hear you | Its row shows a warning sign: the VRHM Companion app is missing, old or not answering. Check it in Headsets settings. |
 | Echo or howling | A headset near the PC hears the speakers. Turn on *Echo remover*, use a headset or lower the Mic level. |
-| The Stream Deck key does nothing | The Talk page of that operator must be open on the PC (the key drives the page). |
+| The Stream Deck key shows NO TALK PAGE | The key drives the Talk page of that PC: open the Talk page there. |
+| A Listen stopped by itself | Nobody heard it for about a minute (page closed): VRHM stops it so the headset microphone does not stream for nothing. |

@@ -22,6 +22,13 @@ Operators talk to headsets from a browser and hear the players' microphones. Bac
 - Groups: tables `voice_groups` and `voice_group_members` (migrations 012 and 014: a headset is in one group at most).
 - **Announcement hush:** an announcement and its start/end sounds mark the operator entry `hush`. `Get-VoiceHushedHeadsetIds` lists those headsets, `/api/voice/state` returns them as `hushedIds`, and every page sets those players' gain to 0 (`VoiceClient.setHush`). `Test-VoiceAnnouncement` pauses the conference mixers of those rows and ignores entries past their end.
 
+## Safety nets
+
+- **Periodic clean-up:** the VRMonitor slow tick runs `Invoke-VoiceStateMaintenanceTick` every 30 s: ready links nobody renews, dead listens and ended sounds are closed, and `Stop-VoiceUnheardListens` stops a listen whose `mic/<headset>` path had no reader on two checks (not recorded, not in a conference).
+- **STOP ALL** raises the stop epoch; a talk, a listen or a ready link set up meanwhile is undone (`Set-VoiceReady` is fenced too). Headsets that are not connected do not make it report a failure.
+- **Talk on / off** (`PTT.enabled`) is followed by every process within a second (`Update-VoiceEnabledFromConfig` watches config.json).
+- **Cross-site guard:** a POST to `/api/voice/*` whose `Origin` is another host, or marked `Sec-Fetch-Site: cross-site`, is refused with 403 (`Test-VoiceRequestAllowed`). No header is required, so the Stream Deck plugin and scripts are unaffected.
+
 ## Web API (`/api/voice/...`)
 
 | Route | Purpose |
