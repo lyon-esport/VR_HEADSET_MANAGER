@@ -544,17 +544,10 @@
   </div>
 
   <script>
-    var REFRESH_MS    = 4000;   // defensive fallback only - real value comes from /api/load-tier on bootstrap
-    // Load-tier state: populated by /api/load-tier on page-init, refreshed periodically.
-    // multiplier = 1 (idle) | 2 (mitigation) | 5 (max).
-    var loadTier = { tier: 'idle', multiplier: 1, base: { vrmonitor: 4, computer_monitoring: 30 } };
-    function nextStatusDelay()  { try { return Math.max(500, (loadTier.base.vrmonitor || 4) * (loadTier.multiplier || 1) * 1000); }    catch (e) { return REFRESH_MS; } }
-    function nextComputerDelay(){ try { return Math.max(1000, (loadTier.base.computer_monitoring || 30) * (loadTier.multiplier || 1) * 1000); } catch (e) { return 30000; } }
-    function refreshLoadTier()  {
-      return fetch('/api/load-tier').then(function(r){ return r.json(); }).then(function(j){
-        if (j && j.loadTier) loadTier = j.loadTier;
-      }).catch(function(){});
-    }
+    // Load tier (VRHM.loadTier): multiplier 1 (idle) | 2 (mitigation) | 5 (max), base periods in seconds.
+    function nextStatusDelay()  { return VRHM.loadTier.delayMs('vrmonitor', 4, 500); }
+    function nextComputerDelay(){ return VRHM.loadTier.delayMs('computer_monitoring', 30, 1000); }
+    function refreshLoadTier()  { return VRHM.loadTier.refresh(); }
     var activeFilter  = 'all';
     var lastRows      = [];
 

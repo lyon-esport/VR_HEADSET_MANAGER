@@ -212,17 +212,8 @@
 
     // Same load-tier cadence the monitoring page uses, so this page does not poll
     // harder than the rest of the UI while the machine is under pressure.
-    var loadTier = { multiplier: 1, base: { vrmonitor: 4 } };
-    function nextDelay() {
-      try { return Math.max(2000, (loadTier.base.vrmonitor || 4) * (loadTier.multiplier || 1) * 1000); }
-      catch (e) { return 4000; }
-    }
-    function refreshLoadTier() {
-      return fetch('/api/load-tier')
-        .then(function (r) { return r.json(); })
-        .then(function (j) { if (j && j.loadTier) loadTier = j.loadTier; })
-        .catch(function () {});
-    }
+    function nextDelay() { return VRHM.loadTier.delayMs('vrmonitor', 4, 2000); }
+    function refreshLoadTier() { return VRHM.loadTier.refresh(); }
 
     function esc(s) {
       return VRHM.esc(s);   // full escape (& < > " '): also used inside quoted attributes
