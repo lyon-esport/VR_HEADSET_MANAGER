@@ -94,12 +94,7 @@ function Invoke-RouteTimer {
             }
         }
 
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($respJson)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
         Send-JsonResponse -Response $response -Body @{ ok = $false; error = $_.Exception.Message } -StatusCode 400
     } finally { Close-HttpResponse -Response $response }

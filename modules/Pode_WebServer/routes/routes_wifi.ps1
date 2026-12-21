@@ -49,21 +49,9 @@ function Invoke-RouteConnectwifi {
             }
         }
         $jsonOut   = ConvertTo-Json $result -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Internal error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"Internal error"}'
     } finally {
         # Shrink the USB claim (S9 follow-up, TEST23 section 30): it was left for its full
         # 45/60/180 s after the request ended, and the VRMonitor USB watcher yields for as
@@ -111,21 +99,9 @@ function Invoke-RouteWifiNetworks {
         $networks  = @(Get-WifiNetworks) | Where-Object { $_ -and $_.SSID }
         $result    = @($networks | ForEach-Object { @{ ssid = $_.SSID; passwordHint = '****'; preferred = $_.Preferred } })
         $jsonOut   = ConvertTo-Json $result -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Internal error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"Internal error"}'
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -175,21 +151,11 @@ function Invoke-RouteWifiNetworksUpsert {
             $result = @{ ok = $true; message = $message }
         }
         $jsonOut   = ConvertTo-Json $result -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
         try {
             $errMsg    = $_.Exception.Message
-            $errBytes  = [System.Text.Encoding]::UTF8.GetBytes(("{`"ok`":false,`"error`":`"$errMsg`"}"))
-            $response.StatusCode      = 400
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
+            Send-JsonResponse -Response $response -StatusCode 400 -Raw ("{`"ok`":false,`"error`":`"$errMsg`"}")
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -215,21 +181,11 @@ function Invoke-RouteWifiNetworksDelete {
         if ($wasPreferred -and $networks.Count -gt 0) { $networks[0].Preferred = $true }
         Save-WifiNetworks -Networks $networks
         $jsonOut   = ConvertTo-Json @{ ok = $true } -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
         try {
             $errMsg    = $_.Exception.Message
-            $errBytes  = [System.Text.Encoding]::UTF8.GetBytes(("{`"ok`":false,`"error`":`"$errMsg`"}"))
-            $response.StatusCode      = 400
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
+            Send-JsonResponse -Response $response -StatusCode 400 -Raw ("{`"ok`":false,`"error`":`"$errMsg`"}")
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -255,21 +211,11 @@ function Invoke-RouteWifiNetworksSetPreferred {
         if (-not $found) { throw "SSID not found" }
         Save-WifiNetworks -Networks $networks
         $jsonOut   = ConvertTo-Json @{ ok = $true } -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
         try {
             $errMsg    = $_.Exception.Message
-            $errBytes  = [System.Text.Encoding]::UTF8.GetBytes(("{`"ok`":false,`"error`":`"$errMsg`"}"))
-            $response.StatusCode      = 400
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
+            Send-JsonResponse -Response $response -StatusCode 400 -Raw ("{`"ok`":false,`"error`":`"$errMsg`"}")
         } catch {}
     } finally {
         Close-HttpResponse -Response $response

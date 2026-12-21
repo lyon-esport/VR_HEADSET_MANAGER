@@ -17,23 +17,13 @@ function Invoke-RouteOpenconfig {
         $cfgFile = [System.IO.Path]::GetFullPath((Join-Path $ScriptPath "config\config.json"))
         if (Test-Path -LiteralPath $cfgFile) {
             Start-Process notepad.exe -ArgumentList "`"$cfgFile`""
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+            $respJson = '{"ok":true}'
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"config.json not found"}')
+            $respJson = '{"ok":false,"error":"config.json not found"}'
         }
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -111,24 +101,12 @@ function Invoke-RouteBrowseFolder {
         try { $chosen = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8).Trim() } catch { }
         Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
         if ($chosen) {
-            $escaped = $chosen.Replace('\','\\').Replace('"','\"')
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes("{`"ok`":true,`"path`":`"$escaped`"}")
+            Send-JsonResponse -Response $response -Body @{ ok = $true; path = $chosen }
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"cancelled":true,"path":""}')
+            Send-JsonResponse -Response $response -Raw '{"ok":true,"cancelled":true,"path":""}'
         }
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -151,22 +129,15 @@ function Invoke-RouteConfig {
             }
             # Strip UTF-8 BOM if present so JSON.parse() succeeds in the browser
             if ($raw -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes($raw)
-            $response.StatusCode = 200
+            $respJson = $raw
+            $respCode = 200
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{}')
-            $response.StatusCode = 404
+            $respJson = '{}'
+            $respCode = 404
         }
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -StatusCode $respCode -Raw $respJson
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{}')
-            $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -182,22 +153,15 @@ function Invoke-RouteConfigDefaults {
         if (Test-Path -LiteralPath $tplFile) {
             $raw = Get-Content -LiteralPath $tplFile -Raw -Encoding UTF8
             if ($raw -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes($raw)
-            $response.StatusCode = 200
+            $respJson = $raw
+            $respCode = 200
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{}')
-            $response.StatusCode = 404
+            $respJson = '{}'
+            $respCode = 404
         }
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -StatusCode $respCode -Raw $respJson
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{}')
-            $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -373,12 +337,7 @@ function Invoke-RouteConfigSave {
             }
         }
         $respObj = @{ ok = $true; restarted = $restarted }
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes(($respObj | ConvertTo-Json -Compress -Depth 4))
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw ($respObj | ConvertTo-Json -Compress -Depth 4)
     } catch {
         Send-JsonResponse -Response $response -Body @{ ok = $false; error = $_.Exception.Message } -StatusCode 400
     } finally { Close-HttpResponse -Response $response }
@@ -409,18 +368,9 @@ function Invoke-RouteConfigReset {
         } finally {
             if ($resetLock) { Exit-VqaLock -Stream $resetLock }
         }
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }

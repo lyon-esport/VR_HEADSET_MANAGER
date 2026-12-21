@@ -29,33 +29,18 @@ function Invoke-RouteRecording {
             $rec = Set-HeadsetRecording -Headset $headset -Enabled $enable -Headsets $rows
             if ($rec.StorageLow) {
                 $lowBody = ('{"ok":false,"storageLow":true,"freeGB":' + $rec.FreeGB + ',"minFreeGB":' + $rec.MinFreeGB + ',"driveLetter":"' + $rec.DriveLetter + '"}')
-                $respBytes = [System.Text.Encoding]::UTF8.GetBytes($lowBody)
-                $response.StatusCode      = 200
-                $response.ContentType     = 'application/json; charset=utf-8'
-                $response.Headers.Add('Access-Control-Allow-Origin', '*')
-                $response.ContentLength64 = $respBytes.Length
-                Write-HttpBody -Response $response -Bytes $respBytes
+                Send-JsonResponse -Response $response -Raw $lowBody
                 Close-HttpResponse -Response $response
                 return
             }
             if (-not $rec.Ok) { throw "Set-HeadsetRecording failed" }
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+            $respJson = '{"ok":true}'
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"not found"}')
+            $respJson = '{"ok":false,"error":"not found"}'
         }
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -165,23 +150,13 @@ function Invoke-RouteUpdateprofile {
             if ($profileChanged) { [void](Request-ScrcpyCheck -HeadsetId ([int]$headset.ID) -Reason 'profile changed') }
             # A merged view above 30 fps is saved, but the answer carries the CPU warning.
             $fpsAdvice = Get-EyeMergeFpsAdvice -ScrcpyProfile $safeProfile
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; warning = $(if ($fpsAdvice.Warn) { $fpsAdvice.Message } else { $null }) } | ConvertTo-Json -Compress))
+            $respJson = (@{ ok = $true; warning = $(if ($fpsAdvice.Warn) { $fpsAdvice.Message } else { $null }) } | ConvertTo-Json -Compress)
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"not found"}')
+            $respJson = '{"ok":false,"error":"not found"}'
         }
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -207,20 +182,9 @@ function Invoke-RouteScrcpyviews {
         # Built-in non-removable view available on every model.
         if ('fullscreen' -notin $views) { $views += 'fullscreen' }
         $json = $views | ConvertTo-Json -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('["portrait","square","wide"]')
-            $response.StatusCode      = 200
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -Raw '["portrait","square","wide"]' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -248,23 +212,13 @@ function Invoke-RouteAutorestart {
             $enable = ([string]$json.value -eq 'True' -or [string]$json.value -eq 'true')
             # Registry write + immediate start request when ON: shared with the console.
             if (-not (Set-HeadsetAutoCast -Headset $headset -Enabled $enable -Headsets $rows)) { throw "Set-HeadsetAutoCast failed" }
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+            $respJson = '{"ok":true}'
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"not found"}')
+            $respJson = '{"ok":false,"error":"not found"}'
         }
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -364,20 +318,9 @@ function Invoke-RouteRestartmediamtx {
     try {
         $reqId = Request-StreamRestart -MediaMtx -Reason 'mediamtx restart (web)'
         if (-not $reqId) { throw 'restart request not written' }
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"requested":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true,"requested":true}'
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -408,20 +351,11 @@ function Invoke-RouteMediaMtxProxy {
         $reader = [System.IO.StreamReader]::new($stream)
         $body   = $reader.ReadToEnd()
         $reader.Close(); $stream.Close(); $resp.Close()
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($body)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $body
     } catch {
         try {
             $errMsg = '{"error":"mediamtx unreachable or returned an error"}'
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes($errMsg)
-            $response.StatusCode      = 502
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
+            Send-JsonResponse -Response $response -StatusCode 502 -Raw $errMsg -NoCors
         } catch {}
     } finally { Close-HttpResponse -Response $response }
     return
