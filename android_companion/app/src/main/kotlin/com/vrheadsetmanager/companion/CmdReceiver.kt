@@ -79,14 +79,21 @@ class CmdReceiver : BroadcastReceiver() {
         lateinit var mic: com.vrheadsetmanager.companion.voice.MicCapture
         mic = com.vrheadsetmanager.companion.voice.MicCapture(ctx, source) { _, _ -> blocks++; if (mic.levelDb > peak) peak = mic.levelDb }
         mic.start()
+        // The microphone is always stopped (and its recorder released), even when the thread is interrupted; a daemon
+        // thread never keeps the process alive.
         Thread({
-            repeat(sec.coerceIn(1, 60)) {
-                Thread.sleep(1000)
-                Log.i(TAG, "mic_test source $source: $blocks blocks, peak ${peak.toInt()} dB, silenced ${mic.silenced}, error ${mic.error}")
-                peak = -90f
+            try {
+                repeat(sec.coerceIn(1, 60)) {
+                    Thread.sleep(1000)
+                    Log.i(TAG, "mic_test source $source: $blocks blocks, peak ${peak.toInt()} dB, silenced ${mic.silenced}, error ${mic.error}")
+                    peak = -90f
+                }
+            } catch (e: InterruptedException) {
+                Log.i(TAG, "mic_test source $source interrupted")
+            } finally {
+                try { mic.stop() } catch (e: Throwable) { Log.w(TAG, "mic_test stop failed: $e") }
             }
-            mic.stop()
-        }, "vrhm-mic-test").start()
+        }, "vrhm-mic-test").apply { isDaemon = true }.start()
     }
 
     private fun voicePlay(ctx: Context, intent: Intent) {
