@@ -230,19 +230,4 @@ export class SoundAction extends VrhmAction<Settings> {
 		setTimeout(() => void store.fetchVoiceConfig().then((ch) => ch && store.emit("change")), 1500);
 		return true;
 	}
-
-	private async busyRun(k: KeyCtx<Settings>, fn: () => Promise<boolean>): Promise<void> {
-		if (store.busy.has(k.action.id)) return;
-		store.busy.add(k.action.id);
-		void this.safeDraw(k);
-		let ok = false;
-		try {
-			ok = await fn();
-		} finally {
-			store.busy.delete(k.action.id);
-			void this.safeDraw(k);
-		}
-		if (ok) await k.action.showOk();
-		else await k.action.showAlert();
-	}
 }
