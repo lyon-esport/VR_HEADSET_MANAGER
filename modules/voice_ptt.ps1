@@ -150,9 +150,35 @@ function Get-VoiceTalkTexts {
 # Example: Get-VoiceSetting -Name 'companion_timeout_ms'   # -> 1500
 function Get-VoiceSetting {
     param([Parameter(Mandatory)][string]$Name)
+    if ($Name -eq 'enabled') { Update-VoiceEnabledFromConfig }
     $g = Get-Variable -Name ("PTT_{0}" -f $Name) -Scope Global -ErrorAction SilentlyContinue
     if ($g -and $null -ne $g.Value) { return $g.Value }
     return $script:VoiceSettingDefaults[$Name]
+}
+
+# Talk on / off is switched from another process too (console Voice menu E, the web page): every process follows
+# config.json within a second instead of at its next config reload. One file stat per second at most; the file is
+# read only when its write time changed. Sets $global:PTT_enabled. Never throws. Example: Update-VoiceEnabledFromConfig
+function Update-VoiceEnabledFromConfig {
+    try {
+        $path = [string]$global:ConfigFilePath
+        if (-not $path) { return }
+        $now = [datetime]::UtcNow
+        if ($script:VoiceEnabledCheckAt -and ($now - $script:VoiceEnabledCheckAt).TotalMilliseconds -lt 1000) { return }
+        $script:VoiceEnabledCheckAt = $now
+        $fi = [System.IO.FileInfo]::new($path)
+        if (-not $fi.Exists) { return }
+        $stamp = $fi.LastWriteTimeUtc.Ticks
+        if (-not $script:VoiceEnabledStamp) { $script:VoiceEnabledStamp = $stamp; return }   # first call: the loaded value is current
+        if ($stamp -eq $script:VoiceEnabledStamp) { return }
+        $script:VoiceEnabledStamp = $stamp
+        $cfg = (Read-ConfigFileText -Path $path) | ConvertFrom-Json
+        if ($cfg.PTT -and $null -ne $cfg.PTT.enabled) {
+            $v = [bool]$cfg.PTT.enabled
+            if ($v -ne [bool]$global:PTT_enabled) { Write-Log ("Voice: Talk {0} in config.json, applied in this process" -f $(if ($v) { 'enabled' } else { 'disabled' })) -Level INFO }
+            $global:PTT_enabled = $v
+        }
+    } catch { }
 }
 
 # The PTT settings as one object (for the web config route and the Talk page).
@@ -1247,6 +1273,66 @@ function Invoke-VoiceStateMaintenance {
     return $removed
 }
 
+# Invoke-VoiceStateMaintenance at most every -EverySec seconds (default 30) per process, for a timer
+# (the VRMonitor slow tick). Skipped while Talk is disabled. Returns the number of entries removed,
+# or -1 when it did not run. Never throws. Example: Invoke-VoiceStateMaintenanceTick -EverySec 30
+function Invoke-VoiceStateMaintenanceTick {
+    param([int]$EverySec = 30)
+    try {
+        $now = [datetime]::UtcNow
+        if ($script:VoiceMaintenanceLastTick -and ($now - $script:VoiceMaintenanceLastTick).TotalSeconds -lt $EverySec) { return -1 }
+        $script:VoiceMaintenanceLastTick = $now
+        if (-not [bool](Get-VoiceSetting -Name 'enabled')) { return -1 }
+        $n = Invoke-VoiceStateMaintenance
+        $n += Stop-VoiceUnheardListens
+        if ($n -gt 0) { Write-Log ("Voice: periodic clean-up removed {0} entr(y/ies)" -f $n) -Level DEBUG }
+        return $n
+    } catch { return -1 }
+}
+
+# Pure. The listens nobody hears: active (not starting), older than -MinAgeSec, not recording,
+# not in a conference, and whose microphone path had no reader at this check AND the previous one
+# (-Seen: hashtable headset id -> count, kept by the caller). Returns the headset ids.
+# Example: Get-VoiceUnheardListenIds -Listens (Get-VoiceState).Listens -Paths (Get-MediaMtxPathStates) -Seen $seen
+function Get-VoiceUnheardListenIds {
+    param([object[]]$Listens = @(), $Paths, [hashtable]$Seen = @{}, [int]$MinAgeSec = 60, [int[]]$ConferenceIds = @())
+    $out = @()
+    $live = @{}
+    foreach ($l in @($Listens)) {
+        if (-not $l) { continue }
+        $k = [string]$l.HeadsetId
+        $live[$k] = 1
+        $p = if ($Paths) { $Paths[[string]$l.MicPath] } else { $null }
+        $unheard = $Paths -and [string]$l.State -ne 'starting' -and -not [string]$l.RecordFile -and ($ConferenceIds -notcontains [int]$l.HeadsetId) -and
+            (Get-VoiceAgeSec -Stamp ([string]$l.StartedAt)) -ge $MinAgeSec -and (-not $p -or [int]$p.Readers -eq 0)
+        if ($unheard) { $Seen[$k] = [int]$Seen[$k] + 1; if ($Seen[$k] -ge 2) { $out += [int]$l.HeadsetId } }
+        else { [void]$Seen.Remove($k) }
+    }
+    foreach ($k in @($Seen.Keys)) { if (-not $live[$k]) { [void]$Seen.Remove($k) } }
+    return @($out)
+}
+
+# Stops the listens nobody has heard for two timer checks (a page that closed without its stop):
+# the headset microphone would otherwise stream for nothing. Returns the number stopped. Never throws.
+# Example: Stop-VoiceUnheardListens
+function Stop-VoiceUnheardListens {
+    try {
+        if (-not $script:VoiceUnheardSeen) { $script:VoiceUnheardSeen = @{} }
+        $listens = @((Get-VoiceState).Listens)
+        if ($listens.Count -eq 0) { $script:VoiceUnheardSeen.Clear(); return 0 }
+        $paths = Get-MediaMtxPathStates
+        if ($null -eq $paths) { return 0 }
+        $conf = @($listens | Where-Object { try { Test-VoiceConferenceMember -HeadsetId ([int]$_.HeadsetId) } catch { $true } } | ForEach-Object { [int]$_.HeadsetId })
+        $ids = @(Get-VoiceUnheardListenIds -Listens $listens -Paths $paths -Seen $script:VoiceUnheardSeen -ConferenceIds $conf)
+        foreach ($id in $ids) {
+            [void](Stop-VoiceListen -HeadsetId $id)
+            [void]$script:VoiceUnheardSeen.Remove([string]$id)
+            Write-Log ("Voice: listen on headset {0} stopped - nobody heard it for a minute" -f $id) -Level INFO
+        }
+        return $ids.Count
+    } catch { return 0 }
+}
+
 # Converts Invoke-CompanionPostMany results to the per-headset result objects
 # @{ headsetId; name; ok; error; ms}. Internal. Example: ConvertTo-VoiceResults -Raw $r -Rows $rows
 function ConvertTo-VoiceResults {
@@ -1668,6 +1754,7 @@ function Set-VoiceReady {
     }
     try {
         $state = Get-VoiceStateData
+        $readyEpoch = [int]$state.epoch
         $old = @(Get-VoiceReadyIds -Path $path -State $state)
         $talkIds = @(if ($state.operators[$path]) { @($state.operators[$path].headsetIds) | ForEach-Object { [int]$_ } })
         $want = @()
@@ -1693,10 +1780,19 @@ function Set-VoiceReady {
         }
         $ready = @(@($results | Where-Object { $_.ok } | ForEach-Object { [int]$_.headsetId }) + @($wantIds | Where-Object { $talkIds -contains $_ }))
         $voicePath = $path; $voiceIds = $ready; $voiceMics = $micIds; $voiceOp = [string]$Operator; $voiceNow = Get-VoiceNowText
+        $voiceEpoch = $readyEpoch; $readyFence = @{ Fenced = $false }
         Edit-VoiceState -Edit {
             param($s)
+            # An emergency stop while the links were set up (the stop epoch moved): record nothing, undo below.
+            if ([int]$s.epoch -ne $voiceEpoch) { $readyFence.Fenced = $true; return }
             if ($voiceIds.Count -eq 0 -and $voiceMics.Count -eq 0) { [void]$s.warm.Remove($voicePath) }
             else { $s.warm[$voicePath] = @{ operator = $voiceOp; headsetIds = $voiceIds; micIds = $voiceMics; at = $voiceNow } }
+        }
+        if ($readyFence.Fenced) {
+            $undo = @(Resolve-VoiceTarget -Type all | Where-Object { $ready -contains [int]$_.Id })
+            if ($undo.Count -gt 0) { [void](Send-VoiceCompanion -Rows $undo -Path '/voice/stop' -Body @{ path = $path }) }
+            Write-Log ("Voice: ready link {0} undone - an emergency stop happened while it was set up" -f $path) -Level INFO
+            return @{ Ok = $false; Disabled = $false; Path = $path; Ready = @(); Results = $results; Error = 'stopped' }
         }
         [void](Sync-VoiceReadyMics)
         $added = @($ready | Where-Object { $old -notcontains $_ })
@@ -1910,8 +2006,11 @@ function Stop-VoiceAll {
         $listens = @($state.listens.Keys)
         foreach ($k in $listens) { Stop-VoiceListen -HeadsetId ([int]$k) | Out-Null }
         $failed = @($results | Where-Object { -not $_.ok })
-        Write-Log ("Voice: STOP ALL ({0} headsets asked, {1} failed, {2} listens ended)" -f $rows.Count, $failed.Count, $listens.Count) -Level WARNING
-        return @{ Ok = ($failed.Count -eq 0); Results = $results; ListensStopped = $listens.Count }
+        # A headset that is not connected (no recent report from its app) plays nothing: its timeout is not a failure.
+        $connected = @(@(Select-VoiceConnectedRows -Rows $rows) | ForEach-Object { [int]$_.Id })
+        $realFail = @($failed | Where-Object { $connected -contains [int]$_.headsetId })
+        Write-Log ("Voice: STOP ALL ({0} headsets asked, {1} failed of which {2} connected, {3} listens ended)" -f $rows.Count, $failed.Count, $realFail.Count, $listens.Count) -Level WARNING
+        return @{ Ok = ($realFail.Count -eq 0); Results = $results; ListensStopped = $listens.Count }
     } catch {
         Write-Log ("Stop-VoiceAll failed: {0}" -f $_.Exception.Message) -Level ERROR
         return @{ Ok = $false; Results = @(); ListensStopped = 0; Error = [string]$_.Exception.Message }

@@ -2432,6 +2432,9 @@ function Start-VRMonitor {
                     } catch { Write-Log ("VRMonitor: scrcpy PID map failed: " + $_.Exception.Message) -Level DEBUG }
                     try { Start-WebServer }        catch { Write-Log ("VRMonitor: web server watchdog failed: " + $_.Exception.Message) -Level WARNING }
                     Start-VoiceConferenceHost      # only when a conference is on and its mixer is gone
+                    # Voice clean-up on a timer too (it otherwise runs only when an operator acts): ready
+                    # links nobody renews, dead listens and ended sounds are closed even when the pages are gone.
+                    try { [void](Invoke-VoiceStateMaintenanceTick) } catch { Write-Log ("VRMonitor: voice maintenance failed: " + $_.Exception.Message) -Level DEBUG }
 
                     # Computer monitoring runs in its own runspace (S3-2), which also honours the
                     # benchmark pause. Here: respawn it if it died, and apply what only this thread

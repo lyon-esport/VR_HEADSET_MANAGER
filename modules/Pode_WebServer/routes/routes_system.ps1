@@ -828,6 +828,32 @@ function Test-VrhmActionRequestAllowed {
     return @{ Allowed = $true; Reason = '' }
 }
 
+# CSRF guard of the POST /api/voice/* routes (a page of another site must not start a talk, a
+# listen or a stop all in the operator's browser). No header is required, so the Stream Deck plugin,
+# scripts and the page beacons keep working. Refused only when the browser says the request is
+# cross-site: Sec-Fetch-Site 'cross-site', or an Origin whose host name is not the one the request
+# was addressed to (any port and scheme of that host is accepted: the HTTPS Talk front on 8443 and
+# the HTTP site on 8080 are the same server). Pure. Returns @{ Allowed; Reason }.
+# Example: Test-VoiceRequestAllowed -Headers $req.Headers -HostHeader $req.Headers['Host']
+function Test-VoiceRequestAllowed {
+    param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '')
+    $site = [string]$Headers['Sec-Fetch-Site']
+    $origin = [string]$Headers['Origin']
+    $h = $HostHeader.Trim().ToLowerInvariant()
+    if ($h -match '^\[([^\]]+)\](:\d+)?$') { $h = $Matches[1] } else { $h = $h -replace ':\d+$', '' }
+    if ($origin -and $origin -ne 'null') {
+        $oh = ''
+        try { $oh = ([uri]$origin).Host.ToLowerInvariant().Trim('[', ']') } catch { $oh = '' }
+        $ip = $null
+        if ($oh -and [System.Net.IPAddress]::TryParse($oh, [ref]$ip)) { $oh = $ip.ToString().ToLowerInvariant() }
+        if ($h -and [System.Net.IPAddress]::TryParse($h, [ref]$ip)) { $h = $ip.ToString().ToLowerInvariant() }
+        if (-not $oh -or -not $h -or $oh -ne $h) { return @{ Allowed = $false; Reason = 'foreign origin' } }
+        return @{ Allowed = $true; Reason = '' }
+    }
+    if ($origin -eq 'null' -or $site -eq 'cross-site') { return @{ Allowed = $false; Reason = 'cross-site request' } }
+    return @{ Allowed = $true; Reason = '' }
+}
+
 # CSRF guard of POST /api/firewall/blocks/remove: Test-VrhmActionRequestAllowed with the action
 # 'firewall-remove'. Returns @{ Allowed; Reason }.
 function Test-FirewallRemoveRequestAllowed {

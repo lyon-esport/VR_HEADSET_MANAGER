@@ -1021,6 +1021,19 @@ function Invoke-HttpRoute {
         }
     }
 
+    # Voice routes: refuse a request another site's page made the browser send (Test-VoiceRequestAllowed).
+    if ($routeMethod -eq 'POST' -and $routePath -like '/api/voice/*') {
+        $voiceGuard = Test-VoiceRequestAllowed -Headers $Context.Request.Headers -HostHeader ([string]$Context.Request.Headers['Host'])
+        if (-not $voiceGuard.Allowed) {
+            $routeClient = ''
+            try { $routeClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
+            Write-Log ("{0} refused ({1}, origin '{2}') from {3}" -f $routePath, $voiceGuard.Reason, [string]$Context.Request.Headers['Origin'], $routeClient) -Level WARNING
+            try { Send-JsonResponse -Response $Context.Response -StatusCode 403 -NoCors -Body @{ ok = $false; error = ('forbidden: ' + $voiceGuard.Reason) } } catch { }
+            Close-HttpResponse -Response $Context.Response
+            return
+        }
+    }
+
     $routeHandler = $script:RouteTable[$routeMethod + ' ' + $routePath]
     if (-not $routeHandler) {
         foreach ($routeEntry in $script:RoutePrefixes) {

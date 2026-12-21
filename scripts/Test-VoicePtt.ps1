@@ -161,6 +161,23 @@ Reset-Fakes
 $script:freshIds = @(1, 2)
 $r = Start-VoicePtt -Operator 'sounds' -TargetType all -NoChime -Hush -ConnectedOnly
 Assert-Case 'announce sound (start / roger end): hushes the microphones of its headsets and pauses their conference' ((@(Get-VoiceHushedHeadsetIds -Operators @((Get-VoiceState).Operators)) -join ',') -eq '1,2' -and (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2))
+# Periodic clean-up: a listen nobody hears for two checks is stopped; a recorded, starting, young or conference one is kept.
+$old = [datetime]::UtcNow.AddMinutes(-5).ToString('o'); $young = [datetime]::UtcNow.ToString('o')
+$ul = @(
+    [PSCustomObject]@{ HeadsetId = 1; MicPath = 'mic/a'; State = 'active'; RecordFile = ''; StartedAt = $old },
+    [PSCustomObject]@{ HeadsetId = 2; MicPath = 'mic/b'; State = 'active'; RecordFile = ''; StartedAt = $old },
+    [PSCustomObject]@{ HeadsetId = 3; MicPath = 'mic/c'; State = 'active'; RecordFile = 'x.mka'; StartedAt = $old },
+    [PSCustomObject]@{ HeadsetId = 4; MicPath = 'mic/d'; State = 'starting'; RecordFile = ''; StartedAt = $old },
+    [PSCustomObject]@{ HeadsetId = 5; MicPath = 'mic/e'; State = 'active'; RecordFile = ''; StartedAt = $young },
+    [PSCustomObject]@{ HeadsetId = 6; MicPath = 'mic/f'; State = 'active'; RecordFile = ''; StartedAt = $old })
+$up = @{ 'mic/a' = @{ Readers = 0 }; 'mic/b' = @{ Readers = 1 }; 'mic/c' = @{ Readers = 0 }; 'mic/d' = @{ Readers = 0 }; 'mic/e' = @{ Readers = 0 }; 'mic/f' = @{ Readers = 0 } }
+$useen = @{}
+$u1 = @(Get-VoiceUnheardListenIds -Listens $ul -Paths $up -Seen $useen -ConferenceIds @(6))
+$u2 = @(Get-VoiceUnheardListenIds -Listens $ul -Paths $up -Seen $useen -ConferenceIds @(6))
+Assert-Case 'clean-up: an unheard listen is stopped at the second check only, the others are kept' ($u1.Count -eq 0 -and ($u2 -join ',') -eq '1')
+$up['mic/a'] = @{ Readers = 1 }
+$u3 = @(Get-VoiceUnheardListenIds -Listens $ul -Paths $up -Seen $useen)
+Assert-Case 'clean-up: a reader again resets the count; unknown path states stop nothing' ($u3.Count -eq 0 -and -not $useen.ContainsKey('1') -and @(Get-VoiceUnheardListenIds -Listens $ul -Paths $null -Seen @{ '1' = 5 }).Count -eq 0)
 [void](Stop-VoicePtt -Operator 'sounds')
 Reset-Fakes
 $script:freshIds = @(1, 2)
