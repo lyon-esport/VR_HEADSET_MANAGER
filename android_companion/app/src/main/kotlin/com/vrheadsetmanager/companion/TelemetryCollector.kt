@@ -49,7 +49,7 @@ class TelemetryCollector(
 
     /** Latest value per wire field. Owner-thread only. */
     val values = LinkedHashMap<String, Obs>()
-    var appsMap: Map<String, AppInfo> = emptyMap()
+    @Volatile var appsMap: Map<String, AppInfo> = emptyMap()
         private set
     var appsSig: String = ""
         private set
@@ -492,14 +492,12 @@ class TelemetryCollector(
         fun liveCapabilities(keepaliveSec: Int): Map<String, Any?>? =
             try { instance?.capabilities(keepaliveSec) } catch (_: Throwable) { null }
 
-        /** Brand family: pico / meta / other (same rule as the PC Get-HeadsetBrandFamily). */
-        fun family(): String {
-            if (AdbBootManager.isPico()) return "pico"
-            val s = ((Build.MANUFACTURER ?: "") + " " + (Build.BRAND ?: "")).lowercase()
-            return if (s.contains("oculus") || s.contains("meta")) "meta" else "other"
-        }
+        /** Brand family: pico / meta / other (DeviceFamily, same rule as the PC Get-HeadsetBrandFamily). */
+        fun family(): String = DeviceFamily.current
 
         fun hasLive(): Boolean = instance != null
+        /** User apps of the live collector (package -> version + label), or null when none runs. */
+        fun liveApps(): Map<String, AppInfo>? = instance?.appsMap
         fun applyProbeLive(fields: Map<String, Any?>) { try { instance?.applyProbe(fields) } catch (_: Throwable) {} }
         fun withdrawLive(names: Collection<String>) { try { instance?.withdraw(names) } catch (_: Throwable) {} }
 

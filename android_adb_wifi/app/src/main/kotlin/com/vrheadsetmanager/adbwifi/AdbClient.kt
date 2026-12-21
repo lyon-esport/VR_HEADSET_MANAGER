@@ -41,6 +41,8 @@ class AdbClient(context: Context) {
             }.apply { isDaemon = true; start() }
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroy()
+                // adb can ignore SIGTERM while it waits on the server: kill it for good.
+                if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
                 synchronized(output) { output.appendLine("(timed out after ${timeoutSeconds}s)") }
             }
             reader.join(500)

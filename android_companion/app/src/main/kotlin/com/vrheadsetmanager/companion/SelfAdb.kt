@@ -121,10 +121,14 @@ class SelfAdb private constructor(ctx: Context) : AbsAdbConnectionManager() {
      * MD5 over the DECODED adb public-key blob (not the base64 text), upper-hex, colon-separated.
      * Must match so the approve allowlist can compare against what the dialog displays.
      */
-    fun fingerprint(): String {
+    fun fingerprint(): String = fingerprintCached
+
+    // The key pair never changes for this instance, so the fingerprint is computed once
+    // (GET /status, polled by the PC, used to redo the RSA blob, base64 and MD5 each call).
+    private val fingerprintCached: String by lazy {
         val blob = Base64.decode(adbPublicKeyBase64(), Base64.NO_WRAP)
         val md = MessageDigest.getInstance("MD5").digest(blob)
-        return md.joinToString(":") { "%02X".format(it) }
+        md.joinToString(":") { "%02X".format(it) }
     }
 
     companion object {

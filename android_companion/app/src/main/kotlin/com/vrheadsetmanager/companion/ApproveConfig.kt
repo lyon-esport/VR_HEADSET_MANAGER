@@ -16,7 +16,7 @@ object ApproveConfig {
     const val KEY_TRUSTED = "trusted_fingerprints" // newline-separated RSA fingerprints
 
     private fun prefs(ctx: Context) =
-        SelfAdb.dpCtx(ctx.applicationContext).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        Prefs.of(ctx, PREFS)
 
     fun autoApprove(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_AUTO, false)
 
