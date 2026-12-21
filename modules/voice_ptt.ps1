@@ -2068,7 +2068,31 @@ function ConvertTo-VoiceHostKey {
     if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
     if ([System.Net.IPAddress]::IsLoopback($ip)) { return '127.0.0.1' }
     if ($ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) { $ip.ScopeId = 0 }
-    return $ip.ToString()
+    $text = $ip.ToString()
+    # A client on this PC that calls the server by its LAN address (the Stream Deck plugin) is the same
+    # host as a Talk page opened on http://localhost: file it under the loopback key too.
+    if ((Get-VoiceLocalAddresses) -contains $text) { return '127.0.0.1' }
+    return $text
+}
+
+# This PC's own unicast addresses (scope id stripped), cached for 60 s.
+# Example: (Get-VoiceLocalAddresses) -contains '192.168.1.37'
+function Get-VoiceLocalAddresses {
+    $now = [Environment]::TickCount
+    if ($script:VoiceLocalAddrCache -and [Math]::Abs($now - [int]$script:VoiceLocalAddrAt) -lt 60000) { return $script:VoiceLocalAddrCache }
+    $list = @()
+    try {
+        foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            foreach ($u in $nic.GetIPProperties().UnicastAddresses) {
+                $a = $u.Address
+                if ($a.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) { $a = [System.Net.IPAddress]::Parse($a.ToString()); $a.ScopeId = 0 }
+                $list += $a.ToString()
+            }
+        }
+    } catch { $list = @() }
+    $script:VoiceLocalAddrCache = $list
+    $script:VoiceLocalAddrAt = $now
+    return $list
 }
 
 # Records that a Talk page of -Operator (browser -Device) polled from -ClientIp (written with the page registration,

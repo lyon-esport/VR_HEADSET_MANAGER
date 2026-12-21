@@ -4,6 +4,7 @@
 //   /api/timer status     every 1 s, only for headsets that have a visible timer key
 // Keys subscribe with onChange() and redraw from the store.
 
+import streamDeck from "@elgato/streamdeck";
 import { EventEmitter } from "node:events";
 import { displayName, get } from "./api";
 
@@ -63,6 +64,8 @@ export type HeadsetLevels = { soundLevel?: number; brightness?: number; at: numb
 
 /** Longest gap between two "change" events while the status does not move. */
 const STATUS_HEARTBEAT_MS = 5000;
+/** The status poll is restarted when it has not completed for this long. */
+const STATUS_STALL_MS = 20000;
 
 class Store extends EventEmitter {
 	serverOnline = false;
@@ -82,6 +85,7 @@ class Store extends EventEmitter {
 	/** Last status poll as text, to emit "change" only when something moved. */
 	private lastStatusSig = "";
 	private lastStatusEmitAt = 0;
+	private lastPollAt = Date.now();
 	private timerTimer: NodeJS.Timeout | undefined;
 
 	start(): void {
@@ -89,6 +93,7 @@ class Store extends EventEmitter {
 		this.started = true;
 		void this.pollStatus();
 		void this.pollTimers();
+		setInterval(() => this.watchdog(), 5000);
 	}
 
 	/** Forces an immediate refresh (after an action changed something). */
@@ -123,15 +128,31 @@ class Store extends EventEmitter {
 			this.serverOnline = false;
 			delay = 3000;
 		}
-		// Redraw every key only when the poll brought something new, or every
-		// STATUS_HEARTBEAT_MS anyway: some keys refresh their own caches when drawn.
-		const sig = `${this.serverOnline}|${this.lastHeadsetsAt}|${JSON.stringify([...this.status.values()])}`;
-		if (sig !== this.lastStatusSig || once || Date.now() - this.lastStatusEmitAt >= STATUS_HEARTBEAT_MS) {
-			this.lastStatusSig = sig;
-			this.lastStatusEmitAt = Date.now();
-			this.emit("change");
+		if (!once) this.lastPollAt = Date.now();
+		try {
+			// Redraw every key only when the poll brought something new, or every
+			// STATUS_HEARTBEAT_MS anyway: some keys refresh their own caches when drawn.
+			const sig = `${this.serverOnline}|${this.lastHeadsetsAt}|${JSON.stringify([...this.status.values()])}`;
+			if (sig !== this.lastStatusSig || once || Date.now() - this.lastStatusEmitAt >= STATUS_HEARTBEAT_MS) {
+				this.lastStatusSig = sig;
+				this.lastStatusEmitAt = Date.now();
+				this.emit("change");
+			}
+		} catch (e) {
+			// A key that throws while drawing must never stop the poll loop.
+			streamDeck.logger.error(`status redraw failed: ${e}`);
+		} finally {
+			if (!once) this.statusTimer = setTimeout(() => void this.pollStatus(), delay);
 		}
-		if (!once) this.statusTimer = setTimeout(() => void this.pollStatus(), delay);
+	}
+
+	/** Restarts the status poll when it has not run for STATUS_STALL_MS (last line of defence). */
+	private watchdog(): void {
+		if (Date.now() - this.lastPollAt > STATUS_STALL_MS) {
+			streamDeck.logger.warn("status poll stalled: restarting it");
+			this.lastPollAt = Date.now();
+			void this.pollStatus();
+		}
 	}
 
 	private async pollTimers(): Promise<void> {
@@ -151,8 +172,13 @@ class Store extends EventEmitter {
 				}),
 			);
 		}
-		if (changed) this.emit("timers");
-		this.timerTimer = setTimeout(() => void this.pollTimers(), 1000);
+		try {
+			if (changed) this.emit("timers");
+		} catch (e) {
+			streamDeck.logger.error(`timer redraw failed: ${e}`);
+		} finally {
+			this.timerTimer = setTimeout(() => void this.pollTimers(), 1000);
+		}
 	}
 
 	watchTimer(context: string, headsetId: number): void {
