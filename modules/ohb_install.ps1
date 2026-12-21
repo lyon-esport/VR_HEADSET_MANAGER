@@ -56,7 +56,7 @@ function Get-OhbLatestRelease {
     try { $memoPath = Join-Path (Get-OhbCacheFolder) 'release.json' } catch { $memoPath = $null }
     if (-not $Force -and $memoPath -and (Test-Path -LiteralPath $memoPath)) {
         try {
-            $m = Get-Content -LiteralPath $memoPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $m = Read-JsonFile -Path $memoPath
             $age = ([datetime]::UtcNow - ([datetime]::Parse([string]$m.fetchedAt).ToUniversalTime())).TotalMinutes
             $ttl = if ($m.ok) { $script:OhbCacheMinOk } else { $script:OhbCacheMinErr }
             if ($age -ge 0 -and $age -lt $ttl) {

@@ -199,7 +199,7 @@ function Invoke-RouteScrcpyviews {
         $modelParam = $request.QueryString['model']
         $views = @('portrait','square','wide')
         try {
-            $liveConfig = Get-Content -LiteralPath $global:configFilePath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $liveConfig = Read-JsonFile -Path $global:configFilePath
             if ($modelParam -and $liveConfig.scrcpy.parameters.$modelParam -and $liveConfig.scrcpy.parameters.$modelParam.views) {
                 $views = @($liveConfig.scrcpy.parameters.$modelParam.views.PSObject.Properties | Select-Object -ExpandProperty Name)
             }

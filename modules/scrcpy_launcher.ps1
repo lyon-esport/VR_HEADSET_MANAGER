@@ -92,29 +92,28 @@ function Set-ScrcpyDefaultView {
         [Parameter(Mandatory)] [string]$Model,
         [Parameter(Mandatory)] [string]$View
     )
-    $cfgPath = Join-Path $global:ScriptPath 'config\config.json'
-    $cfgLock = Enter-VqaLock -TimeoutMs 5000
+    $cfgPath = Get-ConfigFilePath
     try {
-        $cfg = Read-ConfigJson -ConfigFilePath $cfgPath -NonInteractive
-        if (-not $cfg -or -not $cfg.scrcpy -or -not $cfg.scrcpy.parameters -or -not $cfg.scrcpy.parameters.$Model -or -not $cfg.scrcpy.parameters.$Model.views -or -not $cfg.scrcpy.parameters.$Model.views.$View) {
-            Write-Log "Set-ScrcpyDefaultView: model '$Model' or view '$View' not found in config.json." -Level ERROR
-            return $false
-        }
-        foreach ($vName in ($cfg.scrcpy.parameters.$Model.views.PSObject.Properties.Name)) {
-            $isDefault = ($vName -eq $View)
-            $viewObj = $cfg.scrcpy.parameters.$Model.views.$vName
-            if ($viewObj.PSObject.Properties.Name -contains 'default') {
-                $viewObj.default = $isDefault
-            } elseif ($isDefault) {
-                $viewObj | Add-Member -MemberType NoteProperty -Name 'default' -Value $true
+        $written = Update-ConfigJson -Path $cfgPath -Mutate {
+            param($cfg)
+            if (-not $cfg.scrcpy -or -not $cfg.scrcpy.parameters -or -not $cfg.scrcpy.parameters.$Model -or -not $cfg.scrcpy.parameters.$Model.views -or -not $cfg.scrcpy.parameters.$Model.views.$View) {
+                Write-Log "Set-ScrcpyDefaultView: model '$Model' or view '$View' not found in config.json." -Level ERROR
+                return $false
+            }
+            foreach ($vName in ($cfg.scrcpy.parameters.$Model.views.PSObject.Properties.Name)) {
+                $isDefault = ($vName -eq $View)
+                $viewObj = $cfg.scrcpy.parameters.$Model.views.$vName
+                if ($viewObj.PSObject.Properties.Name -contains 'default') {
+                    $viewObj.default = $isDefault
+                } elseif ($isDefault) {
+                    $viewObj | Add-Member -MemberType NoteProperty -Name 'default' -Value $true
+                }
             }
         }
-        Write-ConfigJson -Object $cfg -Path $cfgPath -Depth 20
+        if (-not $written) { return $false }
     } catch {
         Write-Log ("Set-ScrcpyDefaultView: failed to update config.json: " + $_.Exception.Message) -Level ERROR
         return $false
-    } finally {
-        if ($cfgLock) { Exit-VqaLock -Stream $cfgLock }
     }
     Get-Config -ConfigFilePath $cfgPath | Out-Null
     Write-Log ("Set-ScrcpyDefaultView: '{0}' is now the default view for model '{1}'." -f $View, $Model) -Level INFO
@@ -1631,26 +1630,23 @@ function Set-CaptureMode {
     $previous = $global:CaptureMode
 
     # Persist to config.json (the source of truth across restarts)
-    $cfgPath = Join-Path $global:ScriptPath "config\config.json"
-    $cfgLock = Enter-VqaLock -TimeoutMs 5000
+    $cfgPath = Get-ConfigFilePath
     try {
-        $cfg = Read-ConfigJson -ConfigFilePath $cfgPath -NonInteractive
-        if (-not $cfg) { Write-Log "Set-CaptureMode: could not read config.json" -Level ERROR; return $false }
-        if ($null -eq $cfg.Performance) {
-            $cfg | Add-Member -NotePropertyName Performance -NotePropertyValue ([PSCustomObject]@{ GPU_Acceleration = $true; GPU_Index = 0; Capture_Mode = $Mode })
-        } else {
-            if ($cfg.Performance.PSObject.Properties.Name -contains 'Capture_Mode') {
-                $cfg.Performance.Capture_Mode = $Mode
+        [void](Update-ConfigJson -Path $cfgPath -Mutate {
+            param($cfg)
+            if ($null -eq $cfg.Performance) {
+                $cfg | Add-Member -NotePropertyName Performance -NotePropertyValue ([PSCustomObject]@{ GPU_Acceleration = $true; GPU_Index = 0; Capture_Mode = $Mode })
             } else {
-                $cfg.Performance | Add-Member -NotePropertyName Capture_Mode -NotePropertyValue $Mode
+                if ($cfg.Performance.PSObject.Properties.Name -contains 'Capture_Mode') {
+                    $cfg.Performance.Capture_Mode = $Mode
+                } else {
+                    $cfg.Performance | Add-Member -NotePropertyName Capture_Mode -NotePropertyValue $Mode
+                }
             }
-        }
-        Write-ConfigJson -Object $cfg -Path $cfgPath -Depth 20
+        })
     } catch {
         Write-Log ("Set-CaptureMode: failed to update config.json: {0}" -f $_.Exception.Message) -Level ERROR
         return $false
-    } finally {
-        if ($cfgLock) { Exit-VqaLock -Stream $cfgLock }
     }
     $global:CaptureMode = $Mode
 
@@ -2923,7 +2919,7 @@ function Invoke-ScrcpyCaptureJob {
         # Get-Config (this used to be done by the watchdog right before start-screenCopy).
         # Read-ConfigJson: literal path, UTF-8, and retried across a Write-ConfigJson swap.
         try {
-            $freshJson = Read-ConfigJson -ConfigFilePath (Join-Path $global:ScriptPath 'config\config.json') -NonInteractive
+            $freshJson = Read-ConfigJson -ConfigFilePath (Get-ConfigFilePath) -NonInteractive
             if ($freshJson -and $freshJson.Performance -and $freshJson.Performance.Capture_Mode) {
                 $global:CaptureMode = $freshJson.Performance.Capture_Mode
             }

@@ -305,12 +305,11 @@ function Set-BinaryFolderConfig {
         [Parameter(Mandatory = $true)][string]$RelativeFolder,
         [switch]$UpdateTemplate
     )
-    $cfgFile = Join-Path $global:ScriptPath "config\config.json"
+    $cfgFile = Get-ConfigFilePath
     # Read-modify-write under the config lock (re-entrant: the update endpoints already hold it).
-    $lock = Enter-VqaLock -TimeoutMs 5000
-    try {
-        $cfg = Read-ConfigJson -ConfigFilePath $cfgFile -NonInteractive
-        if ($null -eq $cfg) { throw "config\config.json could not be read" }
+    # Throws when config.json cannot be read or written.
+    [void](Update-ConfigJson -Path $cfgFile -Mutate {
+        param($cfg)
         foreach ($path in $ConfigPaths) {
             $parts = $path -split '\.'
             $node = $cfg
@@ -327,10 +326,7 @@ function Set-BinaryFolderConfig {
                 $node | Add-Member -NotePropertyName $leaf -NotePropertyValue $RelativeFolder -Force
             }
         }
-        Write-ConfigJson -Object $cfg -Path $cfgFile -Depth 20
-    } finally {
-        if ($lock) { Exit-VqaLock -Stream $lock }
-    }
+    })
     $null = Get-Config -ConfigFilePath $cfgFile
 
     # The active binary folder changed: drop the startup unblock marker (main.ps1) so the

@@ -404,9 +404,9 @@ function New-LogBundle {
 
                 $cfgText = ''
                 try {
-                    $cfgPath = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
+                    $cfgPath = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Get-ConfigFilePath }
                     if (Test-Path -LiteralPath $cfgPath) {
-                        $cfg = (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8) | ConvertFrom-Json
+                        $cfg = Read-JsonFile -Path $cfgPath
                         $cfgText = (ConvertTo-LogBundleRedacted -Value $cfg) | ConvertTo-Json -Depth 30
                     } else { $cfgText = '{"note":"config.json not found"}' }
                 } catch { $cfgText = '{"note":"config.json unreadable: ' + ($_.Exception.Message -replace '"', "'") + '"}' }

@@ -269,7 +269,7 @@ function Get-StreamBenchmarkLiveConfig {
     $out = @{ GpuAcceleration = [bool]$global:GPU_Acceleration; GpuIndex = [int]$global:GPU_Index; Codec = [string]$global:mediamtxCodec
               Framerate = [int]$global:mediamtxFramerate; Bitrate = [string]$global:mediamtxBitrate; Reencode = [bool]$global:mediamtxReencode }
     try {
-        $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
+        $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Get-ConfigFilePath }
         $cfg = Read-ConfigJson -ConfigFilePath $path -NonInteractive
         if ($cfg) {
             if ($cfg.Performance) {
@@ -2806,7 +2806,7 @@ function Set-StreamBenchmarkRecommendation {
     $isGpu = $enc -match '^gpu:(\d+)$'
     $gpuIdx = if ($isGpu) { [int]$Matches[1] } else { -1 }
 
-    $cfgPath = Join-Path $global:ScriptPath 'config\config.json'
+    $cfgPath = Get-ConfigFilePath
     $lock = $null
     try {
         if (-not $Preview) {

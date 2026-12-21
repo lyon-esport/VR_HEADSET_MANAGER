@@ -48,7 +48,7 @@ function Invoke-RouteOpenfolder {
     try {
         $target = [System.Web.HttpUtility]::ParseQueryString($request.Url.Query)['target']
         $recordsFolder = try {
-            $c = Get-Content -LiteralPath $global:ConfigFilePath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+            $c = Read-JsonFile -Path $global:ConfigFilePath
             if ($c.scrcpy -and $c.scrcpy.recordFolder) { [string]$c.scrcpy.recordFolder } else { $null }
         } catch { $null }
         $folderMap = @{

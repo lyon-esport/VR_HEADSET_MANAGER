@@ -581,6 +581,44 @@ function Write-ConfigJson {
     }
 }
 
+# -------------------------------------------------------------------
+# Update-ConfigJson: THE read-modify-write of config.json. Takes Enter-VqaLock
+# (re-entrant) around the whole cycle, reads with Read-ConfigJson -NonInteractive,
+# runs -Mutate with the parsed object as its only argument, then writes it back
+# with Write-ConfigJson. -Mutate changes the object in place; when it outputs
+# $false as its LAST value nothing is written (a "not found" case). Returns $true
+# when written, $false when -Mutate declined. Throws when the file cannot be read
+# or written, so callers keep their own catch and logging.
+# Example: Update-ConfigJson -Mutate { param($cfg) $cfg.Performance.Capture_Mode = 'Pipe' }
+# -------------------------------------------------------------------
+function Update-ConfigJson {
+    param(
+        [Parameter(Mandatory = $true)][scriptblock]$Mutate,
+        [string]$Path,
+        [int]$Depth = 20,
+        [int]$LockTimeoutMs = 5000
+    )
+    # -Mutate reads the CALLER's variables (dynamic scope). Keep every local of this function
+    # private and drop the parameters, so a caller variable named $Mutate, $Path, $Depth, $cfg
+    # or $lock is never shadowed by ours inside the scriptblock.
+    $private:ucjMutate  = $Mutate
+    $private:ucjPath    = if ([string]::IsNullOrWhiteSpace($Path)) { Get-ConfigFilePath } else { $Path }
+    $private:ucjDepth   = $Depth
+    $private:ucjTimeout = $LockTimeoutMs
+    Remove-Variable -Name Mutate, Path, Depth, LockTimeoutMs -Scope Local -ErrorAction SilentlyContinue
+    $private:ucjLock = Enter-VqaLock -TimeoutMs $private:ucjTimeout
+    try {
+        $private:ucjCfg = Read-ConfigJson -ConfigFilePath $private:ucjPath -NonInteractive
+        if ($null -eq $private:ucjCfg) { throw "Update-ConfigJson: '$($private:ucjPath)' could not be read" }
+        $private:ucjOut = @(& $private:ucjMutate $private:ucjCfg)
+        if ($private:ucjOut.Count -gt 0 -and $private:ucjOut[-1] -is [bool] -and -not $private:ucjOut[-1]) { return $false }
+        Write-ConfigJson -Object $private:ucjCfg -Path $private:ucjPath -Depth $private:ucjDepth
+        return $true
+    } finally {
+        if ($private:ucjLock) { Exit-VqaLock -Stream $private:ucjLock }
+    }
+}
+
 #################
 # CLASSIC WIFI ADB PORT (ADR-0034)
 # Lives here because every process and runspace that talks to adb loads utils.ps1,

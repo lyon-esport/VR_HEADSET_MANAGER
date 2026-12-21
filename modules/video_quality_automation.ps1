@@ -559,46 +559,45 @@ function Set-VqaAutoApply {
         [Parameter(Mandatory)] [ValidateSet('profiles','headsets','mediamtx')] [string]$Section,
         [Parameter(Mandatory)] [bool]$Enabled
     )
-    $cfgPath = Join-Path $global:ScriptPath 'config\config.json'
-    $cfgLock = Enter-VqaLock -TimeoutMs 5000
+    $cfgPath = Get-ConfigFilePath
     try {
-        $cfg = Read-ConfigJson -ConfigFilePath $cfgPath -NonInteractive
-        if (-not $cfg -or -not $cfg.VideoQualityAutomation) {
-            Write-Log "VQA: cannot toggle auto-apply, config.json unreadable." -Level ERROR
-            return $false
+        $written = Update-ConfigJson -Path $cfgPath -Mutate {
+            param($cfg)
+            if (-not $cfg.VideoQualityAutomation) {
+                Write-Log "VQA: cannot toggle auto-apply, config.json unreadable." -Level ERROR
+                return $false
+            }
+            switch ($Section) {
+                'profiles' {
+                    if ($cfg.VideoQualityAutomation.PSObject.Properties.Name -contains 'auto_apply_profiles') {
+                        $cfg.VideoQualityAutomation.auto_apply_profiles = $Enabled
+                    } else {
+                        $cfg.VideoQualityAutomation | Add-Member -MemberType NoteProperty -Name 'auto_apply_profiles' -Value $Enabled
+                    }
+                    $global:VQA_AutoApplyProfiles = $Enabled
+                }
+                'headsets' {
+                    if ($cfg.VideoQualityAutomation.PSObject.Properties.Name -contains 'auto_apply_headsets') {
+                        $cfg.VideoQualityAutomation.auto_apply_headsets = $Enabled
+                    } else {
+                        $cfg.VideoQualityAutomation | Add-Member -MemberType NoteProperty -Name 'auto_apply_headsets' -Value $Enabled
+                    }
+                    $global:VQA_AutoApplyHeadsets = $Enabled
+                }
+                'mediamtx' {
+                    if ($cfg.VideoQualityAutomation.PSObject.Properties.Name -contains 'auto_apply_mediamtx') {
+                        $cfg.VideoQualityAutomation.auto_apply_mediamtx = $Enabled
+                    } else {
+                        $cfg.VideoQualityAutomation | Add-Member -MemberType NoteProperty -Name 'auto_apply_mediamtx' -Value $Enabled
+                    }
+                    $global:VQA_AutoApplyMediaMtx = $Enabled
+                }
+            }
         }
-        switch ($Section) {
-            'profiles' {
-                if ($cfg.VideoQualityAutomation.PSObject.Properties.Name -contains 'auto_apply_profiles') {
-                    $cfg.VideoQualityAutomation.auto_apply_profiles = $Enabled
-                } else {
-                    $cfg.VideoQualityAutomation | Add-Member -MemberType NoteProperty -Name 'auto_apply_profiles' -Value $Enabled
-                }
-                $global:VQA_AutoApplyProfiles = $Enabled
-            }
-            'headsets' {
-                if ($cfg.VideoQualityAutomation.PSObject.Properties.Name -contains 'auto_apply_headsets') {
-                    $cfg.VideoQualityAutomation.auto_apply_headsets = $Enabled
-                } else {
-                    $cfg.VideoQualityAutomation | Add-Member -MemberType NoteProperty -Name 'auto_apply_headsets' -Value $Enabled
-                }
-                $global:VQA_AutoApplyHeadsets = $Enabled
-            }
-            'mediamtx' {
-                if ($cfg.VideoQualityAutomation.PSObject.Properties.Name -contains 'auto_apply_mediamtx') {
-                    $cfg.VideoQualityAutomation.auto_apply_mediamtx = $Enabled
-                } else {
-                    $cfg.VideoQualityAutomation | Add-Member -MemberType NoteProperty -Name 'auto_apply_mediamtx' -Value $Enabled
-                }
-                $global:VQA_AutoApplyMediaMtx = $Enabled
-            }
-        }
-        Write-ConfigJson -Object $cfg -Path $cfgPath -Depth 20
+        if (-not $written) { return $false }
     } catch {
         Write-Log ("VQA: auto_apply_$Section not saved: " + $_.Exception.Message) -Level ERROR
         return $false
-    } finally {
-        if ($cfgLock) { Exit-VqaLock -Stream $cfgLock }
     }
     $global:VQA_EnabledVQO = ($global:VQA_AutoApplyProfiles -or $global:VQA_AutoApplyHeadsets -or $global:VQA_AutoApplyMediaMtx)
     Write-Log ("VQA: auto_apply_$Section set to $Enabled.") -Level INFO
@@ -680,7 +679,7 @@ function Save-VqaBaseline {
     )
     # NOTE: Caller (Invoke-VqaApply) already holds Enter-VqaLock. Do NOT acquire
     # it here - FileShare.None means re-entry would deadlock.
-    $cfg = Read-ConfigJson -ConfigFilePath (Join-Path $global:ScriptPath 'config\config.json') -NonInteractive
+    $cfg = Read-ConfigJson -ConfigFilePath (Get-ConfigFilePath) -NonInteractive
     if (-not $cfg) {
         Write-Log "VQA: cannot read config.json for baseline snapshot." -Level ERROR
         return
@@ -782,7 +781,7 @@ function Invoke-VqaApply {
         $doHeadsets = ($Scope -eq 'all' -or $Scope -eq 'headset')  -and ($null -eq $SectionFilter -or [bool]$SectionFilter.Headsets)
         $doMtx      = ($Scope -eq 'all' -or $Scope -eq 'mediamtx') -and ($null -eq $SectionFilter -or [bool]$SectionFilter.MediaMtx)
 
-        $configPath = Join-Path $global:ScriptPath 'config\config.json'
+        $configPath = Get-ConfigFilePath
         $cfg = Read-ConfigJson -ConfigFilePath $configPath -NonInteractive
         if (-not $cfg) { Write-Log "VQA: cannot read config.json for apply." -Level ERROR; return $false }
 
@@ -932,7 +931,7 @@ function Restore-VqaOriginals {
     try { $applied = Get-DbKeyValue -Key 'vqa_applied' }   catch { }
     if (-not $orig) { return $false }
 
-    $configPath = Join-Path $global:ScriptPath 'config\config.json'
+    $configPath = Get-ConfigFilePath
     $cfg = Read-ConfigJson -ConfigFilePath $configPath -NonInteractive
     if (-not $cfg) { Write-Log "VQA: cannot read config.json for restore." -Level ERROR; return $false }
     $configChanged = $false
