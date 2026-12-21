@@ -36,7 +36,12 @@ The switch in the header picks how you talk; each browser keeps its choice.
 
 ![Headset rows with their talk buttons](pics/talk_private_row.jpg)
 
-Hold the round button of a headset row: only that headset hears you, and you hear it. Your call goes on for the others; when you let go you are back in it.
+The round button of a headset row follows the call mode:
+
+- **Walkie-talkie** (walkie icon): hold it. Only that headset hears you, and you hear it. When you let go you are back in your call.
+- **Phone call** (phone icon): tap it to call that headset alone; the button turns red. Tap it again to hang up. **Mute me** also mutes this call. Calling another headset ends the first one, and so does a change of call mode.
+
+Your call goes on for the other headsets meanwhile.
 
 ## Announce
 

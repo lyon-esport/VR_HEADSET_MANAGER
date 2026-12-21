@@ -695,23 +695,30 @@
   // only adds to the current state: nobody leaves a call, a team or a conference. The operator's voice goes to that
   // headset alone (a call talk of this page moves to it meanwhile) and the headset is heard (a Listen for the press
   // when nothing hears it yet). On release the call talk comes back (phone call, unmuted) and that Listen ends.
-  var priv = null;    // {id, source, listen}
+  // Phone call mode: the same button is a private CALL instead (priv.call): a tap starts it, a second tap (or a
+  // tap on another headset, or a call mode change) ends it. The operator's voice follows Mute me while it lasts.
+  var priv = null;    // {id, source, listen, call}
   var privOwned = {};  // headsetId -> true: a Listen a press started, ended by privateListenEnd (a quick new press takes it over)
+  function privCallMuted() { return !!(joined && joined.muted); }
   function privateDown(target, source) {
+    if (priv && priv.call) { var same = priv.id === target.id; privateUp({ id: priv.id }, true); if (same) return; }
     if (priv) return;
     if (!participating) { toast(t('PartOff'), true); return; }
     var tg = { type: 'headset', id: target.id }, why = targetOff(tg);
     if (why) { toast(why, true); return; }
-    priv = { id: target.id, source: source, listen: false };
+    var isCall = phone() && source !== 'remote';
+    priv = { id: target.id, source: isCall ? 'pcall' : source, listen: false, call: isCall };
     var heard = (listens[target.id] && listens[target.id].want) || (joined && conferenceOf(target.id) && conference(confKeyOf(joined.target)) && targetHeadsetIds(joined.target).indexOf(target.id) >= 0);
     if (privOwned[target.id]) priv.listen = true;      // the Listen of a previous press, not ended yet: this press ends it
     else if (!heard) { priv.listen = true; privOwned[target.id] = true; toggleListen(target.id); }
-    voice.start(tg, source);
+    if (!(isCall && privCallMuted())) voice.start(tg, priv.source);
     updateDynamic();
   }
-  function privateUp(target) {
+  // force: also ends a private call (a release of the button does not, a second tap does).
+  function privateUp(target, force) {
     var p = priv;
     if (!p || p.id !== target.id) return;
+    if (p.call && !force) return;
     priv = null;
     // The call talk of this page to that same headset is not the press: it goes on (a phone call stays unmuted).
     if (talk && talk.key === targetKey({ type: 'headset', id: p.id }) && talk.source !== 'call') voice.stop();
@@ -764,6 +771,7 @@
     holdPointer = false;
     pttUp(targetOfButton(btn), 'pointer');
     if (pendingRender && !(talk && talk.source === 'pointer')) { pendingRender = false; renderAll(); }
+    if (btn.hasAttribute('data-private')) updateDynamic();   // a row button changes kind (call / hang up) once let go
   }
   document.addEventListener('pointerup', releasePointer);
   document.addEventListener('pointercancel', releasePointer);
@@ -817,7 +825,7 @@
     if (heldBtn) { var b = heldBtn; heldBtn = null; heldId = null; holdPointer = false; pttUp(targetOfButton(b), 'pointer'); }
     if (keyTarget) { var k = keyTarget; keyTarget = null; keyHeld = null; pttUp(k, 'key'); }
     if (annPending && annPending.source !== 'remote') { annPending = null; updateDynamic(); }
-    if (priv && priv.source !== 'remote') privateUp({ id: priv.id });
+    if (priv && priv.source !== 'remote') privateUp({ id: priv.id });   // a private call (phone mode) goes on
   }
   function resetHeld() {
     heldBtn = null; heldId = null; holdPointer = false; keyHeld = null; keyTarget = null;
@@ -825,13 +833,13 @@
   }
   window.addEventListener('blur', function () {
     releaseHeld();
-    if (talk && talk.source !== 'call' && talk.source !== 'remote') stopTalk();   // a remote (Stream Deck) talk keeps going: the operator is at the deck, not in this window
+    if (talk && talk.source !== 'call' && talk.source !== 'pcall' && talk.source !== 'remote') stopTalk();   // a remote (Stream Deck) talk keeps going: the operator is at the deck, not in this window
     resetHeld();
   });
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) return;
     releaseHeld();
-    if (talk && talk.source !== 'remote' && talk.source !== 'call') stopTalk();   // remote talk: guarded by remoteGuard (key up, max duration, lost link)
+    if (talk && talk.source !== 'remote' && talk.source !== 'call' && talk.source !== 'pcall') stopTalk();   // remote talk: guarded by remoteGuard (key up, max duration, lost link)
     resetHeld();
   });
   window.addEventListener('pagehide', function () {
@@ -1381,6 +1389,12 @@
   }
   // The microphone of a joined place, after a join, a mute change or a call mode change.
   function joinTalk() {
+    if (priv && priv.call) {
+      var pk = targetKey({ type: 'headset', id: priv.id }), onP = !!(talk && talk.key === pk);
+      if (privCallMuted() && onP) voice.stop();
+      else if (!privCallMuted() && !onP && (!talk || talk.source === 'call')) voice.start({ type: 'headset', id: priv.id }, 'pcall');
+      return;
+    }
     var j = joined, want = !!(j && phone() && !j.muted);
     if (want && !(talk && talk.key === j.key)) { if (!talk || talk.source === 'call') startTalk(j.target, 'call'); }
     else if (!want && talk && talk.source === 'call') stopTalk();
@@ -1450,6 +1464,7 @@
   var lastTalk = null;
   function joinTalkChanged() {
     if (lastTalk && lastTalk.target.announce && (!talk || talk !== lastTalk)) announceEnd(lastTalk.target);   // the roger beep
+    if (lastTalk && lastTalk.source === 'pcall' && !talk && priv && priv.call && !privCallMuted()) { var pid = priv.id; setTimeout(function () { privateUp({ id: pid }, true); }, 0); }
     if (lastTalk && !talk && joined && phone() && !joined.muted) {
       if (lastTalk.source === 'call' && joined.key === lastTalk.key) joined.muted = true;
       else if (lastTalk.target.announce) setTimeout(joinTalk, 0);    // the call goes on after an announcement
@@ -1564,8 +1579,11 @@
   }
   function chipHtml(h, st) {
     var nm = esc(h.name), act;
-    // Hold to talk to this headset alone, in both call modes: a private talk on top of the current call (privateDown).
-    act = '<button type="button" class="ptt icon chipbtn walkie" data-private="1" data-target-type="headset" data-target-id="' + h.id + '" aria-pressed="false" title="' + esc(t('HoldHeadset', h.name)) + '" aria-label="' + esc(t('HoldHeadset', h.name)) + '">' + window.CallMode.ICON.walkie + '</button>';
+    // Walkie-talkie: hold to talk to this headset alone. Phone call: tap to call it alone, tap again to hang up.
+    // Both are a private talk on top of the current call (privateDown).
+    var pc = phone(), onCallH = !!(priv && priv.call && priv.id === h.id);
+    var cls = !pc ? 'walkie' : onCallH ? 'hang' : 'call', tip = !pc ? t('HoldHeadset', h.name) : onCallH ? t('HangUpHeadset', h.name) : t('CallHeadset', h.name);
+    act = '<button type="button" class="ptt icon chipbtn ' + cls + '" data-private="1" data-target-type="headset" data-target-id="' + h.id + '" aria-pressed="' + onCallH + '" title="' + esc(tip) + '" aria-label="' + esc(tip) + '">' + (!pc ? window.CallMode.ICON.walkie : onCallH ? ICON_HANGUP : ICON_PHONE) + '</button>';
     return '<div class="chip" data-chip="' + h.id + '">' +
       '<span class="odot" data-odot="' + esc(toDisplayName(h.name)) + '" role="img" aria-label="' + esc(t('OnlineNo')) + '" title="' + esc(t('OnlineNo')) + '">' + ICON_WARN + '</span>' +
       '<div class="cmain"><span class="cname">' + nm + '</span><span class="csub"><span class="ctag" data-ctag="' + h.id + '"></span>' +
@@ -1606,7 +1624,7 @@
     var callType = joined ? joined.target.type : anyCall ? anyCall.type : '';
     var alone = callType === 'headset' ? (joined ? joined.target.id : anyCall.id) : 0;
     var cover = anyCall && callType !== 'headset' ? (joined ? targetHeadsetIds(joined.target) : (anyCall.ids || [])) : [];
-    var sig = [key, shown.join(','), phone(), alone, cover.join(','), participating].join('|');
+    var sig = [key, shown.join(','), phone(), alone, cover.join(','), participating, priv && priv.call ? priv.id : 0].join('|');
     var chips = $('chips');
     if ((force || chips.getAttribute('data-sig') !== sig) && !(heldBtn && chips.contains(heldBtn))) {
       var hs = shown.map(headsetById).filter(Boolean).sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
@@ -1984,7 +2002,7 @@
     var selKey = targetKey(selected);
     var ops = serverState.operators || [];
     var talkingHeadsets = {};
-    ops.forEach(function (o) { (o.headsetIds || []).forEach(function (id) { talkingHeadsets[id] = true; }); });
+    ops.forEach(function (o) { if (isMe(o)) return; (o.headsetIds || []).forEach(function (id) { talkingHeadsets[id] = true; }); });
 
     var btns = document.querySelectorAll('.ptt');
     for (var i = 0; i < btns.length; i++) {
@@ -2008,7 +2026,7 @@
       b.classList.toggle('talking', mine);
       b.classList.toggle('talking-remote', remote);
       b.classList.toggle('selected', key === selKey);
-      b.setAttribute('aria-pressed', mine ? 'true' : 'false');
+      b.setAttribute('aria-pressed', mine || (tg.private && priv && priv.call && priv.id === tg.id) ? 'true' : 'false');
       var horn = tg.announce && !mine && annPending && targetKey(annPending.target) === key;
       b.classList.toggle('horn', !!horn);
       var label = tg.announce ? t(mine ? 'AnnounceOn' : horn ? 'AnnounceHorn' : 'Announce') : t(mine ? 'HoldTalking' : 'HoldToTalk');
@@ -2603,6 +2621,7 @@
       // here = changed on this page (false: another page of this browser changed it). It never ends a call: a press
       // join becomes a real call in phone mode, a Join stays a Join in walkie-talkie.
       if (joined && phone()) joined.tail = false;
+      if (priv && priv.source !== 'remote') privateUp({ id: priv.id }, true);   // a private hold or call ends: its button changes kind
       joinTalk();                    // phone call: the microphone opens unless muted; walkie-talkie: it closes
       updateDynamic();
     });
