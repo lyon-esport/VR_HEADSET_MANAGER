@@ -62,3 +62,34 @@ export async function fetchDataUri(path: string): Promise<string | null> {
 		return null;
 	}
 }
+
+// ---- icon cache shared by every key ---------------------------------------------------------
+type UriEntry = { uri: string | null; at: number; loading?: Promise<string | null> };
+const uriCache = new Map<string, UriEntry>();
+/** A failed icon fetch is retried after this delay (one server hiccup must not hide it for good). */
+export const ICON_RETRY_MS = 30000;
+
+/** Data URI of a server icon, fetched once and cached; a failure (null) is retried after ICON_RETRY_MS. */
+export function cachedDataUri(path: string): Promise<string | null> {
+	const e = uriCache.get(path);
+	if (e?.loading) return e.loading;
+	if (e && (e.uri !== null || Date.now() - e.at < ICON_RETRY_MS)) return Promise.resolve(e.uri);
+	const loading = fetchDataUri(path).then((uri) => {
+		uriCache.set(path, { uri, at: Date.now() });
+		return uri;
+	});
+	uriCache.set(path, { uri: e?.uri ?? null, at: e?.at ?? 0, loading });
+	return loading;
+}
+
+/** Cached icon now, or undefined while it loads (onLoaded runs once it arrives). */
+export function peekDataUri(path: string, onLoaded?: () => void): string | undefined {
+	const e = uriCache.get(path);
+	if (e && !e.loading && (e.uri !== null || Date.now() - e.at < ICON_RETRY_MS)) return e.uri ?? undefined;
+	if (!e?.loading) {
+		void cachedDataUri(path).then((uri) => {
+			if (uri && onLoaded) onLoaded();
+		});
+	}
+	return e?.uri ?? undefined;
+}

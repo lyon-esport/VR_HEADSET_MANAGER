@@ -61,6 +61,9 @@ export type TalkTarget = { type: "headset" | "group" | "all"; id: number };
 /** Values read from /api/headset-settings (slow, ADB), cached per headset id. */
 export type HeadsetLevels = { soundLevel?: number; brightness?: number; at: number; raw?: any };
 
+/** Longest gap between two "change" events while the status does not move. */
+const STATUS_HEARTBEAT_MS = 5000;
+
 class Store extends EventEmitter {
 	serverOnline = false;
 	headsets: Headset[] = [];
@@ -76,6 +79,9 @@ class Store extends EventEmitter {
 	private started = false;
 	private lastHeadsetsAt = 0;
 	private statusTimer: NodeJS.Timeout | undefined;
+	/** Last status poll as text, to emit "change" only when something moved. */
+	private lastStatusSig = "";
+	private lastStatusEmitAt = 0;
 	private timerTimer: NodeJS.Timeout | undefined;
 
 	start(): void {
@@ -117,7 +123,14 @@ class Store extends EventEmitter {
 			this.serverOnline = false;
 			delay = 3000;
 		}
-		this.emit("change");
+		// Redraw every key only when the poll brought something new, or every
+		// STATUS_HEARTBEAT_MS anyway: some keys refresh their own caches when drawn.
+		const sig = `${this.serverOnline}|${this.lastHeadsetsAt}|${JSON.stringify([...this.status.values()])}`;
+		if (sig !== this.lastStatusSig || once || Date.now() - this.lastStatusEmitAt >= STATUS_HEARTBEAT_MS) {
+			this.lastStatusSig = sig;
+			this.lastStatusEmitAt = Date.now();
+			this.emit("change");
+		}
 		if (!once) this.statusTimer = setTimeout(() => void this.pollStatus(), delay);
 	}
 

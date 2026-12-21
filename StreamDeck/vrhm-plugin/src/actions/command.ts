@@ -168,7 +168,7 @@ export class CommandAction extends VrhmAction<Settings> {
 		const h = this.target(k);
 		if (h && c === "record") {
 			// short press = one picture of the stream; the hold toggles recording (longPress)
-			await this.busyRun(k, () => this.execute(k, "snapshot", h));
+			await this.busyRun(k, () => this.execute(k, "snapshot", h), true);
 			return;
 		}
 		if (!h) {
@@ -203,7 +203,7 @@ export class CommandAction extends VrhmAction<Settings> {
 			await k.action.showOk();
 			return;
 		}
-		await this.busyRun(k, () => this.execute(k, c, h));
+		await this.busyRun(k, () => this.execute(k, c, h), true);
 	}
 
 	protected override async longPress(k: KeyCtx<Settings>): Promise<void> {
@@ -213,23 +213,7 @@ export class CommandAction extends VrhmAction<Settings> {
 			await k.action.showAlert();
 			return;
 		}
-		await this.busyRun(k, () => this.execute(k, c, h));
-	}
-
-	private async busyRun(k: KeyCtx<Settings>, fn: () => Promise<boolean>): Promise<void> {
-		if (store.busy.has(k.action.id)) return;
-		store.busy.add(k.action.id);
-		void this.safeDraw(k);
-		let ok = false;
-		try {
-			ok = await fn();
-		} finally {
-			store.busy.delete(k.action.id);
-			void this.safeDraw(k);
-		}
-		if (ok) await k.action.showOk();
-		else await k.action.showAlert();
-		store.refreshSoon();
+		await this.busyRun(k, () => this.execute(k, c, h), true);
 	}
 
 	private async execute(k: KeyCtx<Settings>, c: Command, h: Headset): Promise<boolean> {

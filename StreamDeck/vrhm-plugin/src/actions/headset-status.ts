@@ -3,27 +3,15 @@
 // headset and open its config page.
 
 import { action } from "@elgato/streamdeck";
-import { fetchDataUri, get } from "../api";
+import { get, peekDataUri } from "../api";
 import { KeyCtx, PROFILES, VrhmAction, switchTo } from "../common";
 import { C, batteryText, face, headsetLook } from "../render";
 import { type HeadsetStatus, store } from "../store";
 
-// Icon of the running app, fetched once per path and inlined (null = no icon / failed).
-const icons = new Map<string, string | null>();
-const loading = new Set<string>();
-
+// Icon of the running app, fetched once per path and inlined (shared cache in api.ts).
 function appIcon(path: string | undefined): string | undefined {
 	if (!path || path === "-") return undefined;
-	if (icons.has(path)) return icons.get(path) ?? undefined;
-	if (!loading.has(path)) {
-		loading.add(path);
-		void fetchDataUri(path).then((uri) => {
-			icons.set(path, uri);
-			loading.delete(path);
-			if (uri) store.emit("change");
-		});
-	}
-	return undefined;
+	return peekDataUri(path, () => store.emit("change"));
 }
 
 type Settings = { target?: string; onPress?: "config" | "none" };
@@ -67,6 +55,7 @@ export class HeadsetStatusAction extends VrhmAction<Settings> {
 
 	protected override appeared(): void {
 		if (this.blinkTimer) return;
+		// Stopped again in disappeared() once no status key is left.
 		// One timer for every status key; redraws only while a headset is on battery
 		// (paint() skips keys whose image did not change).
 		this.blinkTimer = setInterval(() => {
@@ -78,6 +67,12 @@ export class HeadsetStatusAction extends VrhmAction<Settings> {
 				}
 			}
 		}, BLINK_MS);
+	}
+
+	protected override disappeared(): void {
+		if (this.keys.size > 0 || !this.blinkTimer) return;
+		clearInterval(this.blinkTimer);
+		this.blinkTimer = undefined;
 	}
 
 	protected override allowSelectedTarget(): boolean {
