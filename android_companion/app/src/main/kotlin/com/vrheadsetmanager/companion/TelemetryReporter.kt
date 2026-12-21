@@ -60,7 +60,7 @@ class TelemetryReporter(private val ctx: Context) {
     }
 
     private fun reload() {
-        val p = SelfAdb.dpCtx(ctx).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        val p = Prefs.of(ctx)
         reportUrl = (p.getString(PREF_REPORT_URL, "") ?: "").trim().takeIf { isValidReportUrl(it) } ?: ""
         val iv = p.getInt(PREF_REPORT_INTERVAL, 1)
         intervalSec = if (iv < 1) 1 else iv
@@ -338,7 +338,7 @@ class TelemetryReporter(private val ctx: Context) {
 
         private fun storeEpoch(e: Int) {
             try {
-                SelfAdb.dpCtx(ctx.applicationContext).getSharedPreferences(TokenConfig.PREFS, Context.MODE_PRIVATE)
+                Prefs.of(ctx, TokenConfig.PREFS)
                     .edit().putInt(PREF_TOKEN_EPOCH, e).apply()
                 Status.tokenEpoch = e
             } catch (_: Throwable) {}
@@ -372,8 +372,7 @@ class TelemetryReporter(private val ctx: Context) {
                     setRequestProperty("Content-Type", "application/json")
                     TokenConfig.token(ctx)?.let { setRequestProperty("X-VRHM-Token", it) }
                     try {
-                        val ep = SelfAdb.dpCtx(ctx.applicationContext)
-                            .getSharedPreferences(TokenConfig.PREFS, Context.MODE_PRIVATE).getInt(PREF_TOKEN_EPOCH, -1)
+                        val ep = Prefs.of(ctx, TokenConfig.PREFS).getInt(PREF_TOKEN_EPOCH, -1)
                         if (ep >= 0) setRequestProperty("X-VRHM-Token-Epoch", ep.toString())
                     } catch (_: Throwable) {}
                 }

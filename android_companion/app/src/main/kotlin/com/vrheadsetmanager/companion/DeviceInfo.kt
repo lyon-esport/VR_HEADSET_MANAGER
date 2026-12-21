@@ -40,7 +40,7 @@ object DeviceInfo {
     private val SERIAL_RE = Regex("^[A-Za-z0-9._-]{4,64}$")
 
     private fun provisionedSerial(ctx: Context?): String? = try {
-        ctx?.let { SelfAdb.dpCtx(it.applicationContext).getSharedPreferences(SERIAL_PREFS, Context.MODE_PRIVATE).getString(SERIAL_KEY, null) }
+        ctx?.let { Prefs.of(it, SERIAL_PREFS).getString(SERIAL_KEY, null) }
             ?.takeIf { SERIAL_RE.matches(it) }
     } catch (_: Exception) { null }
 
@@ -48,7 +48,7 @@ object DeviceInfo {
     fun setProvisionedSerial(ctx: Context, serial: String?): Boolean {
         val s = serial?.trim() ?: return false
         if (!SERIAL_RE.matches(s)) return false
-        SelfAdb.dpCtx(ctx.applicationContext).getSharedPreferences(SERIAL_PREFS, Context.MODE_PRIVATE)
+        Prefs.of(ctx, SERIAL_PREFS)
             .edit().putString(SERIAL_KEY, s).apply()
         return true
     }
@@ -72,8 +72,7 @@ object DeviceInfo {
     fun getInfo(context: Context): String {
         val bat = getBattery(context)
         val wifi = getWifi(context)
-        val prefs = SelfAdb.dpCtx(context.applicationContext)
-            .getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = Prefs.of(context)
         val info = mapOf(
             "serial"           to getSerial(context),
             "model"            to Build.MODEL,

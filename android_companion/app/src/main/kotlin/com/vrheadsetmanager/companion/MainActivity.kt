@@ -84,7 +84,7 @@ class MainActivity : Activity() {
         tvStatus.text = "HTTP :${CompanionService.HTTP_PORT}  ·  UDP :${CompanionService.UDP_PORT}"
 
         // master on/off is stored in device-protected prefs so the boot path reads the same value
-        val prefs = SelfAdb.dpCtx(this).getSharedPreferences(BootReceiver.PREFS_NAME, MODE_PRIVATE)
+        val prefs = Prefs.of(this)
         switchAutoAdb.isChecked = prefs.getBoolean(BootReceiver.PREF_AUTO_ADB, true)
         switchAutoAdb.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean(BootReceiver.PREF_AUTO_ADB, checked).apply(); OnDeviceWatchdog.syncAsync(this)
@@ -236,7 +236,7 @@ class MainActivity : Activity() {
         btnEnableAdb.setBackgroundResource(if (adbOn) R.drawable.sp_btn_off else R.drawable.sp_btn_ok)
 
         // VRHM server: the report URL it was attached with, and whether reports still get through.
-        val rUrl = SelfAdb.dpCtx(this).getSharedPreferences(BootReceiver.PREFS_NAME, MODE_PRIVATE)
+        val rUrl = Prefs.of(this)
             .getString(TelemetryReporter.PREF_REPORT_URL, "") ?: ""
         val hostPort = serverHostPort(rUrl)
         val lastOk = TelemetryReporter.Status.lastPushOk

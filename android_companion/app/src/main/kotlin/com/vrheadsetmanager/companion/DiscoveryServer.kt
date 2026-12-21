@@ -66,8 +66,7 @@ class DiscoveryServer(private val context: Context, private val port: Int) {
             val json = JsonParser.parseString(message).asJsonObject
             if (json.get("type")?.asString != "VRHM_DISCOVER") return
 
-            val prefs = SelfAdb.dpCtx(context.applicationContext)
-                .getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = Prefs.of(context)
             val autoAdb = prefs.getBoolean(BootReceiver.PREF_AUTO_ADB, true)
             val adbEnabled = Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
 

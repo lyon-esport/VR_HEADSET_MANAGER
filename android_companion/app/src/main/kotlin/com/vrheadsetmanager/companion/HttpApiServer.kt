@@ -104,7 +104,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         m["voiceEnabled"] = VoiceManager.isEnabled(context)
         m["watchdog"] = OnDeviceWatchdog.status()
         m["tokenSet"] = TokenConfig.hasToken(context)
-        val tp = SelfAdb.dpCtx(context).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        val tp = Prefs.of(context)
         val rUrl = tp.getString(TelemetryReporter.PREF_REPORT_URL, "") ?: ""
         m["reportUrl"] = rUrl
         m["reporting"] = rUrl.isNotBlank()
@@ -114,10 +114,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         ProbeEngine.status().let { m["shell"] = it["shell"]; m["probes"] = it["probes"]; m["probeCatalog"] = it["probeCatalog"] }
         val cap = LinkedHashMap<String, Any?>(
             TelemetryCollector.liveCapabilities(5) ?: linkedMapOf<String, Any?>(
-                "family" to (if (AdbBootManager.isPico()) "pico" else {
-                    val s = ((android.os.Build.MANUFACTURER ?: "") + " " + (android.os.Build.BRAND ?: "")).lowercase()
-                    if (s.contains("oculus") || s.contains("meta")) "meta" else "other"
-                }),
+                "family" to DeviceFamily.current,
                 "brand" to android.os.Build.MANUFACTURER, "model" to android.os.Build.MODEL,
                 "appVersion" to BuildConfig.VERSION_NAME, "versionCode" to BuildConfig.VERSION_CODE,
                 "hasTls" to !AdbBootManager.isPico(), "canSelfAdb" to !AdbBootManager.isPico(),
@@ -164,7 +161,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
     private fun serveAdbBoot(session: IHTTPSession): Response {
         return try {
             val en = bodyObj(session).get("enabled")!!.asBoolean
-            SelfAdb.dpCtx(context).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            Prefs.of(context)
                 .edit().putBoolean(BootReceiver.PREF_AUTO_ADB, en).apply()
             OnDeviceWatchdog.syncAsync(context)
             if (en) AdbBootManager.applyAsync(context)
@@ -274,7 +271,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
     // Open endpoint: alive + version + the host:port of the VRHM server it reports to (no path, no
     // token), so another VRHM server can say WHICH server owns this companion.
     private fun serveHealth(): Response {
-        val rUrl = SelfAdb.dpCtx(context).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        val rUrl = Prefs.of(context)
             .getString(TelemetryReporter.PREF_REPORT_URL, "") ?: ""
         val reportHost = try {
             val u = android.net.Uri.parse(rUrl)
@@ -288,8 +285,14 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
     private fun serveInfo() =
         newFixedLengthResponse(Response.Status.OK, "application/json", DeviceInfo.getInfo(context))
 
-    private fun serveApps() =
-        newFixedLengthResponse(Response.Status.OK, "application/json", DeviceInfo.getInstalledApps(context))
+    // User apps: the live collector's list (kept current by the package broadcasts) when it runs,
+    // else a fresh scan. Same JSON either way: [{"package":..,"name":..}].
+    private fun serveApps(): Response {
+        val live = TelemetryCollector.liveApps()
+        val json = if (live.isNullOrEmpty()) DeviceInfo.getInstalledApps(context)
+            else gson.toJson(live.map { (pkg, a) -> mapOf("package" to pkg, "name" to a.label) })
+        return newFixedLengthResponse(Response.Status.OK, "application/json", json)
+    }
 
     private fun serveAdbEnable(session: IHTTPSession): Response {
         val body = readBody(session)
@@ -310,7 +313,7 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         return try {
             val json = JsonParser.parseString(body).asJsonObject
             // device-protected prefs: the boot path (BootReceiver / AdbBootManager) reads it there
-            val prefs = SelfAdb.dpCtx(context).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = Prefs.of(context)
 
             if (json.has("auto_adb_wifi")) {
                 prefs.edit().putBoolean(BootReceiver.PREF_AUTO_ADB, json["auto_adb_wifi"].asBoolean).apply(); OnDeviceWatchdog.syncAsync(context)

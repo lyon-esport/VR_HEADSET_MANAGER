@@ -8,7 +8,7 @@ object TokenConfig {
     private const val KEY = "token"
 
     private fun prefs(ctx: Context) =
-        SelfAdb.dpCtx(ctx.applicationContext).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        Prefs.of(ctx, PREFS)
 
     fun token(ctx: Context): String? = prefs(ctx).getString(KEY, null)?.takeIf { it.isNotBlank() }
     /** Stores the token; refuses a blank/whitespace one (would leave the API unprotected). */
