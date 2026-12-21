@@ -295,7 +295,13 @@ function Update-VrhmCompanion {
         ) -join "`n"
         $out = Invoke-AdbCmd -Device $Device -Command $script -ShellScript -adb $adb -TimeoutSeconds 30 -SilentOnFail
         $res.Ok = ($out -ne $false) -and [bool](@($out) -match 'UPDATE_DONE')
-        if (-not $res.Ok) { $res.Error = 'installed, but the app was not restarted' }
+        if ($res.Ok) {
+            # The start broadcast of the script can be lost while Android replaces the old process: retry it.
+            $svc = Wait-CompanionServiceStarted -Device $Device -adb $adb
+            if ($svc.Retries -gt 0) { Write-Log ("Companion on {0}: background service started after {1} more start(s), running: {2}" -f $Device.DeviceId, $svc.Retries, $svc.Ok) -Level INFO }
+            if (-not $svc.Ok) { $res.Ok = $false; $res.Error = 'installed, but its background service did not start' }
+        }
+        if (-not $res.Ok -and -not $res.Error) { $res.Error = 'installed, but the app was not restarted' }
     } catch { $res.Error = $_.Exception.Message }
     finally { Exit-CompanionInstallLock -Token $lock }
     return $res

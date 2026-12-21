@@ -324,6 +324,7 @@ $script:fakeBrand = 'Oculus'
 function Invoke-AdbCmd {
     param($Device, [string]$Command, [switch]$ShellScript, [string]$adb, [int]$TimeoutSeconds = 0, [switch]$SilentOnFail)
     [void]$script:adbCalls.Add($Command)
+    if ($Command -like 'dumpsys activity services *') { return @('  * ServiceRecord{1 u0 com.vrheadsetmanager.companion/.CompanionService}') }
     if ($script:failAdb -and $Command -match $script:failAdb) { return $false }
     if ($Command -like 'install *') { return @('Performing Streamed Install', 'Success') }
     if ($Command -like 'settings get secure enabled_accessibility_services') { return @('null') }
@@ -455,6 +456,7 @@ function Get-CompanionOwnership { param([string]$IP) return @{ State = $script:d
 function Invoke-AdbCmd {
     param($Device, [string]$Command, [switch]$ShellScript, [string]$adb, [int]$TimeoutSeconds = 0, [switch]$SilentOnFail)
     [void]$script:adbCalls.Add($Command)
+    if ($Command -like 'dumpsys activity services *') { return @('  * ServiceRecord{1 u0 com.vrheadsetmanager.companion/.CompanionService}') }
     if ($Command -match 'VRHM_SERIAL') {
         $o = @("VRHM_SERIAL=$($script:dev.Serial)", 'VRHM_BOOT=1', 'package:android')
         if ($script:dev.Code) { $o += "package:$($global:CompanionPackageName)", "versionCode=$($script:dev.Code) minSdk=29", 'versionName=1.x' }
@@ -593,6 +595,25 @@ foreach ($case in @(@{ Stale = 2; Interval = 1; Want = 6 }, @{ Stale = 4; Interv
     Assert-Case ("config: stale {0} s with interval {1} s -> {2} s" -f $case.Stale, $case.Interval, $case.Want) ($global:Companion_telemetry_stale_sec -eq $case.Want) ("got {0}" -f $global:Companion_telemetry_stale_sec)
 }
 Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------------ service start retry after an install
+$script:svcUpAt = 0; $script:svcProbes = 0; $script:svcStarts = 0
+$probe = { $script:svcProbes++; return ($script:svcUpAt -gt 0 -and $script:svcStarts -ge $script:svcUpAt) }
+$start = { $script:svcStarts++ }
+$script:svcUpAt = 0; $script:svcStarts = 0; $script:svcUpAt = -1
+$r = Wait-CompanionServiceStarted -Device 'x' -DelaysSec @(0, 0, 0) -Probe { $true } -Start $start
+Assert-Case 'service start: already running -> no retry' ($r.Ok -and $r.Retries -eq 0 -and $script:svcStarts -eq 0) ("ok={0} retries={1}" -f $r.Ok, $r.Retries)
+$script:svcUpAt = 1; $script:svcStarts = 0
+$r = Wait-CompanionServiceStarted -Device 'x' -DelaysSec @(0, 0, 0) -Probe $probe -Start $start
+Assert-Case 'service start: lost first start -> one retry, running' ($r.Ok -and $r.Retries -eq 1) ("ok={0} retries={1}" -f $r.Ok, $r.Retries)
+$script:svcUpAt = 2; $script:svcStarts = 0
+$r = Wait-CompanionServiceStarted -Device 'x' -DelaysSec @(0, 0, 0) -Probe $probe -Start $start
+Assert-Case 'service start: up after the second retry' ($r.Ok -and $r.Retries -eq 2) ("ok={0} retries={1}" -f $r.Ok, $r.Retries)
+$script:svcUpAt = 99; $script:svcStarts = 0
+$r = Wait-CompanionServiceStarted -Device 'x' -DelaysSec @(0, 0, 0) -Probe $probe -Start $start
+Assert-Case 'service start: never up -> 3 retries, not ok' ((-not $r.Ok) -and $r.Retries -eq 3) ("ok={0} retries={1}" -f $r.Ok, $r.Retries)
+$r = Wait-CompanionServiceStarted -Device 'x' -DelaysSec @(0) -Probe { throw 'adb gone' } -Start $start
+Assert-Case 'service start: probe throws -> not ok, no throw' (-not $r.Ok)
 
 Write-Host ''
 Write-Host ("{0} case(s), {1} failed" -f $script:count, $script:fails)

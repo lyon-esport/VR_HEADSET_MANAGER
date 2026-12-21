@@ -745,6 +745,47 @@ function Get-VrhmAdbKeyFingerprint {
 }
 
 
+# After an install or update, makes sure the Companion background service runs: right after "install -r" Android
+# may still be tearing the old process down, and the start broadcast sent then is lost (seen on a Pico 4 Ultra,
+# 2026-12-21: its service stayed down until a second start a few seconds later). Checks the service over adb
+# (-Probe), and while it is down waits (-DelaysSec, default 3, 6, 12 s) and sends the start command again
+# (-Start), up to one retry per delay. -Probe / -Start are scriptblocks for the tests; by default they use
+# dumpsys and Invoke-CompanionCmd 'start'. Returns @{Ok;Retries}. Never throws.
+# Example: $r = Wait-CompanionServiceStarted -Device $d
+function Wait-CompanionServiceStarted {
+    param(
+        $Device,
+        [string]$adb = $global:adbPath,
+        [int[]]$DelaysSec = @(3, 6, 12),
+        [scriptblock]$Probe = $null,
+        [scriptblock]$Start = $null
+    )
+    $pkg = [string]$global:CompanionPackageName
+    if (-not $Probe) {
+        $Probe = {
+            if ($pkg -notmatch '^[A-Za-z0-9._]+$') { return $false }
+            $o = Invoke-AdbCmd -Device $Device -Command ("dumpsys activity services {0}/.CompanionService" -f $pkg) -ShellScript -adb $adb -TimeoutSeconds 10 -SilentOnFail
+            return ($o -ne $false) -and [bool](@($o) -match 'ServiceRecord')
+        }.GetNewClosure()
+    }
+    if (-not $Start) { $Start = { [void](Invoke-CompanionCmd -Device $Device -Cmd 'start' -adb $adb) }.GetNewClosure() }
+    $retries = 0
+    try {
+        foreach ($d in $DelaysSec) {
+            if (& $Probe) { return @{ Ok = $true; Retries = $retries } }
+            if ($d -gt 0) { Start-Sleep -Seconds $d }
+            if (& $Probe) { return @{ Ok = $true; Retries = $retries } }
+            $retries++
+            & $Start
+        }
+        Start-Sleep -Seconds 2
+        return @{ Ok = [bool](& $Probe); Retries = $retries }
+    } catch {
+        return @{ Ok = $false; Retries = $retries }
+    }
+}
+
+
 function Invoke-CompanionCmd {
     <#
     .SYNOPSIS
@@ -1265,6 +1306,9 @@ function Install-VrhmCompanion {
             & $addStep 'start' ($r -ne $false) $(if ($r -ne $false) { 'started' } else { 'am start failed' })
         } catch { & $addStep 'start' $false $_.Exception.Message }
     }
+    # A start sent while Android still replaces the old process can be lost: check the service, start it again.
+    $svc = Wait-CompanionServiceStarted -Device $Device -adb $adb
+    if ($svc.Retries -gt 0) { & $addStep 'service' $svc.Ok $(if ($svc.Ok) { ('running after {0} more start(s)' -f $svc.Retries) } else { 'not running' }) }
 
     # h. CLASSIC: open tcpip now (usable without waiting for a reboot). tcpip drops USB for seconds,
     # so it is only fired on a USB target.
