@@ -28,7 +28,11 @@
         - /status refuses a wrong token (401), /health stays open;
         - UDP discovery (Invoke-CompanionDiscovery in the target modules) finds the serial at the
           registry address;
-        - the sandbox sees the companion as 'foreign' (it holds another server's token).
+        - the sandbox sees the companion as 'foreign' (it holds another server's token), or has
+          already taken it over through its token-drift self-heal (the sandbox listens on the dev
+          port and has the dev database epoch); the companion is then handed back at the end.
+      The original owner (token, report address, settings) is recorded before the headset is added
+      to the sandbox registry, so the hand-back works in both cases.
       -AllowDestructive: the sandbox BORROWS the companion, then hands it back:
         - the original owner is recorded first: its token (VRHM_TEST_COMPANION_TOKEN, else the DEV
           database token, checked with GET /status), report address, keep-awake, auto-approve and
@@ -192,6 +196,31 @@ function Get-Nrt83VersionState {
     return 'ok'
 }
 
+function Get-Nrt83Original {
+    # The companion's current owner: token (VRHM_TEST_COMPANION_TOKEN, else the DEV database one),
+    # report address and settings, read with GET /status. Restorable = false when no token works.
+    param([Parameter(Mandatory = $true)][string]$Ip)
+    $cands = @()
+    if ($env:VRHM_TEST_COMPANION_TOKEN) { $cands += [string]$env:VRHM_TEST_COMPANION_TOKEN }
+    $devTok = Get-Nrt83KvValue -Key 'companion_token' -Root $devRoot
+    if ($devTok -and $devTok.token) { $cands += [string]$devTok.token }
+    $orig = [PSCustomObject]@{ Restorable = $false; Reason = ''; Token = ''; ReportUrl = ''; KeepAwake = $true; AutoApprove = $false; BootMode = ''; ClassicPort = 0 }
+    foreach ($t in $cands) {
+        $s = Invoke-Nrt83Companion -Ip $Ip -Path '/status' -Token $t
+        if ($s.Code -eq 200 -and $s.Json) {
+            $orig.Restorable = $true; $orig.Token = $t
+            $orig.ReportUrl = [string]$s.Json.reportUrl
+            if ($s.Json.keepAwake -and $null -ne $s.Json.keepAwake.enabled) { $orig.KeepAwake = [bool]$s.Json.keepAwake.enabled }
+            $orig.AutoApprove = [bool]$s.Json.autoApprove
+            $orig.BootMode = [string]$s.Json.bootMode
+            if ($s.Json.classicPort) { $orig.ClassicPort = [int]$s.Json.classicPort }
+            break
+        }
+    }
+    if (-not $orig.Restorable) { $orig.Reason = 'the companion token of its current server is unknown (not the DEV database one): set VRHM_TEST_COMPANION_TOKEN to borrow it safely' }
+    return $orig
+}
+
 function Resolve-Nrt83Headset {
     # Picks the hardware headset once per run; every hardware test SKIPs with the same reason when none.
     if ($script:Nrt83Hw) { return $script:Nrt83Hw }
@@ -210,6 +239,10 @@ function Resolve-Nrt83Headset {
     if (-not $row.ReachTarget) { $script:Nrt83HwReason = ("headset {0} has no verified ADB link" -f $row.Name); Skip-Test $script:Nrt83HwReason }
     $h = Invoke-Nrt83Companion -Ip ([string]$row.IPAddress) -Path '/health'
     if ($h.Code -ne 200) { $script:Nrt83HwReason = ("the companion app does not answer on {0} ({1}:8765): not installed or not running" -f $row.Name, $row.IPAddress); Skip-Test $script:Nrt83HwReason }
+    # Record the original owner BEFORE the sandbox knows the headset: once it is registered, the
+    # companion's own pushes (same port as dev) are rejected and the sandbox's token-drift self-heal
+    # (same database epoch, copied from dev) re-sends the sandbox token over ADB within seconds.
+    if (-not $script:Nrt83Orig) { $script:Nrt83Orig = Get-Nrt83Original -Ip ([string]$row.IPAddress) }
     $sb = Get-NrtSandboxHeadset -Name ([string]$row.Name)
     if (-not $sb) { Add-NrtSandboxHeadset -Headset $row | Out-Null; $sb = Get-NrtSandboxHeadset -Name ([string]$row.Name) }
     if (-not $sb) { $script:Nrt83HwReason = ("headset {0} could not be added to the sandbox registry" -f $row.Name); Skip-Test $script:Nrt83HwReason }
@@ -495,7 +528,16 @@ Invoke-RegressionTest -Name 'Headset: the sandbox (its own token) sees the compa
     Assert-True ($r.Ok -and [bool]$r.Json.ok) 'adb tools status answers'
     $comp = @($r.Json.apps) | Where-Object { $_.key -eq 'companion' } | Select-Object -First 1
     Assert-True ($comp -and [bool]$comp.installed) 'the companion is reported installed over ADB'
-    Assert-Equal 'foreign' ([string]$r.Json.owner.state) 'another server token -> foreign (401 on /status)'
+    $state = [string]$r.Json.owner.state
+    $heal = Get-Nrt83KvValue -Key ("companion_auth_fail_{0}" -f $script:Nrt83HwId)
+    if ($state -eq 'ours' -and $heal -and $heal.healedAt) {
+        # Its pushes were rejected by the sandbox, which re-sent its own token over ADB (same
+        # database epoch): intended behaviour. From now on the companion must be handed back.
+        $script:Nrt83Borrowed = $true
+        Add-TestEvidence ("taken over by the sandbox token-drift self-heal at {0} (same database epoch)" -f $heal.healedAt)
+        return
+    }
+    Assert-Equal 'foreign' $state 'another server token -> foreign (401 on /status)'
 }
 
 # ---------------------------------------------------------------------------
@@ -504,27 +546,9 @@ Invoke-RegressionTest -Name 'Headset: the sandbox (its own token) sees the compa
 
 Invoke-RegressionTest -Name 'Headset: original owner of the companion recorded (token, report address, settings)' -Test {
     if (-not $global:TestRun.AllowDestructive) { Skip-Test 'borrows the companion from its server and hands it back: needs -AllowDestructive' }
-    $hw = Resolve-Nrt83Headset
-    $ip = [string]$hw.IPAddress
-    $cands = @()
-    if ($env:VRHM_TEST_COMPANION_TOKEN) { $cands += [string]$env:VRHM_TEST_COMPANION_TOKEN }
-    $devTok = Get-Nrt83KvValue -Key 'companion_token' -Root $devRoot
-    if ($devTok -and $devTok.token) { $cands += [string]$devTok.token }
-    $orig = [PSCustomObject]@{ Restorable = $false; Reason = ''; Token = ''; ReportUrl = ''; KeepAwake = $true; AutoApprove = $false; BootMode = ''; ClassicPort = 0 }
-    foreach ($t in $cands) {
-        $s = Invoke-Nrt83Companion -Ip $ip -Path '/status' -Token $t
-        if ($s.Code -eq 200 -and $s.Json) {
-            $orig.Restorable = $true; $orig.Token = $t
-            $orig.ReportUrl = [string]$s.Json.reportUrl
-            if ($s.Json.keepAwake -and $null -ne $s.Json.keepAwake.enabled) { $orig.KeepAwake = [bool]$s.Json.keepAwake.enabled }
-            $orig.AutoApprove = [bool]$s.Json.autoApprove
-            $orig.BootMode = [string]$s.Json.bootMode
-            if ($s.Json.classicPort) { $orig.ClassicPort = [int]$s.Json.classicPort }
-            break
-        }
-    }
-    if (-not $orig.Restorable) { $orig.Reason = 'the companion token of its current server is unknown (not the DEV database one): set VRHM_TEST_COMPANION_TOKEN to borrow it safely' }
-    $script:Nrt83Orig = $orig
+    $null = Resolve-Nrt83Headset
+    $orig = $script:Nrt83Orig
+    Assert-NotNull $orig 'owner recorded before the headset was added to the sandbox'
     Add-TestEvidence ("restorable={0} reportUrl={1} keepAwake={2} autoApprove={3} bootMode={4}:{5}" -f $orig.Restorable, $orig.ReportUrl, $orig.KeepAwake, $orig.AutoApprove, $orig.BootMode, $orig.ClassicPort)
     if (-not $orig.Restorable) { Skip-Test $orig.Reason }
 }
@@ -732,6 +756,7 @@ Invoke-RegressionTest -Name 'Headset: server IP change - a companion reporting t
 
 Invoke-RegressionTest -Name 'Headset: companion handed back to its original server' -Test {
     if (-not $script:Nrt83Borrowed) { Skip-Test 'the companion was not borrowed in this run' }
+    Assert-True ($script:Nrt83Orig -and $script:Nrt83Orig.Restorable) 'original owner token known (else re-attach the headset from its own server)'
     $hw = $script:Nrt83Hw
     $ip = [string]$hw.IPAddress
     $o = $script:Nrt83Orig
