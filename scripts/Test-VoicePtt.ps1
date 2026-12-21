@@ -155,18 +155,26 @@ $script:freshIds = @(1, 2)
 $r = Start-VoicePtt -Operator 'sounds' -TargetType all -NoChime -Exclusive -ConnectedOnly
 $b = $script:calls[0].Body
 Assert-Case 'announce sound: exclusive (heard with the announcement voice), no chime, not an announcement' ($r.Ok -and $b.exclusive -and -not $b.chime -and -not @((Get-VoiceState).Operators | Where-Object { $_.Announce }).Count)
+Assert-Case 'announce sound: a plain sound hushes no microphone' (@(Get-VoiceHushedHeadsetIds -Operators @((Get-VoiceState).Operators)).Count -eq 0)
+[void](Stop-VoicePtt -Operator 'sounds')
+Reset-Fakes
+$script:freshIds = @(1, 2)
+$r = Start-VoicePtt -Operator 'sounds' -TargetType all -NoChime -Hush -ConnectedOnly
+Assert-Case 'announce sound (start / roger end): hushes the microphones of its headsets and pauses their conference' ((@(Get-VoiceHushedHeadsetIds -Operators @((Get-VoiceState).Operators)) -join ',') -eq '1,2' -and (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2))
 [void](Stop-VoicePtt -Operator 'sounds')
 Reset-Fakes
 $script:freshIds = @(1, 2)
 $r = Start-VoicePtt -Operator 'manu' -TargetType all -Announce
 $b = $script:calls[0].Body
 Assert-Case 'announce: shown in the state' ([bool]@((Get-VoiceState).Operators)[0].Announce)
+Assert-Case 'announce: hushes the microphones of its targets only' ((@(Get-VoiceHushedHeadsetIds -Operators @((Get-VoiceState).Operators)) -join ',') -eq (@((Get-VoiceState).Operators)[0].HeadsetIds -join ',') -and @(Get-VoiceHushedHeadsetIds -Operators @([PSCustomObject]@{ HeadsetIds = @(5); Announce = $false; Hush = $false })).Count -eq 0)
 $ops = (Get-VoiceStateData).operators
 Assert-Case 'announce: silences the conferences it reaches, not the others' ((Test-VoiceAnnouncement -Operators $ops -HeadsetIds 2) -and -not (Test-VoiceAnnouncement -Operators $ops -HeadsetIds 77) -and -not (Test-VoiceAnnouncement))
 [void](Stop-VoicePtt -Operator 'manu')
 Assert-Case 'announce: over at the release' (-not (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2))
+Assert-Case 'announce: microphones heard again at the release' (@(Get-VoiceHushedHeadsetIds -Operators @((Get-VoiceState).Operators)).Count -eq 0)
 [void](Start-VoicePtt -Operator 'manu' -TargetType all)
-Assert-Case 'announce: a normal talk is not one' (-not $script:calls[$script:calls.Count - 1].Body.exclusive -and -not (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2))
+Assert-Case 'announce: a normal talk is not one' (-not $script:calls[$script:calls.Count - 1].Body.exclusive -and -not (Test-VoiceAnnouncement -Operators (Get-VoiceStateData).operators -HeadsetIds 2) -and @(Get-VoiceHushedHeadsetIds -Operators @((Get-VoiceState).Operators)).Count -eq 0)
 [void](Stop-VoicePtt -Operator 'manu')
 [void](Send-VoiceRemotePtt -Operator 'manu' -Action down -HoldId 'announce-1' -TargetType all -Announce)
 Assert-Case 'announce: the Stream Deck key reaches the Talk page as an announcement' ([bool]@((Get-VoiceRemotePtt -Operator 'manu').Commands)[0].Announce)
@@ -617,7 +625,9 @@ if ((Test-Path -LiteralPath $talkHtmlPath) -and (Test-Path -LiteralPath $talkJsP
     Assert-Case 'talk page: the microphone is closed when a talk ends and never gets automatic gain' ($talkJs -match '(?s)function endLocal\(\).*?micClose\(\)' -and $talkJs.Contains('autoGainControl: false') -and $talkJs.Contains('stopStream(mic.stream)'))
     Assert-Case 'talk page: a held talk button keeps talking when the finger slides off it (no touch pan, pointer capture)' ($talkHtml -match '\.ptt \{ touch-action: none;' -and $talkJs.Contains('btn.setPointerCapture(e.pointerId)') -and -not $talkJs.Contains("addEventListener('pointerleave'"))
     Assert-Case 'talk page: the voice goes through the loop guard' ($talkJs.Contains("'voice-guard'") -and $talkHtml -match '(?s)voice_client\.js.*vrhm_talk\.js')
-    Assert-Case 'talk page: the Listen of a headset row press ends with the press, also after a quick new press' ($talkJs -match '(?s)function privateDown\(.*?privOwned\[target\.id\]' -and $talkJs -match '(?s)function privateListenEnd\(.*?if \(!privOwned\[id\] \|\| \(priv && priv\.id === id\)\) return;.*?delete privOwned\[id\];\s+toggleListen\(id\);')
+    Assert-Case 'talk page: the Listen of a headset row press ends with the press, also after a quick new press' ($talkJs -match '(?s)function privateDown\(.*?privOwned\[target\.id\]' -and $talkJs -match '(?s)function privateListenEnd\(.*?if \(!privOwned\[id\] \|\| \(priv && priv\.id === id\)\) return;.*?delete privOwned\[id\];\s+listenStop\(id\);' -and $talkJs -match '(?s)function listenStop\(hid\) \{\s+listenStopLocal\(hid\);\s+api\(''POST'', ''/api/voice/listen'', \{ headsetId: hid, on: false, ifUnused: true \}')
+    Assert-Case 'talk page: a key or a lost focus releases a row press and an announcement still chiming like a button release' ($talkJs -match '(?s)function releaseHeld\(\).*?pttUp\(k, ''key''\).*?annPending = null.*?privateUp\(' -and $talkJs -match "(?s)addEventListener\('blur', function \(\) \{\s+releaseHeld\(\);" -and $talkJs.Contains('if (tg) pttUp(tg, ''key'');'))
+    Assert-Case 'talk page: a Stream Deck announcement keeps its lease while the sound plays' ($talkJs.Contains('if (remoteHeld() || remotePending()) {') -and $talkJs.Contains('var mine = (remoteHeld() || remotePending()) && cmd.holdId === remote.holdId;'))
     Assert-Case 'talk page: no hardcoded port or CDN' ($talkJs -notmatch ':(8889|8554|8888)\b' -and ($talkJs + $talkHtml) -notmatch 'https?://(cdn|unpkg|cdnjs|fonts\.)')
     Assert-Case 'talk page: uses the Voice API routes it needs' (@('/api/voice/ptt/start', '/api/voice/ptt/stop', '/api/voice/stop-all', '/api/voice/listen', '/api/voice/state', '/api/voice/config', '/api/voice/groups', '/api/voice/groups/member', '/api/voice/groups/delete') | Where-Object { $talkJs.Contains("'$_") } | Measure-Object | ForEach-Object { $_.Count -eq 9 })
 }

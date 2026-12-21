@@ -1,5 +1,5 @@
 /*
- * voice_guard.js - keeps a voice loop from squealing (see docs/voice-ptt.md, Audio loop protection).
+ * voice_guard.js - keeps a voice loop from squealing (see docs/talk-technical.md, Audio loop protection).
  *
  * Operator microphone -> headset speaker -> operator microphone is a loop the browser echo canceller
  * cannot see: it only knows what the PC itself plays. The same holds for Listen (headset microphone ->

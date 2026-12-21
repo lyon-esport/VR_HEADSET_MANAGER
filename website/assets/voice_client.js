@@ -1,6 +1,6 @@
 /*
  * voice_client.js - the operator side of push to talk, shared by the Talk page (vrhm_talk.js) and the
- * talk button of the capture pages (ptt_button.js). See docs/voice-ptt.md.
+ * talk button of the capture pages (ptt_button.js). See docs/talk-technical.md.
  *
  * - The microphone is open only while the operator talks (or tests it): opened on press, closed on release,
  *   so the browser microphone indicator is on only then.
@@ -167,15 +167,31 @@
     }).catch(function () { guardReady = null; return null; });
   }
 
+  // Headsets under an announcement (hushedIds of GET /api/voice/state): their microphone is played silent here until
+  // the announcement and its end sound are over. setHush(ids) is fed by whatever page reads the voice state.
+  var hush = {}, hushPlayers = [];
+  function setHush(ids) {
+    var n = {}, changed = false;
+    (ids || []).forEach(function (i) { n[String(i)] = true; });
+    Object.keys(n).concat(Object.keys(hush)).forEach(function (k) { if (!!n[k] !== !!hush[k]) changed = true; });
+    hush = n;
+    if (changed) hushPlayers.forEach(function (p) { p(); });
+    return changed;
+  }
+  function hushed(id) { return id != null && !!hush[String(id)]; }
+
   // Plays a headset microphone (WHEP path micPath) with the voice of the operator taken out of it. Used by the talk
   // button of the capture pages; the Talk page has its own, for many headsets at once.
   // opt: {cfg() (GET /api/voice/config answer), reference() -> Promise of the node the operator voice comes out of,
-  // gain (optional, 1 = as received: the headset mic level of the Talk page sliders)}.
+  // gain (optional, 1 = as received: the headset mic level of the Talk page sliders), headsetId (optional: silent while
+  // this headset is under an announcement, see setHush)}.
   // Returns {level() (0..1), playing(), setGain(g), close()}. A path that is not published yet is tried again until close().
   // Example: var a = VoiceClient.playMic('mic/q3_blue', {cfg: cfg, reference: voice.output}); ... a.close();
   function playMic(micPath, opt) {
     var ctx = ensureAudioCtx(), base = webrtcBase(opt.cfg(), 'whep'), open = true, pc = null, loc = '', timer = 0, nodes = [], meter = null, buf = null, audio = null, outGain = null;
     var gainWanted = (opt.gain != null && isFinite(opt.gain)) ? Math.max(0, opt.gain) : 1;
+    function applyGain() { if (outGain) outGain.gain.value = hushed(opt.headsetId) ? 0 : gainWanted; }
+    hushPlayers.push(applyGain);
     function drop() {
       clearTimeout(timer); deleteSession(loc); loc = '';
       if (pc) { pc.ontrack = pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} pc = null; }
@@ -201,7 +217,7 @@
           if (g[0]) { g[2].connect(tap); tap.connect(g[0], 0, 1); last.connect(g[0]); last = g[0]; nodes.push(g[0]); }
           last.connect(meter);
           if (g[1]) { last.connect(g[1]); last = g[1]; nodes.push(g[1]); }
-          outGain = ctx.createGain(); outGain.gain.value = gainWanted; nodes.push(outGain);
+          outGain = ctx.createGain(); applyGain(); nodes.push(outGain);
           last.connect(outGain); last = outGain;
           last.connect(ctx.destination);
           if (played()) last.connect(played());
@@ -225,8 +241,8 @@
         return Math.max(0, Math.min(1, (10 * Math.log10(s / buf.length + 1e-10) + 60) / 60));
       },
       playing: function () { return !!meter; },
-      setGain: function (g) { gainWanted = Math.max(0, Number(g) || 0); if (outGain) outGain.gain.value = gainWanted; },
-      close: function () { open = false; end(); drop(); }
+      setGain: function (g) { gainWanted = Math.max(0, Number(g) || 0); applyGain(); },
+      close: function () { open = false; end(); drop(); var i = hushPlayers.indexOf(applyGain); if (i >= 0) hushPlayers.splice(i, 1); }
     };
   }
 
@@ -693,7 +709,7 @@
 
   window.VoiceClient = {
     create: create, api: api, operatorPath: operatorPath, claimName: claimName, storedName: storedName, targetKey: targetKey,
-    micAvailable: micAvailable, ensureAudioCtx: ensureAudioCtx, createGuard: createGuard, played: played, listenGuardOptions: listenGuardOptions, playMic: playMic, heardInfo: heardInfo,
+    micAvailable: micAvailable, ensureAudioCtx: ensureAudioCtx, createGuard: createGuard, played: played, listenGuardOptions: listenGuardOptions, playMic: playMic, setHush: setHush, hushed: hushed, heardInfo: heardInfo,
     signal: signal, deleteSession: deleteSession, webrtcBase: webrtcBase, lsGet: lsGet, lsSet: lsSet
   };
 }());

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 330" font-family="Segoe UI, Arial, sans-serif" font-size="13">
+  <rect width="820" height="330" fill="#ffffff"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#444"/></marker></defs>
+  <g stroke-width="1.5">
+    <rect x="15" y="30" width="170" height="110" rx="10" fill="#eef3fb" stroke="#3b6fd8"/>
+    <rect x="250" y="30" width="150" height="70" rx="10" fill="#fff6e5" stroke="#d48806"/>
+    <rect x="250" y="130" width="150" height="70" rx="10" fill="#fff6e5" stroke="#d48806"/>
+    <rect x="460" y="70" width="150" height="90" rx="10" fill="#f3eefc" stroke="#7c3aed"/>
+    <rect x="660" y="30" width="145" height="150" rx="10" fill="#eaf7ee" stroke="#16a34a"/>
+    <rect x="460" y="220" width="150" height="80" rx="10" fill="#f3eefc" stroke="#7c3aed"/>
+    <rect x="15" y="200" width="170" height="100" rx="10" fill="#eef3fb" stroke="#3b6fd8"/>
+  </g>
+  <g text-anchor="middle" fill="#111">
+    <text x="100" y="55" font-weight="700">Browser</text><text x="100" y="75">Talk page / tile button</text><text x="100" y="95">mic: WHIP publish</text><text x="100" y="115">players: WHEP play</text>
+    <text x="325" y="58" font-weight="700">HTTPS front :8443</text><text x="325" y="78">VrhmTalkTlsProxy</text>
+    <text x="325" y="158" font-weight="700">Web server :8080</text><text x="325" y="178">/api/voice/*</text>
+    <text x="535" y="100" font-weight="700">MediaMTX</text><text x="535" y="120">ptt/op-&lt;operator&gt;</text><text x="535" y="140">mic/&lt;headset&gt;</text>
+    <text x="732" y="60" font-weight="700">Headset</text><text x="732" y="80">VRHM Companion</text><text x="732" y="100">plays RTSP voice</text><text x="732" y="120">sends mic (G.722/Opus)</text><text x="732" y="140">scrcpy = fallback</text>
+    <text x="535" y="245" font-weight="700">Conference mixer</text><text x="535" y="265">voice_mixer_host.ps1</text><text x="535" y="285">voice_mixer.cs</text>
+    <text x="100" y="225" font-weight="700">Stream Deck</text><text x="100" y="245">/api/voice/remote-ptt</text><text x="100" y="265">drives the Talk page</text><text x="100" y="285">of its operator</text>
+  </g>
+  <g stroke="#444" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <path d="M185 65 H246"/><path d="M325 100 V126"/><path d="M400 70 C430 70 430 100 456 100"/>
+    <path d="M400 165 C560 165 640 200 700 182"/>
+    <path d="M610 100 H656"/><path d="M656 130 H614"/>
+    <path d="M535 160 V216"/><path d="M185 250 C220 250 230 190 246 180"/>
+  </g>
+  <text x="430" y="210" fill="#555">POST /voice/play, /voice/stop, /voice/mic/start (port 8765)</text>
+</svg>

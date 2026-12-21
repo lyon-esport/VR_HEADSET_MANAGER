@@ -314,7 +314,7 @@ function Get-Config {
     $global:Companion_auto_update_mode = if ($compAutoMode -in @('off', 'update', 'install_update')) { $compAutoMode } else { 'install_update' }
     $global:Companion_probe_overrides = if ($null -ne $configContent.companion.probe_overrides) { $configContent.companion.probe_overrides } else { $null }
 
-    # Push to talk (modules\voice_ptt.ps1, docs\voice-ptt.md). Every value has a default so a
+    # Push to talk (modules\voice_ptt.ps1, docs\talk-technical.md). Every value has a default so a
     # config.json written before the "PTT" section existed still loads. duck_level is only a
     # request (percent): the Companion app decides the real ducking depth on the headset.
     $pttCfg = $configContent.PTT
@@ -342,6 +342,8 @@ function Get-Config {
     # Talk button of the capture pages: seconds the player is still heard after the operator stopped talking.
     $pttTail = if ($pttCfg -and $null -ne $pttCfg.answer_tail_sec) { try { [int]$pttCfg.answer_tail_sec } catch { 0 } } else { 0 }
     $global:PTT_answer_tail_sec = [Math]::Min(60, [Math]::Max(0, $pttTail))
+    # Announce: the microphone opens once the announcement sound ended (false: at once, voice and sound together).
+    $global:PTT_announce_wait_chime = if ($pttCfg -and $null -ne $pttCfg.announce_wait_chime) { [bool]$pttCfg.announce_wait_chime } else { $false }
     # Players' microphones kept ready (unheard) while a voice link is ready, headset app 1.8+ only (ADR-0059).
     $global:PTT_ready_player_mics = if ($pttCfg -and $null -ne $pttCfg.ready_player_mics) { [bool]$pttCfg.ready_player_mics } else { $true }
     # Players heard at the same time in a conference (the loudest ones).

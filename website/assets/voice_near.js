@@ -1,6 +1,6 @@
 /*
  * voice_near.js - finds the headset that sends the voice of the operator back into their microphone (it is next to
- * them) and lowers the voice on that headset only. See docs/voice-ptt.md, Audio loop protection.
+ * them) and lowers the voice on that headset only. See docs/talk-technical.md, Audio loop protection.
  *
  * The loop guard (voice_guard.js) says how loud the voice comes back. With several headsets, half of the
  * suspects is lowered for a moment: the loop gets weaker or not, and the search goes on in the right half. The

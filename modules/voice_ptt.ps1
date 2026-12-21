@@ -2,7 +2,7 @@
 # voice_ptt.ps1
 # Push to talk: the operator talks to players (one headset, a group, everybody) and listens to
 # a player's headset microphone. Backend only: the web routes (routes_voice.ps1) and the console
-# menu (Show-SubMenu-Voice) are thin frontends over these functions. See docs\voice-ptt.md.
+# menu (Show-SubMenu-Voice) are thin frontends over these functions. See docs\talk-technical.md.
 #
 # Audio path:
 #   operator voice -> RTSP publish to mediamtx path ptt/op-<operator> (browser/WHIP elsewhere, or
@@ -1170,7 +1170,7 @@ function Get-VoiceState {
             [PSCustomObject]@{
                 Operator = [string]$e.operator; Path = [string]$e.path
                 TargetType = [string]$e.targetType; TargetId = [int]$e.targetId; TargetName = [string]$e.targetName
-                HeadsetIds = @(@($e.headsetIds) | ForEach-Object { [int]$_ }); Announce = [bool]$e['announce']
+                HeadsetIds = @(@($e.headsetIds) | ForEach-Object { [int]$_ }); Announce = [bool]$e['announce']; Hush = [bool]($e['announce'] -or $e['hush'])
                 StartedAt = [string]$e.startedAt; ElapsedSec = (Get-VoiceAgeSec -Stamp ([string]$(if ($e['since']) { $e['since'] } else { $e.startedAt })))
             }
         })
@@ -1721,6 +1721,7 @@ function Start-VoicePtt {
         [switch]$Renew,
         [switch]$NoChime,
         [switch]$Exclusive,
+        [switch]$Hush,
         [int]$MaxSec = 0
     )
     $path = ConvertTo-VoiceTalkPath -Operator $Operator -VoiceId $VoiceId
@@ -1789,7 +1790,7 @@ function Start-VoicePtt {
         if ($reached.Count -gt 0) {
             $entry = @{
                 operator = [string]$Operator; path = $path; targetType = $TargetType; targetId = [int]$TargetId
-                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText); announce = [bool]$Announce; since = $since
+                targetName = $label; headsetIds = @($rows | ForEach-Object { [int]$_.Id }); reachedIds = $reached; startedAt = (Get-VoiceNowText); announce = [bool]$Announce; hush = [bool]($Announce -or $Hush); since = $since
                 until = $(if ($MaxSec -gt 0) { [datetime]::UtcNow.AddSeconds($MaxSec).ToString('o') } else { '' })
             }
             # A stop of this operator that arrived during the start (page closed right after a tap) wins too.
@@ -2775,6 +2776,20 @@ function Reset-VoiceLevel {
     } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
 }
 
+# Pure. Headsets whose microphone nobody may hear now: the targets of an announcement and of its start / end sounds
+# (Get-VoiceState operators with Hush). The Talk page and the tile talk buttons mute their Listens and answers of
+# these, the conference mixer is paused for them (Test-VoiceAnnouncement); every other voice on the headset is
+# silenced by the headset app (exclusive play). Example: Get-VoiceHushedHeadsetIds -Operators (Get-VoiceState).Operators
+function Get-VoiceHushedHeadsetIds {
+    param([object[]]$Operators = @())
+    $ids = @{}
+    foreach ($o in @($Operators)) {
+        if (-not $o -or -not ([bool]$o.Hush -or [bool]$o.Announce)) { continue }
+        foreach ($h in @($o.HeadsetIds)) { $ids[[int]$h] = 1 }
+    }
+    return @($ids.Keys | Sort-Object)
+}
+
 # Internal: read-modify-write of the team and per-headset levels (two hashtables id string -> hashtable, headsets then
 # groups). Example: see Set-VoiceLevel
 function Edit-VoiceLevelsDoc {
@@ -3225,6 +3240,7 @@ function Send-VoiceSound {
     [void](Wait-VoicePathReady -Path $push.Path -TimeoutMs 1500)
     # The announcement sound is exclusive like the announcement itself: the voice that starts during it does not
     # silence it (the headset mixes two exclusive voices) and every other voice stays silenced.
-    $res = Start-VoicePtt -Operator $script:VoiceSoundOperator -TargetType $TargetType -TargetId $TargetId -NoChime -Exclusive:($Kind -eq 'announce') -ConnectedOnly:($Kind -eq 'announce' -or $Kind -eq 'announce_end') -MaxSec ([int][Math]::Ceiling($sec + $lead / 1000.0 + 2))
+    # The announcement sounds (start and roger end) hush the headset microphones like the announcement voice.
+    $res = Start-VoicePtt -Operator $script:VoiceSoundOperator -TargetType $TargetType -TargetId $TargetId -NoChime -Exclusive:($Kind -eq 'announce') -Hush:($Kind -eq 'announce' -or $Kind -eq 'announce_end') -ConnectedOnly:($Kind -eq 'announce' -or $Kind -eq 'announce_end') -MaxSec ([int][Math]::Ceiling($sec + $lead / 1000.0 + 2))
     return @{ Ok = [bool]$res.Ok; Played = [bool]$res.Ok; DurationSec = $sec; Error = [string]$res.Error }
 }

@@ -76,8 +76,9 @@ Yes. VRHM is free to use under the [PolyForm Internal Use License 1.0.0](https:/
 | [Web interface tour](web-interface.md) | [Stream Deck plugin](streamdeck.md) |
 | [Console](console.md) | [Contact](contact.md) |
 | [Streaming & OBS](streaming.md) | [Power API](power-api.md) |
-| [Recordings](recordings.md) | |
+| [Recordings](recordings.md) | [Talk - technical](talk-technical.md) |
 | [Applications manager](apps-manager.md) | |
+| [Talk (voice)](talk.md) | |
 | [Kiosk screens](kiosk-screens.md) | |
 | [Video Quality Automation](vqa.md) | |
 | [Troubleshooting & FAQ](troubleshooting.md) | |

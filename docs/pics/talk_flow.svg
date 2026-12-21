@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" font-family="Segoe UI, Arial, sans-serif" font-size="14">
+  <rect width="760" height="300" fill="#ffffff"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#444"/></marker></defs>
+  <g fill="#eef3fb" stroke="#3b6fd8" stroke-width="1.5">
+    <rect x="20" y="40" width="150" height="56" rx="10"/>
+    <rect x="230" y="40" width="150" height="56" rx="10"/>
+    <rect x="440" y="10" width="140" height="44" rx="10"/>
+    <rect x="440" y="70" width="140" height="44" rx="10"/>
+    <rect x="440" y="130" width="140" height="44" rx="10"/>
+    <rect x="440" y="190" width="140" height="44" rx="10"/>
+    <rect x="440" y="250" width="140" height="44" rx="10"/>
+  </g>
+  <g fill="#eaf7ee" stroke="#16a34a" stroke-width="1.5">
+    <rect x="620" y="110" width="125" height="80" rx="10"/>
+  </g>
+  <g text-anchor="middle" fill="#111">
+    <text x="95" y="64" font-weight="700">Open Talk</text><text x="95" y="84">On air</text>
+    <text x="305" y="64" font-weight="700">Pick a team</text><text x="305" y="84">Call view</text>
+    <text x="510" y="37">Hold a headset button</text>
+    <text x="510" y="97">Join (phone: Mute)</text>
+    <text x="510" y="157">Hold to talk (walkie)</text>
+    <text x="510" y="217">Announce</text>
+    <text x="510" y="277">Conference on</text>
+    <text x="682" y="140" font-weight="700">Headsets</text><text x="682" y="160">hear you,</text><text x="682" y="178">you hear them</text>
+  </g>
+  <g stroke="#444" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <path d="M170 68 H226"/>
+    <path d="M380 68 C410 68 410 32 436 32"/><path d="M380 68 C410 68 410 92 436 92"/><path d="M380 68 C410 68 410 152 436 152"/>
+    <path d="M380 68 C410 68 410 212 436 212"/><path d="M380 68 C410 68 410 272 436 272"/>
+    <path d="M580 32 C600 32 600 140 616 140"/><path d="M580 92 C600 92 600 145 616 145"/><path d="M580 152 H616"/>
+    <path d="M580 212 C600 212 600 160 616 160"/><path d="M580 272 C600 272 600 170 616 170"/>
+  </g>
+</svg>

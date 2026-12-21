@@ -1,7 +1,7 @@
 ###############################################################
 # voice_conference.ps1
 # Conference: the players of a voice group (or all players) hear each other and the operators there, hands-free.
-# See docs\voice-ptt.md, "Conference".
+# See docs\talk-technical.md, "Conference".
 #
 # Every member headset sends its microphone while its player speaks (POST /voice/mic/start, codec g722) to
 # mic/<headset>; the mixer (modules\voice\voice_mixer.cs) publishes conf/<key>/h<id> for each headset (everybody but
@@ -255,12 +255,14 @@ function Sync-VoiceConferenceHeadsets {
     }
 }
 
-# Pure. $true while an announcement reaches one of these headsets: the conference is then silent.
+# Pure. $true while an announcement (or its start / roger end sound) reaches one of these headsets: the conference is then silent.
 # -Operators = the operators section of the voice state. Example: Test-VoiceAnnouncement -Operators $state.operators -HeadsetIds 3, 10
 function Test-VoiceAnnouncement {
     param([hashtable]$Operators = @{}, [int[]]$HeadsetIds = @())
     foreach ($o in @($Operators.Values)) {
-        if (-not [bool]$o['announce']) { continue }
+        if (-not ([bool]$o['announce'] -or [bool]$o['hush'])) { continue }
+        # An entry past its end (a sound that played, removed only by the next voice maintenance) silences nothing.
+        if ((Get-Command Test-VoiceEntryExpired -ErrorAction SilentlyContinue) -and (Test-VoiceEntryExpired -Entry $o)) { continue }
         foreach ($h in @($o.headsetIds)) { if ($HeadsetIds -contains [int]$h) { return $true } }
     }
     return $false

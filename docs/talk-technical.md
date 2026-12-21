@@ -1,8 +1,24 @@
-# Push to talk (voice)
+# Talk - technical reference
 
-[Back to documentation home](index.md)
+[Back to documentation home](index.md) · User guide: [Talk](talk.md)
 
-The operator can talk to one headset, a group of headsets or every headset (push to talk), and can listen to what a player says in the headset microphone. The backend is `modules\voice_ptt.ps1`; the web routes (`modules\Pode_WebServer\routes\routes_voice.ps1`) and the console menu are thin frontends over the same functions.
+![Talk architecture](pics/talk_architecture.svg)
+
+The operator talks to one headset, a group of headsets or every headset, and hears what the players say in the headset microphone. The backend is `modules\voice_ptt.ps1` (talks, listens, groups, state) and `modules\voice_conference.ps1` (conferences, announcements); the web routes (`modules\Pode_WebServer\routes\routes_voice.ps1`) and the console Voice menu (main key T) are thin frontends over the same functions. Decisions: ADR-0051 (push to talk), ADR-0052 (HTTPS), ADR-0053 (conference), ADR-0055 (one group per headset), ADR-0056, ADR-0057, ADR-0059 (ready player microphones).
+
+## Paths in short
+
+| Path | From -> to | How |
+|---|---|---|
+| Operator voice | browser -> headsets | WHIP publish to MediaMTX `ptt/op-<operator>`, the Companion app of each target plays it over RTSP (`POST /voice/play`, `exclusive` for an announcement) |
+| Player voice | headset -> browser | Companion app microphone (G.722 or Opus, 20 ms packets) -> MediaMTX `mic/<headset>` -> WHEP in the page; scrcpy audio is the fallback |
+| Conference | headsets <-> headsets | mixer process (`modules\voice\voice_mixer_host.ps1` + `voice_mixer.cs`) plays the loudest voices back to the players of the group |
+| HTTPS | phone / tablet -> server | allowlisted TLS front `VrhmTalkTlsProxy` on `PTT.https_port` (8443) in the web server process; a request on a kept upstream connection that the web server closed is retried once, only for GET / HEAD (never a POST) |
+| Stream Deck | key -> Talk page | `/api/voice/remote-ptt` lease queue read by the Talk page of the operator (the voice is that page's microphone) |
+
+## Tests
+
+`scripts\Test-VoicePtt.ps1` (backend, state, groups, hush, page source checks), `scripts\Test-TalkHttps.ps1` (TLS front), `scripts\Test-VoiceGuard.js` (loop guard, Node). Doc screenshots use the test operator name *Niobe* and offline tiles only.
 
 ## Architecture
 
@@ -97,13 +113,13 @@ Bad input answers 400, an unknown group 404, push to talk disabled 409.
 
 `/vrhm_talk.html` (top bar button **Talk**, left of Monitoring; files `website\vrhm_talk.html` and `website\assets\vrhm_talk.js`, vanilla JavaScript, no library). Made for a phone or a tablet first, with a computer layout from 1000 px wide; dark and light theme like the other pages.
 
-| Phone (dark) | Phone (light, phone call mode) | Teams | My settings |
+| Phone (dark) | Phone (light, phone call mode) | Teams (light) | My settings |
 |---|---|---|---|
-| ![Talk page on a phone](pics/web_talk_phone_call.jpg) | ![Talk page in light mode](pics/web_talk_phone_light.jpg) | ![Teams view](pics/web_talk_phone_groups.jpg) | ![My settings](pics/web_talk_settings.jpg) |
+| ![Talk page on a phone](pics/talk_phone_call.jpg) | ![Talk page in light mode](pics/talk_phone_light.jpg) | ![Teams view](pics/talk_phone_groups_light.jpg) | ![My settings](pics/talk_phone_settings.jpg) |
 
-![Talk page on a computer](pics/web_talk_computer_call.jpg)
+![Talk page on a computer](pics/talk_desktop_call.jpg)
 
-![Teams on a computer](pics/web_talk_computer_groups.jpg)
+![Teams on a computer](pics/talk_desktop_groups.jpg)
 
 **Header**: the title, the **On air** switch, the walkie-talkie / phone call switch (`assets\call_mode.js`) and the gear that opens **My settings**. **On air** concerns only the operator of this page: turning it off leaves the call, ends a talk or announcement of this page and stops its listens; conferences and the other operators go on. The page stays off air (no Join, no talk, no instant links) until the switch is turned on again. Talk for the whole application is switched on and off in the configuration (`PTT.enabled`, console Voice menu `E`, `Set-VoiceEnabled`): turning it off ends every communication on the server (`Stop-VoiceAll`) and the open Talk pages let go. *Emergency stop all* in **My settings** (with confirmation) stops every call, conference, announcement and listen for every operator (`/api/voice/stop-all`).
 
@@ -261,6 +277,8 @@ Measured on an i7-13650HX with simulated headsets (part of one CPU core; packets
 Delay added by the PC: 21 to 40 ms, depending on where a packet falls in the 20 ms rhythm of the mixer; one packet more now and then when several players speak. The Wi-Fi was not part of this test.
 
 ## Announcement
+
+While an announcement (or its start / end sound) plays, the operators hear none of the players of its headsets: `Start-VoicePtt -Announce` (and `Send-VoiceSound` for the `announce` / `announce_end` sounds, `-Hush`) marks the operator entry `hush`, `Get-VoiceHushedHeadsetIds` lists those headsets, `/api/voice/state` returns them as `hushedIds`, and the Talk page, the dock and the capture-page talk buttons set the gain of those players to 0 (`VoiceClient.setHush`). The conference mixers of those rows pause (`Test-VoiceAnnouncement`, which ignores an entry past its end). Everything comes back at the release.
 
 The *ANNOUNCE* button (Global section, or the group the operator is placed in) is a talk, held or latched like the others, during which **only this operator is heard**: the conferences it reaches are silent, and the headsets play no other operator. It starts with the announcement sound (see *Sounds*; the station chime by default, heard by the announcer too, the microphone opens when it ends) and ends with the end sound (a roger beep by default), a minimum volume of 80 %, and the exclusive sound focus of the headset. Every Talk page shows a red banner with the name of the operator. Conferences go on by themselves at the release.
 

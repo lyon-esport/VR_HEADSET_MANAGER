@@ -1,7 +1,7 @@
 ###############################################################
 # routes_voice.ps1
 # Push to talk web routes (/api/voice/*). Frontends only: every rule lives in
-# modules\voice_ptt.ps1 and is reachable from the console too. See docs\voice-ptt.md.
+# modules\voice_ptt.ps1 and is reachable from the console too. See docs\talk-technical.md.
 # ASCII only.
 ###############################################################
 
@@ -559,7 +559,8 @@ function Invoke-RouteVoiceListen {
 }
 
 # API: GET /api/voice/state -> {ok, enabled, maxTalkSec, operators:[...], listens:[...], pushes:[...],
-# offHeadsetIds:[id]} (offHeadsetIds = headsets whose push to talk is off).
+# offHeadsetIds:[id], hushedIds:[id]} (offHeadsetIds = headsets whose push to talk is off; hushedIds = headsets under an
+# announcement: their microphone is heard nowhere until it ends).
 # Stale entries are cleaned on the way (see Get-VoiceState).
 function Invoke-RouteVoiceState {
     param([Parameter(Mandatory = $true)] $Context)
@@ -585,7 +586,7 @@ function Invoke-RouteVoiceState {
         Send-JsonResponse -Response $response -Body @{
             ok = $true; enabled = [bool](Get-VoiceSetting -Name 'enabled'); maxTalkSec = [int]$s.MaxTalkSec
             registry = @(@(Get-VoiceOperators) | Where-Object { $_.Active -or $_.ScopeId -or $script:VoicePresence.ContainsKey($_.Device) } | ForEach-Object { [ordered]@{ device = $_.Device; name = $_.Name; path = $_.Path; connected = $script:VoicePresence.ContainsKey($_.Device); active = [bool]$_.Active; scopeId = $_.ScopeId; scopeName = $_.ScopeName; role = $_.Role } })
-            levels = (ConvertTo-VoiceLevelsAnswer); operators = $ops; listens = $listens; lostListens = @($s.Lost); pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
+            levels = (ConvertTo-VoiceLevelsAnswer); operators = $ops; hushedIds = @(Get-VoiceHushedHeadsetIds -Operators @($s.Operators)); listens = $listens; lostListens = @($s.Lost); pushes = $pushes; offHeadsetIds = @(Get-VoiceOffHeadsetIds)
             conferences = @(@(Get-VoiceConference) | ForEach-Object { [ordered]@{ key = $_.Key; type = $_.Type; id = $_.Id; by = $_.By; path = $_.Path; running = $_.Running; paused = $_.Paused; waiting = $_.Waiting
                 headsets = @($_.Headsets | ForEach-Object { [ordered]@{ id = $_.Id; name = $_.Name; state = $_.State; speaking = $_.Speaking } }) } })
         } -Depth 6

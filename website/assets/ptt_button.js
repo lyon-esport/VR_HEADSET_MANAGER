@@ -121,7 +121,7 @@
   }
   function joinNow(id) {
     if (voice.talk) voice.stop();
-    joined = { id: id, muted: false, at: Date.now() };
+    joined = { id: id, muted: true, at: Date.now() };   // a call starts muted: the operator hears the player, unmutes to talk
     answerFailed = false;
     answerSync(); joinTalk(); renderAll();
   }
@@ -157,9 +157,10 @@
     return v == null ? 1 : Math.max(0, v) / 100;
   }
   function answerOpen(id) {
-    var a = answer = { id: id, play: null, owned: false, until: 0, since: 0, timer: setInterval(function () { answerTick(a); }, 100) };
+    var a = answer = { id: id, play: null, owned: false, until: 0, since: 0, ticks: 0, timer: setInterval(function () { answerTick(a); }, 100) };
     VC.api('GET', '/api/voice/state', undefined, 4000).then(function (r) {
       a.lv = (r.data || {}).levels || null;
+      VC.setHush((r.data || {}).hushedIds);
       var on = ((r.data || {}).listens || []).filter(function (l) { return l.headsetId === id && l.micPath && l.state === 'active'; })[0];
       if (on) return on.micPath;
       var conf = ((r.data || {}).conferences || []).filter(function (c) { return !c.waiting && c.path && (c.headsets || []).some(function (h) { return h.id === id && h.state === 'ok'; }); })[0];
@@ -173,7 +174,7 @@
       });
     }).then(function (path) {
       if (a !== answer) { answerRelease(a); return; }      // closed while it was starting
-      if (path) a.play = VC.playMic(path, { cfg: function () { return cfg; }, reference: voice.output, gain: micGain(a.lv, id) });
+      if (path) a.play = VC.playMic(path, { cfg: function () { return cfg; }, reference: voice.output, gain: micGain(a.lv, id), headsetId: id });
     }).catch(function (e) {
       if (a !== answer) return;
       if (!answerFailed || !a.call) toast(t('PttNoAnswer', e.message || '?'));
@@ -198,6 +199,11 @@
   }
   function answerTick(a) {
     if (a !== answer) { clearInterval(a.timer); return; }
+    // An announcement of any operator to this headset: the player is not heard here until it ends (state every 1.5 s).
+    if (++a.ticks % 15 === 0 && !a.hushBusy) {
+      a.hushBusy = true;
+      VC.api('GET', '/api/voice/state', undefined, 4000).then(function (r) { a.hushBusy = false; if (r.ok && r.data) VC.setHush(r.data.hushedIds); }).catch(function () { a.hushBusy = false; });
+    }
     var lv = a.play ? a.play.level() : 0;
     buttons.forEach(function (b) { if (b.id === a.id) b.ear.style.width = Math.round(lv * 100) + '%'; });
   }

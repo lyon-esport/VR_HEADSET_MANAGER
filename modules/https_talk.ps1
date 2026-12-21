@@ -667,6 +667,9 @@ public sealed class VrhmTalkTlsProxy
         // The upstream connection is kept for the web server (it answers keep-alive); a WebRTC request gets its own.
         int upPort = rtc ? webrtcPort : httpPort;
         bool reused = up != null && upPortNow == upPort && !rtc;
+        // A kept connection the web server already closed (readable with nothing to read): a new one, so a POST is
+        // never sent into a dead connection (it is not retried, see below).
+        if (reused) { try { if (up.Client.Poll(0, SelectMode.SelectRead) && up.Client.Available == 0) reused = false; } catch { reused = false; } }
         if (!reused && up != null) { try { up.Close(); } catch { } up = null; us = null; }
 
         StringBuilder sb = new StringBuilder();
@@ -717,9 +720,10 @@ public sealed class VrhmTalkTlsProxy
             if (rh == null)
             {
                 // A kept connection the web server closed meanwhile: once more on a new one (nothing was answered).
+                // Only a GET / HEAD: a POST may have been handled before the connection dropped (a talk started twice).
                 try { up.Close(); } catch { }
                 up = null; us = null;
-                if (!reused || streamBody) break;
+                if (!reused || streamBody || !(method == "GET" || method == "HEAD")) break;
             }
         }
         if (rh == null) { Reply(ssl, "502 Bad Gateway", "", "no answer"); return false; }

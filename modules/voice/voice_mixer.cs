@@ -1,4 +1,4 @@
-// voice_mixer.cs - mixes the voices of one conference (see docs/voice-ptt.md, Conference). Compiled by
+// voice_mixer.cs - mixes the voices of one conference (see docs/talk-technical.md, Conference). Compiled by
 // voice_mixer_host.ps1 with Add-Type, so C# 5 only. ASCII only.
 //
 // Every headset publishes its microphone to MediaMTX (mic/<headset>, G.722 64 kbit/s, 20 ms packets, only while its

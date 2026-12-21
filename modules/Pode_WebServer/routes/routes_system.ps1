@@ -572,7 +572,27 @@ function Invoke-RouteLogsBundleFile {
 # counts per route (rate, average and max ms since start, Add-WebRequestStat), process memory and CPU, GC
 # counts, and the size of every collection held in the web server's script and global scopes (a growing one
 # is a leak). 404 unless WebServer.debug_report is on; 403 for any caller but this PC (also through the
-# HTTPS front). ?reset=1 restarts the request counters.
+# HTTPS front). ?reset=1 restarts the request counters. ?gc=1 runs a full garbage collection first (live memory
+# only). ?deep=1 also counts the nested items of every script / global variable (4 levels, slow: diagnostics only).
+
+# Nested item count of a value (hashtables, lists, arrays, objects), at most -Depth levels and -Budget items.
+function Get-WebDebugItemCount {
+    param($Value, [int]$Depth = 4, [ref]$Budget)
+    if ($null -eq $Value -or $Depth -le 0 -or $Budget.Value -le 0) { return 0 }
+    if ($Value -is [string] -or $Value -is [ValueType]) { return 0 }
+    $n = 0
+    try {
+        if ($Value -is [System.Collections.IDictionary]) {
+            foreach ($v in @($Value.Values)) { $n++; $Budget.Value--; if ($Budget.Value -le 0) { break }; $n += Get-WebDebugItemCount -Value $v -Depth ($Depth - 1) -Budget $Budget }
+        } elseif ($Value -is [System.Collections.IEnumerable] -and $Value -is [System.Collections.ICollection]) {
+            foreach ($v in $Value) { $n++; $Budget.Value--; if ($Budget.Value -le 0) { break }; $n += Get-WebDebugItemCount -Value $v -Depth ($Depth - 1) -Budget $Budget }
+        } elseif ($Value -is [System.Management.Automation.PSCustomObject]) {
+            foreach ($p in $Value.PSObject.Properties) { $n++; $Budget.Value--; if ($Budget.Value -le 0) { break }; $n += Get-WebDebugItemCount -Value $p.Value -Depth ($Depth - 1) -Budget $Budget }
+        }
+    } catch { }
+    return $n
+}
+
 function Invoke-RouteWebServerDebug {
     param([Parameter(Mandatory = $true)] $Context)
     $request  = $Context.Request
@@ -606,13 +626,35 @@ function Invoke-RouteWebServerDebug {
             }
         }
         $collections = @($collections | Sort-Object { $_.count } -Descending | Select-Object -First 40)
+        $deep = @()
+        if ([string]$request.QueryString['deep'] -eq '1') {
+            $seen = @{}
+            foreach ($scopeName in @('Script', 'Global')) {
+                foreach ($v in @(Get-Variable -Scope $scopeName -ErrorAction SilentlyContinue)) {
+                    if ($seen.ContainsKey($v.Name) -or $v.Name -in @('Error', 'msg', 'RouteTable')) { continue }
+                    $seen[$v.Name] = 1
+                    $budget = 200000
+                    $n = Get-WebDebugItemCount -Value $v.Value -Depth 4 -Budget ([ref]$budget)
+                    if ($n -ge 50) { $deep += [ordered]@{ name = $v.Name; items = $n; type = $(if ($null -ne $v.Value) { $v.Value.GetType().Name } else { '' }) } }
+                }
+            }
+            $deep = @($deep | Sort-Object { $_.items } -Descending | Select-Object -First 30)
+        }
+        if ([string]$request.QueryString['gc'] -eq '1') { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect() }
+        $runspaces = @()
+        try { $runspaces = @(Get-Runspace | ForEach-Object { '{0}:{1}:{2}' -f $_.Id, $_.Name, $_.RunspaceAvailability }) } catch { }
         $proc = Get-Process -Id $PID
         $body = [ordered]@{
             ok = $true; sinceUtc = $since.ToString('o'); seconds = [int]$el
             process = [ordered]@{ privateMB = [int]($proc.PrivateMemorySize64 / 1MB); workingSetMB = [int]($proc.WorkingSet64 / 1MB)
                                   cpuSec = [int]$proc.TotalProcessorTime.TotalSeconds; threads = $proc.Threads.Count; handles = $proc.HandleCount
                                   gcHeapMB = [int]([GC]::GetTotalMemory($false) / 1MB); gc0 = [GC]::CollectionCount(0); gc1 = [GC]::CollectionCount(1); gc2 = [GC]::CollectionCount(2)
-                                  errors = $global:Error.Count }
+                                  errors = $global:Error.Count; assemblies = [AppDomain]::CurrentDomain.GetAssemblies().Count
+                                  dynamicAssemblies = @([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.IsDynamic }).Count
+                                  runspaces = $runspaces.Count; eventSubscribers = @(Get-EventSubscriber -ErrorAction SilentlyContinue).Count
+                                  functions = @(Get-ChildItem function: -ErrorAction SilentlyContinue).Count }
+            runspaceList = $runspaces
+            deep = $deep
             sse = [ordered]@{ clients = [int]$script:SseState['Count']; queued = $(if ($script:SseQueue) { $script:SseQueue.Count } else { 0 }) }
             routes = $routes
             collections = $collections

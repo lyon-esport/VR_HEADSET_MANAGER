@@ -1,5 +1,5 @@
 /*
- * vrhm_talk.js - Talk page (push to talk) of VR Headset Manager. See docs/voice-ptt.md.
+ * vrhm_talk.js - Talk page (push to talk) of VR Headset Manager. See docs/talk-technical.md.
  *
  * - Operator voice: voice_client.js (microphone, WHIP publish, talk start / stop, loop protection). The
  *   microphone is open only while a talk button is held (or in a phone call), or while it is tested.
@@ -507,7 +507,8 @@
 
   // The sound of a Listen goes through the mixed output (listenBus); its own <audio> then stays muted.
   function listenSetMute(hid, l) {
-    var m = listenMuted(hid) || !!hmuted[hid], lv = levelOf(Number(hid), 'mic') / 100;
+    // hushed: the headset is under an announcement (of any operator): its player is not heard until it ends.
+    var m = listenMuted(hid) || !!hmuted[hid] || VC.hushed(hid), lv = levelOf(Number(hid), 'mic') / 100;
     l.micLevel = lv;
     if (l.gain) l.gain.gain.value = m ? 0 : (l.nearPc ? NEAR_PC_GAIN : 1) * lv;
     if (l.audio) { l.audio.muted = l.viaBus || m; try { l.audio.volume = Math.min(1, lv); } catch (e) {} }
@@ -712,7 +713,8 @@
     var p = priv;
     if (!p || p.id !== target.id) return;
     priv = null;
-    if (talk && talk.key === targetKey({ type: 'headset', id: p.id })) voice.stop();
+    // The call talk of this page to that same headset is not the press: it goes on (a phone call stays unmuted).
+    if (talk && talk.key === targetKey({ type: 'headset', id: p.id }) && talk.source !== 'call') voice.stop();
     if (p.listen) privateListenEnd(p.id, Date.now());
     setTimeout(joinTalk, 0);
     updateDynamic();
@@ -726,7 +728,7 @@
     if (!l || !l.want || (joinHear && joinHear.ids.indexOf(id) >= 0)) { delete privOwned[id]; return; }   // gone, or the join uses it
     if (l.pendingStart || l.status === 'starting') { if (Date.now() - since < 30000) { setTimeout(function () { privateListenEnd(id, since); }, 500); return; } }
     delete privOwned[id];
-    toggleListen(id);
+    listenStop(id);
   }
   function pttUp(target, source) {
     if (target.private) { privateUp(target); return; }
@@ -779,7 +781,7 @@
     return tag === 'INPUT' && el.type !== 'checkbox' && el.type !== 'button' && el.type !== 'color' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
   }
   function isHotkey(e) { return window.VRHMHotkey.matches(e, hotkeyValue()); }
-  var keyHeld = null;
+  var keyHeld = null, keyTarget = null;
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { cancelDrag(); closeMenu(); closeOverlays(); return; }
     if (overlayOpen()) return;                       // the settings sheet or a dialog is open: no talk key
@@ -794,7 +796,7 @@
     if (!target) return;
     e.preventDefault();
     if (e.repeat) return;
-    keyHeld = e.key;
+    keyHeld = e.key; keyTarget = target;
     pttDown(target, 'key');
   });
   document.addEventListener('keyup', function (e) {
@@ -802,28 +804,43 @@
     if (!(isHotkey(e) || e.key === keyHeld)) return;
     e.preventDefault();
     keyHeld = null;
+    var tg = keyTarget; keyTarget = null;
+    if (tg) pttUp(tg, 'key');                        // a row press (private talk) or an announcement still chiming too
     if (talk && talk.source === 'key') stopTalk();
   });
   // Losing focus or hiding the page releases a held talk: a stuck open microphone is worse than a cut word.
   // Focus loss releases a held talk only: a phone call keeps going (the operator may be in another app or tab).
   // A hidden tab ends every other talk, a closing page ends everything.
+  // A held button or key is released as if let go: a row press ends its private talk and its Listen, an
+  // announcement still chiming does not start.
+  function releaseHeld() {
+    if (heldBtn) { var b = heldBtn; heldBtn = null; heldId = null; holdPointer = false; pttUp(targetOfButton(b), 'pointer'); }
+    if (keyTarget) { var k = keyTarget; keyTarget = null; keyHeld = null; pttUp(k, 'key'); }
+    if (annPending && annPending.source !== 'remote') { annPending = null; updateDynamic(); }
+    if (priv && priv.source !== 'remote') privateUp({ id: priv.id });
+  }
   function resetHeld() {
-    heldBtn = null; heldId = null; holdPointer = false; keyHeld = null;
+    heldBtn = null; heldId = null; holdPointer = false; keyHeld = null; keyTarget = null;
     if (pendingRender) { pendingRender = false; renderAll(); }
   }
   window.addEventListener('blur', function () {
+    releaseHeld();
     if (talk && talk.source !== 'call' && talk.source !== 'remote') stopTalk();   // a remote (Stream Deck) talk keeps going: the operator is at the deck, not in this window
     resetHeld();
   });
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) return;
+    releaseHeld();
     if (talk && talk.source !== 'remote' && talk.source !== 'call') stopTalk();   // remote talk: guarded by remoteGuard (key up, max duration, lost link)
     resetHeld();
   });
   window.addEventListener('pagehide', function () {
     voice.close();
     talk = null;
-    if (joinHear && joinHear.ids.length && navigator.sendBeacon) { try { navigator.sendBeacon('/api/voice/listen', new Blob([JSON.stringify({ headsetIds: joinHear.ids, on: false, ifUnused: true })], { type: 'application/json' })); } catch (e) {} }
+    // Every Listen of this page (a join, a press, a manual one), unless another page still plays it.
+    var heardIds = numericListenIds();
+    (joinHear ? joinHear.ids : []).forEach(function (id) { if (heardIds.indexOf(id) < 0) heardIds.push(id); });
+    if (heardIds.length && navigator.sendBeacon) { try { navigator.sendBeacon('/api/voice/listen', new Blob([JSON.stringify({ headsetIds: heardIds, on: false, ifUnused: true })], { type: 'application/json' })); } catch (e) {} }
     try { fetch('/api/voice/state?leave=1', { keepalive: true, headers: { 'X-VRHM-Device': myDevice() } }).catch(function () {}); } catch (e) {}
     Object.keys(listens).forEach(function (k) { VC.deleteSession(listens[k].location); });
   });
@@ -863,6 +880,7 @@
                  pages: [], lastStart: 0, nudgeTimer: 0, worker: null, hiddenSince: 0 };
 
   function remoteHeld() { return !!(talk && talk.source === 'remote'); }
+  function remotePending() { return !!(annPending && annPending.source === 'remote'); }   // a Stream Deck announcement still chiming
   function remoteIsOwner() { return !remote.pages.length || remote.pages[0] === pageId; }
 
   function remoteRelease() {
@@ -874,13 +892,13 @@
 
   function remoteApply(cmd, firstRead) {
     if (firstRead && cmd.ageMs > REMOTE_FIRST_READ_MS) return;
-    var mine = remoteHeld() && cmd.holdId === remote.holdId;
+    var mine = (remoteHeld() || remotePending()) && cmd.holdId === remote.holdId;
     if (cmd.action === 'hold') {
       if (mine) remote.beatAt = Date.now();
       return;
     }
     if (cmd.action === 'up') {
-      if (mine) { remote.holdId = ''; stopTalk(); }
+      if (mine) { remote.holdId = ''; stopTalk(); }   // stopTalk also drops an announcement still chiming
       return;
     }
     var oneShot = /^(join|leave|mute|unmute|phone|walkie)$/.test(cmd.action);
@@ -901,7 +919,7 @@
     var rt = { type: tg.type, id: tg.type === 'all' ? 0 : (parseInt(tg.id, 10) || 0), announce: !!tg.announce };
     if (!phone() && !rt.announce && !targetOff(rt)) { if (!joinedTo(rt)) join(rt, true); tailArm(); }   // walkie-talkie: hear the answer
     startTalk(rt, 'remote');
-    if (remoteHeld()) {
+    if (remoteHeld() || remotePending()) {
       remote.holdId = cmd.holdId;
       remote.beatAt = Date.now();
       remote.deadline = Date.now() + maxTalkSec * 1000;
@@ -1120,6 +1138,12 @@
     if (l.audio) { try { l.audio.pause(); } catch (e) {} l.audio.srcObject = null; }
   }
 
+  function numericListenIds() { return Object.keys(listens).filter(function (k) { return /^\d+$/.test(k); }).map(Number); }
+  // Ends a Listen here and on the server, unless another page (another operator, a Video Monitor tile) still plays it.
+  function listenStop(hid) {
+    listenStopLocal(hid);
+    api('POST', '/api/voice/listen', { headsetId: hid, on: false, ifUnused: true }, 15000).catch(function () {});
+  }
   function listenStopLocal(hid) {
     var l = listens[hid];
     if (!l) return;
@@ -1228,8 +1252,7 @@
       if (l.pendingStart) return;
       if (l.blocked && l.audio) { l.blocked = false; try { l.audio.play(); } catch (e) {} updateDynamic(); return; }
       if (l.nearPc) { l.nearPc = false; applyHalfDuplex(); updateDynamic(); return; }   // turned down next to the PC: full volume first
-      listenStopLocal(hid);
-      api('POST', '/api/voice/listen', { headsetId: hid, on: false }, 15000).catch(function () {});
+      listenStop(hid);
       return;
     }
     var srv = serverListenFor(hid);
@@ -1271,7 +1294,7 @@
       var ids = listenedIn(tg).filter(function (id) { return !listens[id].pendingStart; });
       delete listenTargets[key];
       ids.forEach(listenStopLocal);
-      if (ids.length) api('POST', '/api/voice/listen', { headsetIds: ids, on: false }, 30000).catch(function () {});
+      if (ids.length) api('POST', '/api/voice/listen', { headsetIds: ids, on: false, ifUnused: true }, 30000).catch(function () {});
       updateDynamic();
       return;
     }
@@ -2114,6 +2137,7 @@
       var off = {};
       (r.data.offHeadsetIds || []).forEach(function (id) { off[id] = true; });
       var confBefore = serverState.conferences.map(function (c) { return c.key; });
+      if (VC.setHush(r.data.hushedIds)) Object.keys(listens).forEach(function (k) { listenSetMute(k, listens[k]); });
       serverState = { enabled: r.data.enabled !== false, operators: r.data.operators || [], listens: r.data.listens || [], conferences: r.data.conferences || [], off: off, levels: levelsKeep(r.data.levels) };
       if (r.data.maxTalkSec > 0) maxTalkSec = r.data.maxTalkSec;
       // a local listen whose server side ended (headset gone, scrcpy died, other operator stopped it)
@@ -2127,6 +2151,7 @@
         l.missing = (l.missing || 0) + 1;
         if (l.missing >= 3) {
           var h = headsetById(k);
+          delete privOwned[k];
           listenStopLocal(k);
           if (callHearAgain(k)) return;
           toast(t('ListenLost', h ? h.name : ('#' + k)), true);
@@ -2519,7 +2544,10 @@
     if (talk) stopTalk();
     voice.stopLocal();
     listenTargets = {};
+    priv = null; privOwned = {};
+    var heardIds = numericListenIds();
     Object.keys(listens).forEach(listenStopLocal);
+    if (heardIds.length) api('POST', '/api/voice/listen', { headsetIds: heardIds, on: false, ifUnused: true }, 30000).catch(function () {});
     confHear = {};
     joinSync();
     applyHalfDuplex();
