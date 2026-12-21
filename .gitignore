@@ -93,3 +93,7 @@ START_VR_HEADSET_MANAGER AutoApprove.lnk
 /sources/MediaMTX/*
 !/sources/MediaMTX/mediamtx_v1.22.1_windows_amd64/
 # END vrhm-managed mediamtx
+
+# Operator scratch scripts kept on the dev PC only (personal command notebooks, local paths)
+/docs/test.ps1
+/scripts/OPERATOR - Create new release.ps1
