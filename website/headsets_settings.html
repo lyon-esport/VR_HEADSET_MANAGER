@@ -1413,7 +1413,7 @@
     TopBar.initCompact();
 
     function esc(s) {
-      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      return VRHM.esc(s);   // full escape (& < > " '): also used inside quoted attributes
     }
 
     // OpenHaptic Bridge project page; the helper-app lists link the app name to it.
@@ -1429,7 +1429,7 @@
     }
 
     function toDisplayName(name) {
-      return name.replace(/ /g, '_');
+      return VRHM.toDisplayName(name);   // null-safe shared version
     }
 
     // A headset whose address was taken over by another one keeps its row but its
@@ -1501,52 +1501,52 @@
                 '<circle cx="3" cy="10" r="1.2"/><circle cx="7" cy="10" r="1.2"/>' +
               '</svg>' +
             '</span>' +
-            '<span class="card-name-display" id="name-display-' + dn + '">' +
-              '<span class="card-name" id="name-val-' + dn + '">' + esc(cfg.Name) + '</span>' +
-              '<button class="card-row-edit-btn" data-edit-name="' + dn + '" title="Rename headset" style="margin-left:4px;opacity:0.5">' +
+            '<span class="card-name-display" id="name-display-' + esc(dn) + '">' +
+              '<span class="card-name" id="name-val-' + esc(dn) + '">' + esc(cfg.Name) + '</span>' +
+              '<button class="card-row-edit-btn" data-edit-name="' + esc(dn) + '" title="Rename headset" style="margin-left:4px;opacity:0.5">' +
                 '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                   '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>' +
                   '<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>' +
                 '</svg>' +
               '</button>' +
             '</span>' +
-            '<span class="card-name-edit" id="name-edit-' + dn + '" style="display:none;align-items:center;gap:4px;flex:1;min-width:0">' +
-              '<input type="text" id="name-input-' + dn + '" maxlength="40" style="flex:1;min-width:0;font-size:13px;font-weight:700;background:transparent;border:none;border-bottom:1px solid var(--ping-ok);color:inherit;outline:none;padding:0 2px">' +
-              '<button class="ip-action-btn save" data-name-save="' + dn + '" title="Save">' +
+            '<span class="card-name-edit" id="name-edit-' + esc(dn) + '" style="display:none;align-items:center;gap:4px;flex:1;min-width:0">' +
+              '<input type="text" id="name-input-' + esc(dn) + '" maxlength="40" style="flex:1;min-width:0;font-size:13px;font-weight:700;background:transparent;border:none;border-bottom:1px solid var(--ping-ok);color:inherit;outline:none;padding:0 2px">' +
+              '<button class="ip-action-btn save" data-name-save="' + esc(dn) + '" title="Save">' +
                 '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
               '</button>' +
-              '<button class="ip-action-btn cancel" data-name-cancel="' + dn + '" title="Cancel">' +
+              '<button class="ip-action-btn cancel" data-name-cancel="' + esc(dn) + '" title="Cancel">' +
                 '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>' +
               '</button>' +
             '</span>' +
             '<div class="card-dots">' +
-              '<span class="status-dot" data-dot-ping="' + dn + '" title="PING">' +
+              '<span class="status-dot" data-dot-ping="' + esc(dn) + '" title="PING">' +
                 '<span class="dot dot-grey"></span><span class="status-dot-label">PING</span>' +
               '</span>' +
-              '<span class="status-dot" data-dot-adb="' + dn + '" title="ADB">' +
+              '<span class="status-dot" data-dot-adb="' + esc(dn) + '" title="ADB">' +
                 '<span class="dot dot-grey"></span><span class="adb-ico"></span><span class="status-dot-label">ADB</span>' +
               '</span>' +
-              '<span class="status-dot" data-dot-scrcpy="' + dn + '" title="SCRCPY">' +
+              '<span class="status-dot" data-dot-scrcpy="' + esc(dn) + '" title="SCRCPY">' +
                 '<span class="dot dot-grey"></span><span class="status-dot-label">SCRCPY</span>' +
               '</span>' +
-              '<span class="status-dot" data-dot-rec="' + dn + '" title="REC - recording off">' +
+              '<span class="status-dot" data-dot-rec="' + esc(dn) + '" title="REC - recording off">' +
                 '<span class="dot dot-grey"></span><span class="status-dot-label">REC</span>' +
               '</span>' +
             '</div>' +
-            '<button class="card-remove-btn" data-remove-headset="' + dn + '" data-remove-name="' + esc(cfg.Name) + '" title="Remove headset">' +
+            '<button class="card-remove-btn" data-remove-headset="' + esc(dn) + '" data-remove-name="' + esc(cfg.Name) + '" title="Remove headset">' +
               '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>' +
             '</button>' +
           '</div>' +
-          '<div class="comp-upd" data-comp-upd="' + dn + '"></div>' +
+          '<div class="comp-upd" data-comp-upd="' + esc(dn) + '"></div>' +
           '<div class="card-toggle-row">' +
             '<span class="toggle-label">' +
               '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                 '<polygon points="5 3 19 12 5 21 5 3"/>' +
               '</svg>' +
-              '<img id="app-icon-' + dn + '" style="width:14px;height:14px;border-radius:2px;object-fit:cover;flex-shrink:0;display:none" />' +
-              '<span id="app-name-' + dn + '" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">-</span>' +
+              '<img id="app-icon-' + esc(dn) + '" style="width:14px;height:14px;border-radius:2px;object-fit:cover;flex-shrink:0;display:none" />' +
+              '<span id="app-name-' + esc(dn) + '" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">-</span>' +
             '</span>' +
-            '<button class="card-launch-btn" data-launch-app="' + dn + '" title="Launch an app">' +
+            '<button class="card-launch-btn" data-launch-app="' + esc(dn) + '" title="Launch an app">' +
               '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                 '<polygon points="5 3 19 12 5 21 5 3"/>' +
               '</svg>' +
@@ -1555,31 +1555,31 @@
           '<div class="card-body">' +
             '<div class="card-row">' +
               '<span class="card-row-label">IP Address</span>' +
-              '<span class="card-row-ip-display" id="ip-display-' + dn + '">' +
-                '<span class="card-row-value" id="ip-val-' + dn + '">' + esc(fmtIp(cfg.IPAddress)) + '</span>' +
-                '<button class="card-row-edit-btn" data-edit-ip="' + dn + '" title="Edit IP">' +
+              '<span class="card-row-ip-display" id="ip-display-' + esc(dn) + '">' +
+                '<span class="card-row-value" id="ip-val-' + esc(dn) + '">' + esc(fmtIp(cfg.IPAddress)) + '</span>' +
+                '<button class="card-row-edit-btn" data-edit-ip="' + esc(dn) + '" title="Edit IP">' +
                   '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                     '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>' +
                     '<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>' +
                   '</svg>' +
                 '</button>' +
               '</span>' +
-              '<span class="card-row-ip-edit" id="ip-edit-' + dn + '">' +
-                '<input type="text" id="ip-input-' + dn + '" maxlength="39">' +
-                '<button class="ip-action-btn save" data-ip-save="' + dn + '" title="Save">' +
+              '<span class="card-row-ip-edit" id="ip-edit-' + esc(dn) + '">' +
+                '<input type="text" id="ip-input-' + esc(dn) + '" maxlength="39">' +
+                '<button class="ip-action-btn save" data-ip-save="' + esc(dn) + '" title="Save">' +
                   '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
                 '</button>' +
-                '<button class="ip-action-btn cancel" data-ip-cancel="' + dn + '" title="Cancel">' +
+                '<button class="ip-action-btn cancel" data-ip-cancel="' + esc(dn) + '" title="Cancel">' +
                   '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>' +
                 '</button>' +
               '</span>' +
             '</div>' +
-            '<div class="card-row"><span class="card-row-label">Model</span><span class="card-row-value" data-val-model="' + dn + '">' + esc(cfg.Model || '-') + '</span></div>' +
+            '<div class="card-row"><span class="card-row-label">Model</span><span class="card-row-value" data-val-model="' + esc(dn) + '">' + esc(cfg.Model || '-') + '</span></div>' +
             '<div class="card-row"><span class="card-row-label">Serial</span><span class="card-row-value">' + esc(cfg.SerialNumber || '-') + '</span></div>' +
             '<div class="card-row"><span class="card-row-label">Scrcpy Profile</span>' +
-              '<span class="card-row-profile-display" id="profile-display-' + dn + '">' +
-                '<span class="card-row-value" id="profile-val-' + dn + '">' + esc(cfg.ScrcpyProfile || 'portrait-R-N-45-20') + '</span>' +
-                '<button class="card-row-edit-btn" data-edit-profile="' + dn + '" title="Edit profile">' +
+              '<span class="card-row-profile-display" id="profile-display-' + esc(dn) + '">' +
+                '<span class="card-row-value" id="profile-val-' + esc(dn) + '">' + esc(cfg.ScrcpyProfile || 'portrait-R-N-45-20') + '</span>' +
+                '<button class="card-row-edit-btn" data-edit-profile="' + esc(dn) + '" title="Edit profile">' +
                   '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                     '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>' +
                     '<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>' +
@@ -1595,16 +1595,16 @@
               '</svg>' +
               'Auto-restart scrcpy' +
             '</span>' +
-            '<span class="scrcpy-starting-chip hidden" data-starting-chip="' + dn + '" title="The capture is being (re)started - the stream appears in a few seconds">' +
+            '<span class="scrcpy-starting-chip hidden" data-starting-chip="' + esc(dn) + '" title="The capture is being (re)started - the stream appears in a few seconds">' +
               '<span class="spin"></span>Starting' +
             '</span>' +
-            '<button class="scrcpy-kill-btn hidden" data-kill-headset="' + dn + '" title="Stop scrcpy">' +
+            '<button class="scrcpy-kill-btn hidden" data-kill-headset="' + esc(dn) + '" title="Stop scrcpy">' +
               '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                 '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 0 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>' +
                 '<line x1="1" y1="1" x2="23" y2="23"/>' +
               '</svg>' +
             '</button>' +
-            '<button class="toggle-btn' + (arOn ? ' on' : '') + '" data-ar-headset="' + dn + '">' +
+            '<button class="toggle-btn' + (arOn ? ' on' : '') + '" data-ar-headset="' + esc(dn) + '">' +
               (arOn ? 'ON' : 'OFF') +
             '</button>' +
           '</div>' +
@@ -1615,7 +1615,7 @@
               '</svg>' +
               'Recording' +
             '</span>' +
-            '<button class="toggle-btn' + (recOn ? ' on' : '') + '" data-rec-headset="' + dn + '">' +
+            '<button class="toggle-btn' + (recOn ? ' on' : '') + '" data-rec-headset="' + esc(dn) + '">' +
               (recOn ? 'ON' : 'OFF') +
             '</button>' +
           '</div>' +
@@ -1634,7 +1634,7 @@
               '<span class="timer-sep">:</span>' +
               '<input type="number" class="timer-input timer-sec-input" data-timer-id="' + cfg.ID + '" value="0" min="0" max="59">' +
               '<button class="timer-mode-btn" data-mode="dec" data-timer-id="' + cfg.ID + '">CountDOWN</button>' +
-              '<button class="timer-start-btn" data-timer-id="' + cfg.ID + '" data-dn="' + dn + '" title="Long press to reset">Start</button>' +
+              '<button class="timer-start-btn" data-timer-id="' + cfg.ID + '" data-dn="' + esc(dn) + '" title="Long press to reset">Start</button>' +
             '</div>' +
           '</div>' +
           '<div class="card-advsettings-section">' +
@@ -1646,13 +1646,13 @@
               'Advanced Settings' +
             '</span>' +
             '<span style="display:inline-flex;gap:6px">' +
-              '<a class="hs-adv-btn" data-diag="' + dn + '" href="headset_diag.html?id=' + encodeURIComponent(cfg.ID) + '" title="Diagnostics for this headset" style="text-decoration:none;display:inline-block">DIAG</a>' +
-              '<button class="hs-adv-btn" data-adv-settings="' + dn + '" data-adv-id="' + esc(String(cfg.ID)) + '" data-adv-brand="' + esc(cfg.Brand || '') + '">Configure</button>' +
+              '<a class="hs-adv-btn" data-diag="' + esc(dn) + '" href="headset_diag.html?id=' + encodeURIComponent(cfg.ID) + '" title="Diagnostics for this headset" style="text-decoration:none;display:inline-block">DIAG</a>' +
+              '<button class="hs-adv-btn" data-adv-settings="' + esc(dn) + '" data-adv-id="' + esc(String(cfg.ID)) + '" data-adv-brand="' + esc(cfg.Brand || '') + '">Configure</button>' +
             '</span>' +
           '</div>' +
-          '<div class="card-ipd-row" data-ipd-row="' + dn + '" style="display:none">' +
+          '<div class="card-ipd-row" data-ipd-row="' + esc(dn) + '" style="display:none">' +
             '<span class="power-label" title="Lens position of the headset. Detected from the headset itself; the capture views follow it.">Lens position (IPD)</span>' +
-            '<select class="ipd-select" data-ipd-select="' + dn + '" title="Auto follows the lenses; a position is held until the lenses are moved again."></select>' +
+            '<select class="ipd-select" data-ipd-select="' + esc(dn) + '" title="Auto follows the lenses; a position is held until the lenses are moved again."></select>' +
           '</div>' +
           '<div class="card-power-row">' +
             '<span class="power-label">' +
@@ -1662,11 +1662,11 @@
               'Power' +
             '</span>' +
             '<div class="power-btns">' +
-              '<button class="power-btn reboot" data-power="reboot" data-power-headset="' + dn + '">' +
+              '<button class="power-btn reboot" data-power="reboot" data-power-headset="' + esc(dn) + '">' +
                 '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-4.55"/></svg>' +
                 'Reboot' +
               '</button>' +
-              '<button class="power-btn shutdown" data-power="shutdown" data-power-headset="' + dn + '">' +
+              '<button class="power-btn shutdown" data-power="shutdown" data-power-headset="' + esc(dn) + '">' +
                 '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>' +
                 'Shutdown' +
               '</button>' +

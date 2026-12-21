@@ -587,7 +587,7 @@
     }
 
     function esc(s) {
-      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      return VRHM.esc(s);   // full escape (& < > " '): also used inside quoted attributes
     }
 
     // The status columns carry display strings, not numbers: "85 %", "36.4", "18".
@@ -691,7 +691,7 @@
         var ctrlRTip = r['ctrl_right_state'] ? ('Right controller: ' + r['ctrl_right_state']) : '';
         return '<tr data-ping="' + pingStr + '" data-scrcpy="' + scrcpyStr + '">' +
           '<td>' + esc(r['id'] || '') + '</td>' +
-          '<td><button type="button" class="mon-name-btn" data-settings-headset="' + dn + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button></td>' +
+          '<td><button type="button" class="mon-name-btn" data-settings-headset="' + esc(dn) + '" title="Headset settings" aria-label="Headset settings for ' + esc(r['name'] || '') + '">' + esc(r['name'] || '') + '</button></td>' +
           '<td style="font-family:monospace;font-size:12px">' + esc(r['ip_address'] || '') + '</td>' +
           '<td class="center">' + pill(pingOk ? 'OK' : 'KO', pingOk ? 'pill-green' : 'pill-red') + '</td>' +
           '<td class="center">' + pill(adbOk  ? ('OK' + (r['adb_transport'] ? ' ' + r['adb_transport'] + (r['adb_transport'] === 'WiFi' && r['adb_wifi_mode'] ? ' (' + r['adb_wifi_mode'] + ')' : '') : '')) : 'KO', adbOk  ? 'pill-green' : 'pill-red') + '</td>' +
@@ -711,7 +711,7 @@
           '<td>' + metricButton(r, 'cpu_temp', r['cpu_temp']) + '</td>' +
           '<td style="color:#666" title="' + esc(modelTip) + '">' + esc(r['model'] || '-') + (r['refresh_hz'] ? ' <span style="font-size:11px">' + esc(r['refresh_hz']) + ' Hz' + (r['refresh_forced_hz'] ? ' (forced)' : '') + '</span>' : '') + '</td>' +
           '<td>' + appCell + '</td>' +
-          '<td><button class="mon-launch-btn" data-launch-app="' + dn + '" title="Launch an app on ' + esc(r['name'] || '') + '">' +
+          '<td><button class="mon-launch-btn" data-launch-app="' + esc(dn) + '" title="Launch an app on ' + esc(r['name'] || '') + '">' +
             '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>' +
           '</button></td>' +
         '</tr>';

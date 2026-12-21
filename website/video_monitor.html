@@ -990,7 +990,7 @@
 
     // Mirrors PowerShell Convert-Displayname: replace spaces with underscores
     function toDisplayName(name) {
-      return name.replace(/ /g, '_');
+      return VRHM.toDisplayName(name);   // null-safe shared version
     }
 
     function esc(s) {
@@ -2030,7 +2030,7 @@
       // grip itself is hidden whenever the bar is hidden (CSS).
       var dragHandle =
           // A span, not a button: Firefox does not start a drag from a <button>.
-          '<span class="cell-action-btn drag-handle-btn" draggable="true" data-drag-cell="' + dn + '" title="Drag to reorder" aria-label="Drag to reorder">' +
+          '<span class="cell-action-btn drag-handle-btn" draggable="true" data-drag-cell="' + esc(dn) + '" title="Drag to reorder" aria-label="Drag to reorder">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none">' +
               '<circle cx="9" cy="5" r="1.8"/><circle cx="15" cy="5" r="1.8"/>' +
               '<circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/>' +
@@ -2040,10 +2040,10 @@
       cell.innerHTML =
         '<iframe class="video-frame" src="" allow="autoplay" scrolling="no"></iframe>' +
         '<div class="status-wrapper">' +
-          '<iframe class="status-frame" src="' + dn + '[monitoring].html" scrolling="no"></iframe>' +
+          '<iframe class="status-frame" src="' + esc(dn) + '[monitoring].html" scrolling="no"></iframe>' +
         '</div>' +
         dragHandle +
-        '<a class="cell-action-btn settings-corner-btn" data-settings-headset="' + dn + '" href="headsets_settings.html?headset=' + dn + '" title="Headset settings" aria-label="Headset settings">' +
+        '<a class="cell-action-btn settings-corner-btn" data-settings-headset="' + esc(dn) + '" href="headsets_settings.html?headset=' + esc(dn) + '" title="Headset settings" aria-label="Headset settings">' +
           '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
             '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>' +
             '<line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>' +
@@ -2052,18 +2052,18 @@
           '</svg>' +
         '</a>' +
         '<div class="cell-actions">' +
-          '<a class="cell-action-btn" href="' + dn + '[video].html?fs=1" target="_blank" title="Open fullscreen" aria-label="Open fullscreen">' +
+          '<a class="cell-action-btn" href="' + esc(dn) + '[video].html?fs=1" target="_blank" title="Open fullscreen" aria-label="Open fullscreen">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
               '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>' +
               '<line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>' +
             '</svg>' +
           '</a>' +
-          '<button class="cell-action-btn launch-app-btn" data-launch-app="' + dn + '" title="Launch app" aria-label="Launch app">' +
+          '<button class="cell-action-btn launch-app-btn" data-launch-app="' + esc(dn) + '" title="Launch app" aria-label="Launch app">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
               '<polygon points="5 3 19 12 5 21 5 3"/>' +
             '</svg>' +
           '</button>' +
-          '<button class="cell-action-btn record-btn off" data-record-headset="' + dn + '" title="Not recording - click to record (restarts the capture)" aria-label="Toggle recording">' +
+          '<button class="cell-action-btn record-btn off" data-record-headset="' + esc(dn) + '" title="Not recording - click to record (restarts the capture)" aria-label="Toggle recording">' +
             '<svg class="ic-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
               '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>' +
             '</svg>' +
@@ -2072,16 +2072,16 @@
               '<line x1="1" y1="1" x2="23" y2="23"/>' +
             '</svg>' +
           '</button>' +
-          '<button class="cell-action-btn cast-btn" data-cast-headset="' + dn + '" title="Cast to kiosk screen" aria-label="Cast to kiosk screen">' +
+          '<button class="cell-action-btn cast-btn" data-cast-headset="' + esc(dn) + '" title="Cast to kiosk screen" aria-label="Cast to kiosk screen">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
               '<path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>' +
               '<path d="M6 8a6 6 0 0 1 6 6"/><path d="M2 12a10 10 0 0 1 10 10"/><line x1="2" y1="20" x2="2.01" y2="20"/>' +
             '</svg>' +
           '</button>' +
         '</div>' +
-        '<div class="running-app hidden" data-running-app="' + dn + '"><span class="running-app-name"></span></div>' +
-        '<div class="cell-bottom"><div class="cell-accessories" data-accessories-cell="' + dn + '"></div>' +
-        '<button type="button" class="cell-ptt" data-ptt-cell="' + dn + '" hidden></button></div>' +
+        '<div class="running-app hidden" data-running-app="' + esc(dn) + '"><span class="running-app-name"></span></div>' +
+        '<div class="cell-bottom"><div class="cell-accessories" data-accessories-cell="' + esc(dn) + '"></div>' +
+        '<button type="button" class="cell-ptt" data-ptt-cell="' + esc(dn) + '" hidden></button></div>' +
         '<div class="timer-overlay" data-timer-cell="' + id + '"></div>' +
         '<button class="cell-timer-btn" data-timer-cell="' + id + '" title="Start timer (long press: reset)" aria-label="Timer control">' +
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
