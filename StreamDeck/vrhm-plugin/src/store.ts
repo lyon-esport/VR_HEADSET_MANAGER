@@ -286,7 +286,8 @@ class Store extends EventEmitter {
 		if (this.myOperatorRoute) {
 			const r = await get<any>("/api/voice/my-operator", 3000);
 			if (r.status === 404) this.myOperatorRoute = false;
-			else if (r.ok && r.data) op = String(r.data.operator ?? "").trim();
+			// A Talk page that stopped polling (closed) is not this computer's operator any more: the key shows NO TALK PAGE.
+			else if (r.ok && r.data) op = r.data.connected === false ? "" : String(r.data.operator ?? "").trim();
 		}
 		if (!this.myOperatorRoute) {
 			// Older server: only one connected Talk page can be told apart.
