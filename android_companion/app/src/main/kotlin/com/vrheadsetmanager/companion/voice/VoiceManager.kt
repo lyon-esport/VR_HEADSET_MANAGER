@@ -125,6 +125,7 @@ object VoiceManager {
     }
 
     fun status(): Map<String, Any?> = synchronized(lock) {
+        pruneLocked(SystemClock.elapsedRealtime())
         linkedMapOf(
             "sessions" to sessions.values.map { it.snapshot() },
             "focus" to focusState,
@@ -156,14 +157,20 @@ object VoiceManager {
         updateFocusLocked()
         updateSessionsLocked()
         applyVolumeLocked()
-        if (sessions.isEmpty()) stopTickerLocked()
+        if (sessions.values.none { it.isActive }) stopTickerLocked() // failed ones are dropped by status() later
     }
 
-    /** Keeps every voice at or above its minimum volume. Call with [lock] held. */
+    /** Keeps every live voice at or above its minimum volume; a failed one no longer counts. Call with [lock] held. */
     private fun applyVolumeLocked() {
         val ctx = appContext ?: return
-        if (sessions.isEmpty()) VoiceVolume.talkEnded(ctx)
-        else sessions.values.sortedByDescending { it.minVolumePct }.forEach { it.boostDb = VoiceVolume.apply(ctx, it.minVolumePct) }
+        val live = sessions.values.filter { it.isActive }
+        if (live.isEmpty()) VoiceVolume.talkEnded(ctx)
+        else live.sortedByDescending { it.minVolumePct }.forEach { it.boostDb = VoiceVolume.apply(ctx, it.minVolumePct) }
+    }
+
+    /** Drops stopped sessions, and failed ones once they have been shown for a while. Call with [lock] held. */
+    private fun pruneLocked(now: Long) {
+        sessions.values.removeAll { VoiceRetention.expired(it.state, it.endedAt, now) }
     }
 
     private fun ensureTicker() {
@@ -191,8 +198,8 @@ object VoiceManager {
                         }
                     }
                     s.logStats()
-                    if (s.state == VoiceSession.State.STOPPED) iter.remove()
                 }
+                pruneLocked(now)
                 afterRemovalLocked()
             }
         } catch (t: Throwable) {
@@ -257,5 +264,22 @@ object VoiceManager {
             focusState = "none"
             Log.i(TAG, "audio focus abandoned")
         }
+    }
+}
+
+/** Pure rules for which sessions count and how long a finished one stays listed (no Android classes: unit tested). */
+internal object VoiceRetention {
+    /** A failed session stays in /voice/status this long so the PC can show why, then it goes away. */
+    const val ERROR_KEEP_MS = 60_000L
+
+    /** Connecting, waiting or playing: drives volume, focus and the ticker. */
+    fun isActive(state: VoiceSession.State): Boolean =
+        state != VoiceSession.State.STOPPED && state != VoiceSession.State.ERROR
+
+    /** Whether a session in [state], ended at [endedAt] (elapsed ms, 0 = running), should be removed at [now]. */
+    fun expired(state: VoiceSession.State, endedAt: Long, now: Long): Boolean = when (state) {
+        VoiceSession.State.STOPPED -> true
+        VoiceSession.State.ERROR -> now - endedAt >= ERROR_KEEP_MS
+        else -> false
     }
 }

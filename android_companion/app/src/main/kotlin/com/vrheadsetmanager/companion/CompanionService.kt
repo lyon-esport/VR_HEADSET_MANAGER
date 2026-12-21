@@ -204,6 +204,7 @@ class CompanionService : Service() {
 
     override fun onDestroy() {
         com.vrheadsetmanager.companion.voice.MicPublisher.stop("service ended")
+        com.vrheadsetmanager.companion.voice.VoiceManager.stopAll() // releases audio focus and puts the volume back
         instance = null
         stopping = true
         supHandler.removeCallbacksAndMessages(null)

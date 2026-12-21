@@ -25,6 +25,8 @@ class MicCapture(
     private val context: Context,
     private val source: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
     val blockMs: Int = BLOCK_MS,
+    /** Called on the capture thread when it ends, after the last [onBlock] (releases what [onBlock] created). */
+    private val onEnd: () -> Unit = {},
     private val onBlock: (ShortArray, Long) -> Unit,
 ) {
     private val blockSize = RATE * blockMs / 1000
@@ -102,6 +104,7 @@ class MicCapture(
             try { record?.stop() } catch (_: Throwable) {}
             try { record?.release() } catch (_: Throwable) {}
             record = null
+            try { onEnd() } catch (t: Throwable) { Log.w(TAG, "microphone end: $t") }
         }
     }
 

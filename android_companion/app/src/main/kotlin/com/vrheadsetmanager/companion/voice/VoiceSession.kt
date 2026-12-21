@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * on the playout thread once the SDP names the codec, and released there when the session ends.
  *
  * A session that ends in [State.ERROR] (unsupported codec, decoder failure, authentication) stays
- * visible in the status until it is replaced or stopped; network trouble never causes ERROR, it
+ * visible in the status for [VoiceRetention.ERROR_KEEP_MS] (or until it is replaced or stopped); network trouble never causes ERROR, it
  * just keeps retrying in [State.WAITING_FOR_STREAM].
  */
 class VoiceSession(
@@ -50,7 +50,10 @@ class VoiceSession(
     private var gainDb = 0f
     @Volatile private var maxSec = request.maxSec
 
-    val isActive: Boolean get() = state != State.STOPPED && state != State.ERROR
+    val isActive: Boolean get() = VoiceRetention.isActive(state)
+    /** When the session stopped or failed (elapsed realtime), 0 while it runs. */
+    @Volatile var endedAt = 0L
+        private set
 
     private val jitter = JitterBuffer()
     private val client = RtspClient(url, transport, ClientEvents())
@@ -237,6 +240,7 @@ class VoiceSession(
         synchronized(stateLock) {
             if (!running.compareAndSet(true, false)) return false
             state = final
+            endedAt = SystemClock.elapsedRealtime()
         }
         client.stop()
         jitter.close()

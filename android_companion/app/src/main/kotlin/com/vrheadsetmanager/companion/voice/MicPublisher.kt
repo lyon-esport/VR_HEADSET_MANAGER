@@ -48,6 +48,12 @@ object MicPublisher {
             if (++sinceSent >= KEEPALIVE_BLOCKS) { send(pcm, index); held.clear(); silentBefore = true }
         }
 
+        /** Mic thread only, once no block can come any more: the encoder lives and dies on that thread. */
+        fun releaseEncoder() {
+            encoder?.release()
+            encoder = null
+        }
+
         private fun send(pcm: ShortArray, index: Long) {
             sinceSent = 0
             if (format == RtspPublisher.Format.G722) {
@@ -80,7 +86,7 @@ object MicPublisher {
         stop("replaced")
         com.vrheadsetmanager.companion.CompanionService.microphoneInUse(true)
         val r = Run(path, gated, format, blockMs)
-        r.mic = MicCapture(ctx.applicationContext, blockMs = blockMs) { pcm, _ -> r.onBlock(pcm) }
+        r.mic = MicCapture(ctx.applicationContext, blockMs = blockMs, onEnd = { r.releaseEncoder() }) { pcm, _ -> r.onBlock(pcm) }
         r.rtsp = RtspPublisher(VoicePaths.buildUrl(host, rtspPort, path), format) { why -> Thread { stop("server lost: $why", r) }.start() }
         run = r
         lastEnd = ""
@@ -104,7 +110,7 @@ object MicPublisher {
         lastEnd = why
         r.mic.stop()
         r.rtsp.stop()
-        r.encoder?.release()
+        // The encoder is released by the mic thread itself as it ends (onEnd), never from here.
         com.vrheadsetmanager.companion.CompanionService.microphoneInUse(false)
         Log.i(TAG, "microphone off ($why), ${r.rtsp.sent} packets sent, ${r.rtsp.dropped} dropped, capture ${r.mic.delayMs} ms, encoder ${r.encoderDelayMs} ms")
     }
@@ -117,7 +123,7 @@ object MicPublisher {
             "blocks" to r.blocks, "packets" to r.rtsp.sent, "dropped" to r.rtsp.dropped,
             "levelDb" to Math.round(r.mic.levelDb), "floorDb" to Math.round(r.gate.floorDb), "speaking" to r.gate.isOpen,
             // Nothing but zeros = Android gives no sound, whatever it says in "silenced".
-            "silenced" to (r.mic.silenced == true || (r.onlyZeros && r.blocks * MicCapture.BLOCK_MS >= 1000)),
+            "silenced" to (r.mic.silenced == true || (r.onlyZeros && r.blocks * r.blockMs >= 1000)),
             "captureDelayMs" to r.mic.delayMs, "encoderDelayMs" to r.encoderDelayMs,
             "heard" to !r.onlyZeros,
             "ageMs" to SystemClock.elapsedRealtime() - r.startedAt, "error" to (r.mic.error ?: r.rtsp.lastError),
