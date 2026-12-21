@@ -33,23 +33,13 @@ function Invoke-RouteRenameheadset {
 
         $ok = Rename-Headset -OldName $oldRow.Name -NewName $newName -headsets $rows
         if ($ok) {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes(('{"ok":true,"newname":' + ($newName | ConvertTo-Json -Compress) + '}'))
+            $respJson = ('{"ok":true,"newname":' + ($newName | ConvertTo-Json -Compress) + '}')
         } else {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"not found"}')
+            $respJson = '{"ok":false,"error":"not found"}'
         }
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -77,20 +67,9 @@ function Invoke-RouteReorderheadsets {
 
         Set-HeadsetsOrder -OrderedDisplayNames ([string[]]$json.order)
 
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -145,13 +124,7 @@ function Invoke-RouteUpdateip {
         }
         Send-JsonResponse -Response $response -Body $respBody
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -177,20 +150,9 @@ function Invoke-RouteRemoveheadset {
         if (-not $match) { throw "Headset not found" }
         Remove-Headset -ID ([int]$match.ID)
 
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -215,20 +177,9 @@ function Invoke-RouteReboot {
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
         Invoke-HeadsetReboot -Device $device -adb $adbPath | Out-Null
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -253,20 +204,9 @@ function Invoke-RouteShutdown {
         # Priority route: no connect / ping first, one bounded adb process (S6-1).
         $shutdownRows = @(Invoke-HeadsetShutdownBatch -Headsets @($headset) -adb $adbPath -AdbPort $adbPort -TimeoutSec 6)
         if ($shutdownRows.Count -eq 0 -or -not $shutdownRows[0].Ok) { throw "Could not shut the headset down via ADB" }
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -330,19 +270,10 @@ function Invoke-RouteShutdownAll {
 
         $respJson   = if ($results.Count -gt 0) { ConvertTo-Json -InputObject @($results) -Compress } else { '[]' }
         $kioskJson  = if ($kioskResults.Count -gt 0) { ConvertTo-Json -InputObject @($kioskResults) -Compress -Depth 3 } else { '[]' }
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes("{`"ok`":true,`"results`":$respJson,`"kiosks`":$kioskJson}")
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw ("{`"ok`":true,`"results`":$respJson,`"kiosks`":$kioskJson}")
     } catch {
         try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
+            Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
             $alsoShutdownApp = $false
         } catch {}
     } finally {
@@ -913,20 +844,10 @@ function Invoke-RouteHeadsets {
         # ONE serialisation for the whole list. -InputObject keeps a 0 or 1 row
         # list a JSON array (the pipeline would unroll it).
         $json = if ($items.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $items.ToArray() -Compress -Depth 3 }
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        $respJson = $json
+        Send-JsonResponse -Response $response -Raw $respJson
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -1343,12 +1264,7 @@ function Invoke-RouteAddheadset {
             Remove-HeadsetDiscoveryIgnore -SerialNumber $safeSerial | Out-Null
         }
 
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
         $errMsg = switch -Regex ($_.Exception.Message) {
             'IP_DUPLICATE'     { '{"ok":false,"error":"This IP address is already registered."}' }
@@ -1358,14 +1274,7 @@ function Invoke-RouteAddheadset {
             'INVALID_IP'       { '{"ok":false,"error":"Invalid IP address."}' }
             default            { '{"ok":false,"error":"Server error."}' }
         }
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes($errMsg)
-            $response.StatusCode      = 200
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -Raw $errMsg
     } finally {
         Close-HttpResponse -Response $response
     }

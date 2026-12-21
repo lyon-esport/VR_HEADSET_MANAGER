@@ -34,20 +34,9 @@ function Invoke-RouteFavoriteapps {
             }
         }
         $json = ConvertTo-Json @($favList) -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -118,20 +107,9 @@ function Invoke-RouteInstalledapps {
         }
 
         $json = ConvertTo-Json @($appList) -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('[]')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '[]' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -158,20 +136,11 @@ function Invoke-RouteUninstallapp {
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort
         if (-not $device) { throw "Could not connect to headset via ADB" }
         $ok = Uninstall-HeadsetApp -Device $device -PackageName $safePkg
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($(if ($ok) { '{"ok":true}' } else { '{"ok":false,"error":"Uninstall failed or app not found"}' }))
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw ($(if ($ok) { '{"ok":true}' } else { '{"ok":false,"error":"Uninstall failed or app not found"}' }))
     } catch {
         try {
             $errJson  = '{"ok":false,"error":' + ($_.Exception.Message | ConvertTo-Json) + '}'
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes($errJson)
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
+            Send-JsonResponse -Response $response -StatusCode 500 -Raw $errJson -NoCors
         } catch {}
     } finally {
         Close-HttpResponse -Response $response
@@ -325,12 +294,7 @@ function Invoke-RouteResolveProgress {
                 $parsed = try { $raw | ConvertFrom-Json } catch { $null }
                 if (-not $parsed -or $parsed.status -in @('running', 'queued')) { $raw = '{"status":"idle"}' }
             }
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes($raw)
-            $response.StatusCode      = 200
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $bytes.Length
-            Write-HttpBody -Response $response -Bytes $bytes
+            Send-JsonResponse -Response $response -Raw $raw
         }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ status = 'error' }
@@ -389,12 +353,7 @@ function Invoke-RouteUpdateAppVersionsProgress {
                 $script:updateVersionsJob = $null
             }
             $raw = try { [System.IO.File]::ReadAllText($script:updateVersionsProgFile) } catch { '{"status":"idle"}' }
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes($raw)
-            $response.StatusCode      = 200
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $bytes.Length
-            Write-HttpBody -Response $response -Bytes $bytes
+            Send-JsonResponse -Response $response -Raw $raw
         }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ status = 'error' }
@@ -646,18 +605,9 @@ function Invoke-RouteForegroundapp {
             if (-not $result.displayName) { $result.displayName = $pkg }
         }
         $json      = $result | ConvertTo-Json -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{"package":"","displayName":"","localIconPath":""}')
-            $response.StatusCode = 200; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -Raw '{"package":"","displayName":"","localIconPath":""}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -682,20 +632,9 @@ function Invoke-RouteLaunchapp {
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
         $ok = Invoke-HeadsetApp -Device $device -PackageName $safePkg -adb $adbPath
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($(if ($ok) { '{"ok":true}' } else { '{"ok":false}' }))
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw ($(if ($ok) { '{"ok":true}' } else { '{"ok":false}' }))
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -722,20 +661,9 @@ function Invoke-RouteStopapp {
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
         $ok = Stop-HeadsetApp -Device $device -PackageName $safePkg -adb $adbPath
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($(if ($ok) { '{"ok":true}' } else { '{"ok":false}' }))
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw ($(if ($ok) { '{"ok":true}' } else { '{"ok":false}' }))
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -765,20 +693,9 @@ function Invoke-RouteTogglefavorite {
             $favRows = @($favRows | Where-Object { $_.PackageName -ne $safePkg })
         }
         Save-FavoriteApps -favorites $favRows -headsetName $safeName
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -810,18 +727,9 @@ function Invoke-RouteAppnames {
         if ($appObjects.Count -eq 0) { $appsJson = '[]' }
         elseif ($appObjects.Count -eq 1) { $appsJson = '[' + $appsJson + ']' }
         $json = '{"apps":' + $appsJson + '}'
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{"apps":[]}')
-            $response.StatusCode = 200; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -Raw '{"apps":[]}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -854,18 +762,9 @@ function Invoke-RouteAppnamesSave {
             latest_version  = $latest
         } | Out-Null
 
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -889,18 +788,9 @@ function Invoke-RouteAppnamesDelete {
         # "Type" column - a schema the readers no longer understood.
         Invoke-DbNonQuery -Name 'catalog.delete' -Parameters @{ package_name = $pkg } | Out-Null
 
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -916,9 +806,7 @@ function Invoke-RouteAppnamesClear {
         $clearBody = if ($ok) { [ordered]@{ ok = $true } } else { [ordered]@{ ok = $false; error = 'Clear failed - check server logs' } }
         Send-JsonResponse -Response $response -Body $clearBody
     } catch {
-        try {
-            Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
-        } catch {}
+        Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -949,18 +837,9 @@ function Invoke-RouteDefaultfavorites {
             }
         }
         $json      = ConvertTo-Json @($result) -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $eb = [System.Text.Encoding]::UTF8.GetBytes('[]')
-            $response.StatusCode = 500; $response.ContentType = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $eb.Length; Write-HttpBody -Response $response -Bytes $eb
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '[]' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -997,9 +876,7 @@ function Invoke-RouteDefaultfavoritesToggle {
         [System.IO.File]::WriteAllText($templatePath, $sb.ToString().TrimEnd(), $utf8NoBom)
         Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $true })
     } catch {
-        try {
-            Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
-        } catch {}
+        Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -1031,9 +908,7 @@ function Invoke-RouteDefaultfavoritesReorder {
         [System.IO.File]::WriteAllText($templatePath, $sb.ToString().TrimEnd(), $utf8NoBom)
         Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $true })
     } catch {
-        try {
-            Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
-        } catch {}
+        Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
     } finally { Close-HttpResponse -Response $response }
     return
 }
@@ -1060,9 +935,7 @@ function Invoke-RouteFavoritesReorder {
         Save-FavoriteApps -favorites $ordered -headsetName $safeName
         Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $true })
     } catch {
-        try {
-            Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
-        } catch {}
+        Send-JsonResponse -Response $response -Body ([ordered]@{ ok = $false; error = [string]$_ }) -StatusCode 500
     } finally { Close-HttpResponse -Response $response }
     return
 }

@@ -71,21 +71,9 @@ function Invoke-RouteDetectusbheadset {
             @{ found = $false; ip = ''; model = '' }
         }
         $jsonOut   = ConvertTo-Json $result -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"found":false}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"found":false}'
     } finally {
         Close-HttpResponse -Response $response
     }
@@ -103,20 +91,9 @@ function Invoke-RouteEnablewifiadb {
         Set-UsbBusy -Seconds 45
         $result = Enable-AdbTcpIp -AdbPort $adbPort -adb $adbPath
         $json   = ConvertTo-Json $result -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $json
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         # Shrink the USB claim (S9 follow-up, TEST23 section 30): it was left for its full
         # 45/60/180 s after the request ended, and the VRMonitor USB watcher yields for as
@@ -140,12 +117,7 @@ function Invoke-RouteInstalladbwifiapk {
         Set-UsbBusy -Seconds 180
         $device = Get-AdbUsbDeviceDetails -adb $adbPath
         if (-not $device) {
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"No USB headset detected"}')
-            $response.StatusCode = 200
-            $response.ContentType = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $respBytes.Length
-            Write-HttpBody -Response $response -Bytes $respBytes
+            Send-JsonResponse -Response $response -Raw '{"ok":false,"error":"No USB headset detected"}'
         } else {
             $ok = Install-OculusWirelessAdbApk -Device $device -adb $adbPath
             # Retrieve IP after install (tcpip was run inside Install-OculusWirelessAdbApk)
@@ -160,21 +132,10 @@ function Invoke-RouteInstalladbwifiapk {
             if ($ip) { $portOpen = (Test-Port -hostname $ip -port $adbPort).open }
             $resultObj = @{ ok = [bool]$ok; model = $model; ip = $ip; port = $adbPort; portOpen = $portOpen; reinstalled = $true }
             $json = ConvertTo-Json $resultObj -Compress
-            $respBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-            $response.StatusCode      = 200
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $respBytes.Length
-            Write-HttpBody -Response $response -Bytes $respBytes
+            Send-JsonResponse -Response $response -Raw $json
         }
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"server error"}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"ok":false,"error":"server error"}' -NoCors
     } finally {
         # Shrink the USB claim (S9 follow-up, TEST23 section 30): it was left for its full
         # 45/60/180 s after the request ended, and the VRMonitor USB watcher yields for as
@@ -803,21 +764,9 @@ function Invoke-RouteUsbdeviceinfo {
             }
         }
         $jsonOut   = ConvertTo-Json $result -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{"found":false}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.Headers.Add('Access-Control-Allow-Origin', '*')
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{"found":false}'
     } finally {
         Close-HttpResponse -Response $response
     }

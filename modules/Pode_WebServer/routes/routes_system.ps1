@@ -203,12 +203,7 @@ function Invoke-RouteRestartwebserver {
     $response = $Context.Response
 
     try {
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw '{"ok":true}'
         Close-HttpResponse -Response $response
 
         # The killer also releases data\webserver.pid once the process is gone:
@@ -717,20 +712,9 @@ function Invoke-RouteAppinfo {
         }
         $info      = $script:appInfoCache
         $jsonOut   = ConvertTo-Json $info -Compress
-        $respBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonOut)
-        $response.StatusCode      = 200
-        $response.ContentType     = 'application/json; charset=utf-8'
-        $response.Headers.Add('Access-Control-Allow-Origin', '*')
-        $response.ContentLength64 = $respBytes.Length
-        Write-HttpBody -Response $response -Bytes $respBytes
+        Send-JsonResponse -Response $response -Raw $jsonOut
     } catch {
-        try {
-            $errBytes = [System.Text.Encoding]::UTF8.GetBytes('{}')
-            $response.StatusCode      = 500
-            $response.ContentType     = 'application/json; charset=utf-8'
-            $response.ContentLength64 = $errBytes.Length
-            Write-HttpBody -Response $response -Bytes $errBytes
-        } catch {}
+        Send-JsonResponse -Response $response -StatusCode 500 -Raw '{}' -NoCors
     } finally { Close-HttpResponse -Response $response }
     return
 }
