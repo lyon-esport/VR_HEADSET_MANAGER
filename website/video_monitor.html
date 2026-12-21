@@ -38,6 +38,9 @@
       display: flex;
       flex-direction: column;
       height: 100vh;
+      /* Phone browsers: 100vh is the height with the address bar hidden, so with the bar shown the bottom of
+         the last tiles (talk and timer buttons) was cut off. dvh is the height really visible. */
+      height: 100dvh;
     }
 
     .dot {
