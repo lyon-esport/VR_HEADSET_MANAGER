@@ -1120,13 +1120,13 @@ function Get-UsbDeviceSpeed {
     param([string]$Serial)
     if (-not $Serial) { return $null }
 
-    # Memoized per serial. A device's negotiated USB link speed cannot change
-    # while it stays plugged into the same port, so this is a constant for the
-    # lifetime of the connection - yet /api/headset-connection-check is polled
-    # every 5 s by the apps page, and this used to redo the whole tree walk each
-    # time.
+    # Memoized per serial for 60 s. The link speed is constant while the device stays in
+    # the same port, and /api/headset-connection-check is polled every 5 s by the apps page,
+    # so the tree walk must not run on each poll. The expiry lets a headset moved to another
+    # port (USB 2 <-> USB 3) show its new speed within a minute instead of after a restart.
     if (-not $script:UsbSpeedCache) { $script:UsbSpeedCache = @{} }
-    if ($script:UsbSpeedCache.ContainsKey($Serial)) { return $script:UsbSpeedCache[$Serial] }
+    $cached = $script:UsbSpeedCache[$Serial]
+    if ($cached -is [hashtable] -and ([DateTime]::UtcNow - $cached.At).TotalSeconds -lt 60) { return $cached.Speed }
 
     try {
         # Filter in the provider, not in PowerShell. The old form was
@@ -1175,7 +1175,7 @@ function Get-UsbDeviceSpeed {
         # Cache negatives too: a device whose controller type cannot be determined
         # will not become determinable on the next poll, and re-walking eight
         # parent hops to rediscover that is the worst case, not the cheap one.
-        $script:UsbSpeedCache[$Serial] = $speed
+        $script:UsbSpeedCache[$Serial] = @{ Speed = $speed; At = [DateTime]::UtcNow }
         return $speed
     } catch {
         return $null
