@@ -48,17 +48,24 @@ class AdbWifiService : Service() {
                     if (attempt < ATTEMPTS) Thread.sleep(RETRY_DELAY_MS)
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             result = AdbWifiController.Result(false, e.message ?: e.toString())
         }
 
-        val ip = NetUtils.wifiIpv4()?.hostAddress
-        val text = if (result.success && ip != null) getString(R.string.notif_enabled, ip, port) else result.message
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID_RESULT, buildNotification(text, ongoing = false))
-        running = false
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Always leave the foreground state, even when the result notification fails:
+        // otherwise running stays true and the "enabling" notification sticks.
+        try {
+            val ip = NetUtils.wifiIpv4()?.hostAddress
+            val text = if (result.success && ip != null) getString(R.string.notif_enabled, ip, port) else result.message
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID_RESULT, buildNotification(text, ongoing = false))
+        } catch (e: Throwable) {
+            Log.w(TAG, "Result notification failed: ${e.message}")
+        } finally {
+            running = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun createChannel() {

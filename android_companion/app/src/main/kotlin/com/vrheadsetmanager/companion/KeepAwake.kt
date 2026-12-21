@@ -31,7 +31,7 @@ object KeepAwake {
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun prefs(ctx: Context) =
-        SelfAdb.dpCtx(ctx.applicationContext).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        Prefs.of(ctx)
 
     fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(PREF_KEEP_AWAKE, true)
 

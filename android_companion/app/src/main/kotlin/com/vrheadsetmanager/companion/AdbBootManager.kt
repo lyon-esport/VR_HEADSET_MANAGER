@@ -35,12 +35,10 @@ object AdbBootManager {
      * adb_wifi_enabled is still set at boot (ensureWirelessDebugging); cable-free ADB simply is not
      * achievable there (ADR-0038). Telemetry still works over the Android APIs.
      */
-    fun isPico(): Boolean =
-        ("${android.os.Build.BRAND} ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-            .lowercase().let { it.contains("pico") || it.contains("pvr") }
+    fun isPico(): Boolean = DeviceFamily.isPico
 
     private fun prefs(ctx: Context) =
-        SelfAdb.dpCtx(ctx.applicationContext).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        Prefs.of(ctx, PREFS)
 
     fun hasBootMode(ctx: Context): Boolean = prefs(ctx).contains(KEY_MODE)
 
@@ -58,8 +56,7 @@ object AdbBootManager {
 
     /** The master on/off: the "auto-enable ADB WiFi on boot" switch (companion_prefs). */
     fun autoEnabled(ctx: Context): Boolean =
-        SelfAdb.dpCtx(ctx.applicationContext)
-            .getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        Prefs.of(ctx)
             .getBoolean(BootReceiver.PREF_AUTO_ADB, true)
 
     fun getClassicPort(ctx: Context): Int = prefs(ctx).getInt(KEY_PORT, DEFAULT_PORT)

@@ -129,7 +129,7 @@ class CompanionService : Service() {
     }
 
     private fun reporterExpected(): Boolean {
-        val p = SelfAdb.dpCtx(applicationContext).getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        val p = Prefs.of(applicationContext)
         return TelemetryReporter.isValidReportUrl((p.getString(TelemetryReporter.PREF_REPORT_URL, "") ?: "").trim())
     }
 
