@@ -207,7 +207,7 @@ function Invoke-RouteKiosksPush {
         if (-not $url) { throw "url is required" }
         $confirmReplace = [bool]$json.confirmLocalhostReplacement
 
-        $kiosk = Get-KnownKiosks | Where-Object { $_.ID -eq [int]$json.id } | Select-Object -First 1
+        $kiosk = $(@(Get-KnownKiosks).Where({ $_.ID -eq [int]$json.id }, 'First'))
         if (-not $kiosk) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = "Kiosk not found" }
         } else {
@@ -266,7 +266,7 @@ function Invoke-RouteKiosksScreenshot {
             Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id required' }
             return
         }
-        $kiosk = @(Get-KnownKiosks) | Where-Object { [int]$_.ID -eq $id } | Select-Object -First 1
+        $kiosk = $(@(Get-KnownKiosks).Where({ [int]$_.ID -eq $id }, 'First'))
         if (-not $kiosk) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'Kiosk not found' }
             return
@@ -294,7 +294,7 @@ function Invoke-RouteKiosksKillBrowser {
         $json = $bodyRaw | ConvertFrom-Json
         if ($null -eq $json.id) { throw "id is required" }
 
-        $kiosk = Get-KnownKiosks | Where-Object { $_.ID -eq [int]$json.id } | Select-Object -First 1
+        $kiosk = $(@(Get-KnownKiosks).Where({ $_.ID -eq [int]$json.id }, 'First'))
         if (-not $kiosk) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = "Kiosk not found" }
         } else {
@@ -341,7 +341,7 @@ function Invoke-RouteKiosksCdpInfo {
         $idRaw = $request.QueryString['id']
         $safeId = [regex]::Match($idRaw, '^\d+$').Value
         if (-not $safeId) { throw "Invalid kiosk id" }
-        $kiosk = Get-KnownKiosks | Where-Object { $_.ID -eq [int]$safeId } | Select-Object -First 1
+        $kiosk = $(@(Get-KnownKiosks).Where({ $_.ID -eq [int]$safeId }, 'First'))
         if (-not $kiosk) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = "Kiosk not found" }
         } else {
@@ -425,7 +425,7 @@ function Invoke-RouteKiosksPower {
             throw "action must be one of: reboot, shutdown, browser-restart"
         }
 
-        $kiosk = Get-KnownKiosks | Where-Object { $_.ID -eq [int]$json.id } | Select-Object -First 1
+        $kiosk = $(@(Get-KnownKiosks).Where({ $_.ID -eq [int]$json.id }, 'First'))
         if (-not $kiosk) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = "Kiosk not found" }
         } else {

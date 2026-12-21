@@ -22,7 +22,7 @@ function Invoke-RouteHeadsetConnectionCheck {
         if (-not $safeName) { throw "Invalid headset name" }
 
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
 
         # Read the published snapshot instead of shelling out. This route is
@@ -555,7 +555,7 @@ function Test-CompanionTokenMatch {
 # -Known = @(Get-KnownHeadsetsCached). Example: Resolve-CompanionPushHeadset -Request $request -Serial $s -Known $known
 function Resolve-CompanionPushHeadset {
     param($Request, [string]$Serial, $Known)
-    $row = @($Known) | Where-Object { [string]$_.SerialNumber -eq $Serial } | Select-Object -First 1
+    $row = $(@($Known).Where({ [string]$_.SerialNumber -eq $Serial }, 'First'))
     if ($row) { return @{ Row = $row; Match = 'serial' } }
     $sender = ''
     try {
@@ -781,7 +781,7 @@ function Invoke-RouteUsbdeviceinfo {
         $result  = @{ found = $false; ip = ''; brand = ''; model = ''; serialNumber = ''; ssid = ''; expectedSsid = ''; ssidMatch = $false; wifiAdbOpen = $false; apkInstalled = $false; autoEnableInstalled = $false; alreadyRegistered = $false }
         if ($details) {
             $knownNetworks   = Get-WifiNetworks
-            $preferredWifi   = $knownNetworks | Where-Object { $_.Preferred } | Select-Object -First 1
+            $preferredWifi   = $(@($knownNetworks).Where({ $_.Preferred }, 'First'))
             if (-not $preferredWifi) { $preferredWifi = $knownNetworks | Select-Object -First 1 }
             $expectedSsidVal = if ($preferredWifi) { $preferredWifi.SSID } else { '' }
             $rows       = Get-KnownHeadsetsCached

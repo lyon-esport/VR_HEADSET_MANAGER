@@ -118,7 +118,7 @@ function Invoke-RouteStreamMask {
     try {
         $smId = 0
         if (-not [int]::TryParse([string]$request.QueryString['id'], [ref]$smId) -or $smId -le 0) { throw 'Invalid or missing headset id.' }
-        $smHeadset = @(Get-KnownHeadsetsCached) | Where-Object { [string]$_.ID -eq [string]$smId } | Select-Object -First 1
+        $smHeadset = $(@(Get-KnownHeadsetsCached).Where({ [string]$_.ID -eq [string]$smId }, 'First'))
         if (-not $smHeadset) { throw 'This headset is not registered on this server.' }
         $sm = Get-StreamMask -Headset $smHeadset
         Send-JsonResponse -Response $response -Body @{

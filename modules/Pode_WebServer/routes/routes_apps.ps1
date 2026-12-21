@@ -79,7 +79,7 @@ function Invoke-RouteInstalledapps {
         # Refresh cache from headset when requested (covers both includeSystem and default)
         if ($refresh) {
             $rows    = Get-KnownHeadsetsCached
-            $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+            $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
             if (-not $headset) { throw "Headset not found" }
             $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort
             if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -103,7 +103,7 @@ function Invoke-RouteInstalledapps {
             $appNamesLookup = Get-AppCatalogMap
             # Fallback: live ADB call (no cache yet)
             $rows    = Get-KnownHeadsetsCached
-            $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+            $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
             if (-not $headset) { throw "Headset not found" }
             $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
             if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -153,7 +153,7 @@ function Invoke-RouteUninstallapp {
         if (-not $safeName -or -not $safePkg) { throw "Invalid input" }
 
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -194,7 +194,7 @@ function Invoke-RouteUpdateApp {
         if (-not $safeName -or -not $safePkg) { throw "Invalid parameters" }
 
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -418,7 +418,7 @@ function Invoke-RouteRefreshHeadsetAppsCache {
             Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'headsetName required' }
             return
         }
-        $headset = Get-KnownHeadsets | Where-Object { $_.Name -eq $hn } | Select-Object -First 1
+        $headset = $(@(Get-KnownHeadsets).Where({ $_.Name -eq $hn }, 'First'))
         if (-not $headset) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'headset not found' }
             return
@@ -510,7 +510,7 @@ function Invoke-RouteInstallapk {
             if (-not $safeName -or -not $safeFileName) { throw "Invalid upload headers" }
 
             $rows    = Get-KnownHeadsets
-            $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+            $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
             if (-not $headset) { throw "Headset not found" }
             $device = & $resolveDevice $headset
             if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -553,7 +553,7 @@ function Invoke-RouteInstallapk {
             if (-not $safeName) { throw "Invalid headset name" }
 
             $rows    = Get-KnownHeadsets
-            $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+            $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
             if (-not $headset) { throw "Headset not found" }
             $device = & $resolveDevice $headset
             if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -627,7 +627,7 @@ function Invoke-RouteForegroundapp {
         if (-not $safeName) { throw "Invalid headset name" }
 
         $rows    = Get-KnownHeadsetsCached
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
 
         $device  = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
@@ -677,7 +677,7 @@ function Invoke-RouteLaunchapp {
         if (-not $safeName -or -not $safePkg) { throw "Invalid input" }
 
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -717,7 +717,7 @@ function Invoke-RouteStopapp {
         if (-not $safeName -or -not $safePkg) { throw "Invalid input" }
 
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }

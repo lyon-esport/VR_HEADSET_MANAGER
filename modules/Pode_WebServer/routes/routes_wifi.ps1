@@ -21,7 +21,7 @@ function Invoke-RouteConnectwifi {
             $result.error = 'ADB not found.'
         } else {
             $knownNetworks = Get-WifiNetworks
-            $preferredNet  = $knownNetworks | Where-Object { $_.Preferred } | Select-Object -First 1
+            $preferredNet  = $(@($knownNetworks).Where({ $_.Preferred }, 'First'))
             if (-not $preferredNet) { $preferredNet = $knownNetworks | Select-Object -First 1 }
             if (-not $preferredNet) {
                 $result.error = 'No WiFi network configured. Add one in vrhm_config.'
@@ -313,10 +313,10 @@ function Invoke-RouteHeadsetsPushWifi {
         $headsets = @(Get-KnownHeadsets)
         $headset  = $null
         if ($safeSerial) {
-            $headset = $headsets | Where-Object { $_.SerialNumber -eq $safeSerial } | Select-Object -First 1
+            $headset = $(@($headsets).Where({ $_.SerialNumber -eq $safeSerial }, 'First'))
         }
         if (-not $headset -and $safeName) {
-            $headset = $headsets | Where-Object { $_.Name -eq $safeName } | Select-Object -First 1
+            $headset = $(@($headsets).Where({ $_.Name -eq $safeName }, 'First'))
         }
         if (-not $headset) { throw "UNKNOWN_HEADSET" }
 

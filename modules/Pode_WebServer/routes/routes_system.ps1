@@ -285,10 +285,10 @@ function Invoke-RouteLogs {
         if ($qFile) {
             # Only ids the enumerator itself produced are accepted, so an
             # arbitrary path can never reach Get-LogTail.
-            $logSource = $logSources | Where-Object { $_.Id -eq $qFile } | Select-Object -First 1
+            $logSource = $(@($logSources).Where({ $_.Id -eq $qFile }, 'First'))
         }
         if (-not $logSource) {
-            $logSource = $logSources | Where-Object { $_.Type -eq 'main' } | Select-Object -First 1
+            $logSource = $(@($logSources).Where({ $_.Type -eq 'main' }, 'First'))
         }
 
         # NOT '$lines = if (...) { @(...) }': an if-block unrolls its output, so a

@@ -2044,7 +2044,7 @@ function Start-VRMonitor {
                         # runspace captured once at startup and never refreshes, while ID can be
                         # reassigned on a reorder. IP is the loop's own stable join key (see
                         # $sharedState[$h.IPAddress] above), so it is safe against ID recycling.
-                        $headset = $knownHeadsets | Where-Object { $_.IPAddress -eq $headsetInfo.IPAddress } | Select-Object -First 1
+                        $headset = $(@($knownHeadsets).Where({ $_.IPAddress -eq $headsetInfo.IPAddress }, 'First'))
                         if (-not $headset) { continue }
 
                         $fetchedModel = $headsetInfo.Model

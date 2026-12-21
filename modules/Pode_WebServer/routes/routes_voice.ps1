@@ -345,7 +345,7 @@ function Invoke-RouteVoiceEnabled {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = 'headsetId and enabled (true or false) required' } -StatusCode 400
             return
         }
-        $row = @(Get-KnownHeadsets) | Where-Object { [string]$_.ID -eq [string]$hid } | Select-Object -First 1
+        $row = $(@(Get-KnownHeadsets).Where({ [string]$_.ID -eq [string]$hid }, 'First'))
         if (-not $row) {
             Send-JsonResponse -Response $response -Body @{ ok = $false; error = (Get-VoiceText -Key 'HeadsetUnknown' -Fallback 'Unknown headset.') } -StatusCode 404
             return

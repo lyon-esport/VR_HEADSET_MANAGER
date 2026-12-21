@@ -28,7 +28,7 @@ function Invoke-RouteRenameheadset {
 
         # Resolve old (display) name from the CSV and delegate to Rename-Headset
         $rows   = Get-KnownHeadsets
-        $oldRow = $rows | Where-Object { ($_.Name -replace ' ', '_') -eq $safeName } | Select-Object -First 1
+        $oldRow = $(@($rows).Where({ ($_.Name -replace ' ', '_') -eq $safeName }, 'First'))
         if (-not $oldRow) { throw "Headset not found" }
 
         $ok = Rename-Headset -OldName $oldRow.Name -NewName $newName -headsets $rows
@@ -119,7 +119,7 @@ function Invoke-RouteUpdateip {
         $safeIp = $parsedIp.ToString()
 
         $rows   = Get-KnownHeadsets
-        $target = $rows | Where-Object { ($_.Name -replace ' ', '_') -eq $safeName } | Select-Object -First 1
+        $target = $(@($rows).Where({ ($_.Name -replace ' ', '_') -eq $safeName }, 'First'))
 
         if (-not $target) {
             $respBody = [ordered]@{ ok = $false; error = 'not found' }
@@ -173,7 +173,7 @@ function Invoke-RouteRemoveheadset {
         if (-not $safeName) { throw "Invalid headset name" }
 
         $rows  = Get-KnownHeadsets
-        $match = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $match = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $match) { throw "Headset not found" }
         Remove-Headset -ID ([int]$match.ID)
 
@@ -210,7 +210,7 @@ function Invoke-RouteReboot {
         $safeName = [regex]::Match($json.name, '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -248,7 +248,7 @@ function Invoke-RouteShutdown {
         $safeName = [regex]::Match($json.name, '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         # Priority route: no connect / ping first, one bounded adb process (S6-1).
         $shutdownRows = @(Invoke-HeadsetShutdownBatch -Headsets @($headset) -adb $adbPath -AdbPort $adbPort -TimeoutSec 6)
@@ -479,7 +479,7 @@ function Invoke-RouteHeadsetSettings {
         $safeName = [regex]::Match($request.QueryString['name'], '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsetsCached
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         # Info source (ADR-0043) first: needs no ADB, so the page learns it even when ADB is down.
         $infoSrc = 'default'
@@ -613,7 +613,7 @@ function Invoke-RouteHeadsetFirmware {
         $safeName = [regex]::Match($request.QueryString['name'], '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsetsCached
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device  = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -647,7 +647,7 @@ function Invoke-RouteCompanionInfo {
         $safeName = [regex]::Match($request.QueryString['name'], '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsetsCached
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $info = Get-CompanionInfo -IP $headset.IPAddress
         if ($null -ne $info) {
@@ -675,7 +675,7 @@ function Invoke-RouteCompanionSettings {
         $safeName = [regex]::Match($request.QueryString['name'], '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
 
         $bodyRaw = Read-RequestBody -Request $request -Response $response -MaxBytes 65536
@@ -717,7 +717,7 @@ function Invoke-RouteHeadsetStorage {
         $safeName = [regex]::Match($request.QueryString['name'], '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsetsCached
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device  = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -753,7 +753,7 @@ function Invoke-RouteHeadsetSettingsApply {
         $safeName = [regex]::Match($json.name, '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if (-not $headset) { throw "Headset not found" }
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort -adb $adbPath
         if (-not $device) { throw "Could not connect to headset via ADB" }
@@ -844,7 +844,7 @@ function Invoke-RouteHeadsetkeepawake {
         $json = (Read-RequestBody -Request $request -Response $response -MaxBytes 4096) | ConvertFrom-Json
         $hid = [int]$json.id
         if ($hid -le 0 -or $null -eq $json.enabled) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id and enabled required' }; return }
-        $headset = @(Get-KnownHeadsetsCached) | Where-Object { [int]$_.ID -eq $hid } | Select-Object -First 1
+        $headset = $(@(Get-KnownHeadsetsCached).Where({ [int]$_.ID -eq $hid }, 'First'))
         if (-not $headset) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'unknown headset' }; return }
         $r = Set-HeadsetKeepAwake -Headset $headset -Enabled ([bool]$json.enabled)
         Send-JsonResponse -Response $response -Body @{ ok = [bool]$r.Ok; id = $hid; enabled = [bool]$json.enabled; via = [string]$r.Via; applied = [bool]$r.Applied; error = [string]$r.Error }
@@ -869,7 +869,7 @@ function Invoke-RouteHeadsetinfosource {
         $source = ([string]$json.source).Trim().ToLowerInvariant()
         if ($hid -le 0) { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'id required' }; return }
         if ($source -eq 'tls' -and (Get-Command Test-HeadsetTlsCapable -ErrorAction SilentlyContinue)) {
-            $hrow = @(Get-KnownHeadsetsCached) | Where-Object { [int]$_.ID -eq $hid } | Select-Object -First 1
+            $hrow = $(@(Get-KnownHeadsetsCached).Where({ [int]$_.ID -eq $hid }, 'First'))
             if ($hrow -and -not (Test-HeadsetTlsCapable -Headset $hrow)) {
                 Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = 'ADB over TLS not supported on this headset' }
                 return

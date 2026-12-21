@@ -22,7 +22,7 @@ function Invoke-RouteRecording {
         if (-not $safeName) { throw "Invalid headset name" }
 
         $rows = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if ($headset) {
             $enable = ([string]$json.value -eq 'True' -or [string]$json.value -eq 'true')
             # Low-disk guard, registry write and capture restart: shared with the console.
@@ -156,7 +156,7 @@ function Invoke-RouteUpdateprofile {
         if ([int]$parts[3] -lt 1 -or [int]$parts[4] -lt 1) { throw "FPS and bitrate must be positive" }
 
         $rows = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if ($headset) {
             $profileChanged = ([string]$headset.ScrcpyProfile -ne $safeProfile)
             Update-HeadsetField -headsets $rows -ID ([int]$headset.ID) -Field "ScrcpyProfile" -NewValue $safeProfile
@@ -243,7 +243,7 @@ function Invoke-RouteAutorestart {
         if (-not $safeName) { throw "Invalid headset name" }
 
         $rows = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         if ($headset) {
             $enable = ([string]$json.value -eq 'True' -or [string]$json.value -eq 'true')
             # Registry write + immediate start request when ON: shared with the console.
@@ -284,7 +284,7 @@ function Invoke-RouteStopScrcpy {
         $safeName = [regex]::Match($json.name, '^[\w\-]+$').Value
         if (-not $safeName) { throw "Invalid headset name" }
         $rows    = Get-KnownHeadsets
-        $headset = $rows | Where-Object { ($_.Name -replace ' ','_') -eq $safeName } | Select-Object -First 1
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
         # NOTE: Send-JsonResponse takes an OBJECT (or -Raw text). Handing it a byte[] made it
         # JSON-encode the bytes, so the page received [123,34,...] instead of {"ok":true},
         # saw no "ok", and reverted its state as if the stop had failed (the "Starting"
