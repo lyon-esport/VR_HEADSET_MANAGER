@@ -32,6 +32,14 @@
  *                         null/undefined give ''.
  *   VRHM.toDisplayName(n) headset name to its file/URL form (spaces become underscores),
  *                         as the [video].html / [monitoring].html names are built.
+ *
+ *   VRHM.loadTier         shared state of GET /api/load-tier (multiplier 1 idle, 2 mitigation,
+ *                         5 max; base periods in seconds per poller).
+ *     .refresh()          re-reads it; never rejects (a failure keeps the last value).
+ *     .delayMs(key, defaultSec, minMs)
+ *                         base[key] (or defaultSec) x multiplier, in ms, at least minMs.
+ *                         Example: VRHM.loadTier.delayMs('vrmonitor', 5, 500)
+ *     .get()              the current { tier, multiplier, base } object.
  */
 (function () {
   'use strict';
@@ -81,6 +89,23 @@
       throw e;
     });
   }
+
+  // ---- load tier (/api/load-tier) -----------------------------------------------------
+  var tierState = { tier: 'idle', multiplier: 1, base: {} };
+  var loadTier = {
+    refresh: function () {
+      return fetchJson('/api/load-tier', { timeoutMs: 5000 }).then(function (j) {
+        if (j && j.loadTier) tierState = j.loadTier;
+      }, function () {});
+    },
+    delayMs: function (key, defaultSec, minMs) {
+      var base = (tierState.base && tierState.base[key]) || defaultSec;
+      var mult = tierState.multiplier || 1;
+      var ms = base * mult * 1000;
+      return Math.max(minMs || 0, isFinite(ms) ? ms : defaultSec * 1000);
+    },
+    get: function () { return tierState; }
+  };
 
   // ---- poller ------------------------------------------------------------------------
   function poll(fn, opts) {
@@ -164,6 +189,7 @@
     poll: poll,
     fetchJson: fetchJson,
     esc: esc,
-    toDisplayName: toDisplayName
+    toDisplayName: toDisplayName,
+    loadTier: loadTier
   };
 })();

@@ -1375,19 +1375,9 @@
 
   <script>
     var HEADSETS_API_PATH = '/api/headsets';
-    var REFRESH_MS        = 5000;   // defensive fallback only - real value comes from /api/load-tier on bootstrap
-    // Load-tier state: populated by /api/load-tier on page-init, refreshed on every poll cycle.
-    // multiplier = 1 (idle) | 2 (mitigation) | 5 (max).
-    var loadTier = { tier: 'idle', multiplier: 1, base: { vrmonitor: 5, computer_monitoring: 60 } };
-    function nextStatusDelay() {
-      try { return Math.max(500, (loadTier.base.vrmonitor || 5) * (loadTier.multiplier || 1) * 1000); }
-      catch (e) { return REFRESH_MS; }
-    }
-    function refreshLoadTier() {
-      return fetch('/api/load-tier').then(function(r){ return r.json(); }).then(function(j){
-        if (j && j.loadTier) loadTier = j.loadTier;
-      }).catch(function(){});
-    }
+    // Load tier (VRHM.loadTier): multiplier 1 (idle) | 2 (mitigation) | 5 (max), base periods in seconds.
+    function nextStatusDelay() { return VRHM.loadTier.delayMs('vrmonitor', 5, 500); }
+    function refreshLoadTier() { return VRHM.loadTier.refresh(); }
 
     var headsetConfig = {};
     var headsetStatus = {};
@@ -3443,7 +3433,7 @@
       var liveBusy = false;
       function onScreen() {
         var m = document.getElementById('advsettings-modal');
-        return !!(lastPanel && _advId && tab.classList.contains('active') && m && m.getClientRects().length > 0);
+        return !!(!document.hidden && lastPanel && _advId && tab.classList.contains('active') && m && m.getClientRects().length > 0);
       }
       function live() {
         if (liveBusy || !onScreen()) return;
