@@ -34,9 +34,13 @@ The switch in the header picks how you talk; each browser keeps its choice.
 
 ## Talk to one headset (private talk)
 
+![Headset rows with their talk buttons](pics/talk_private_row.jpg)
+
 Hold the round button of a headset row: only that headset hears you, and you hear it. Your call goes on for the others; when you let go you are back in it.
 
 ## Announce
+
+![Join, then Announce](pics/talk_announce_rail.jpg)
 
 Once joined, **Announce** speaks to the whole team: a start sound, your voice, then a roger beep. During an announcement:
 
@@ -45,6 +49,8 @@ Once joined, **Announce** speaks to the whole team: a start sound, your voice, t
 - everything comes back as it was when it ends.
 
 ## Conference
+
+![Conference switch of a team](pics/talk_conference_row.jpg)
 
 The **Conference** switch of a team lets its players hear each other, as in a group call. Operators who joined hear it too. An announcement pauses it.
 
@@ -63,6 +69,8 @@ The gear opens your settings: operator name (the dice picks a random one), micro
 
 ## Settings that matter (configuration page, Push to talk)
 
+![Talk settings on the configuration page](pics/talk_config_ptt.jpg)
+
 | Setting | What it does |
 |---|---|
 | `PTT.enabled` | Talk on or off for the whole application. Off ends every communication. |
@@ -74,9 +82,13 @@ The gear opens your settings: operator name (the dice picks a random one), micro
 
 ## On a phone or a tablet
 
+![First use on a phone](pics/talk_trust_phone.jpg)
+
 The microphone only works on a secure page. From another device the Talk button opens `https://<server>:8443`. The first time, the device must trust the VRHM certificate: the page explains the one-time step (Android, iOS).
 
 ## Troubleshooting
+
+![Talk page, light theme](pics/talk_desktop_light.jpg)
 
 | Problem | What to do |
 |---|---|

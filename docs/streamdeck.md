@@ -87,7 +87,7 @@ Opened by a status key; every key acts on that headset.
 
 ## Push to talk
 
-The **Push to talk** action (UUID `com.lyonesport.vrhm.ptt`, in the *VR Headset Manager* category) talks to all headsets, a group or one headset, or makes an **announcement** (*Talk to* = *Announcement*: conferences and the other operators are silent while you speak). It does not use the Stream Deck PC microphone: the key makes the **VRHM Talk page** (menu Config > Talk) of an operator station talk, so the voice is the browser microphone of the PC where that page is open. Details of the mechanism: [Talk - technical](talk-technical.md), *Stream Deck*.
+The **Push to talk** action (UUID `com.lyonesport.vrhm.ptt`, in the *VR Headset Manager* category) talks to all headsets, a group or one headset, or makes an **announcement** (*Talk to* = *Announcement*: conferences and the other operators are silent while you speak). It does not use the Stream Deck PC microphone: the key makes the **VRHM Talk page** (menu Config > Talk) of an operator station talk, so the voice is the browser microphone of the PC where that page is open. Details: [Talk - technical](talk-technical.md), *Voice paths*.
 
 Key settings:
 
