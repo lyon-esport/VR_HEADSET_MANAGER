@@ -97,3 +97,7 @@ START_VR_HEADSET_MANAGER AutoApprove.lnk
 # Operator scratch scripts kept on the dev PC only (personal command notebooks, local paths)
 /docs/test.ps1
 /scripts/OPERATOR - Create new release.ps1
+
+# Stream Deck plugin: npm packages and unit-test output (npm ci / npm test)
+/StreamDeck/vrhm-plugin/node_modules/
+/StreamDeck/vrhm-plugin/test-build/

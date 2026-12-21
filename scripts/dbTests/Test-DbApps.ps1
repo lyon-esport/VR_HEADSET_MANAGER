@@ -36,22 +36,8 @@ $global:msg = Import-PowerShellDataFile -Path (Join-Path $modulesRoot 'translati
 $global:scrcpyParameters         = [PSCustomObject]@{}
 $global:scrcpyDefaultFps         = 30
 $global:scrcpyDefaultBitrateMbps = 8
-# The real one indexes $global:scrcpyParameters by model, which the strict-mode harness rejects
-# for a model with no entry. This is its documented fallback for an unknown model.
-function Get-ScrcpyDefaultView { param([string]$Model) return 'square' }
-
-# Side effects that belong to modules this layer does not load.
-function Write-htmlMonitor            { param($h) }
-function Update-HeadsetMonitoringFile { }
-function Update-HeadsetVideoFile      { }
-function Update-HeadsetTimerFile      { }
-function Initialize-TimerFiles        { }
-function Get-ScrcpyProcess            { param($displayName, $headsetIP) return $null }
-function Convert-Displayname          { param($Name) return ($Name -replace ' ', '_') }
-function Stop-HeadsetTimer            { param($headsetId) }
-function Get-TimerFilePath            { param($headsetId) return (Join-Path $global:ScriptPath "website\timer\$headsetId.txt") }
-function Get-TimerRunFilePath         { param($headsetId) return (Join-Path $global:ScriptPath "website\timer\$headsetId.run") }
-function Get-HeadsetSitePath          { param($Name, $Kind) return (Join-Path $global:ScriptPath "website\generated\$Name[$Kind].html") }
+# Shared stubs (scrcpy helpers, timer and page side effects).
+. (Join-Path $PSScriptRoot 'db_test_stubs.ps1')
 
 . (Join-Path $modulesRoot 'headsets_manager.ps1')
 
