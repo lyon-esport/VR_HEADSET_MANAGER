@@ -768,19 +768,9 @@
 
   <script>
     // ------ Configuration ------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-    var REFRESH_MS    = 5000;   // defensive fallback only - real value comes from /api/load-tier on bootstrap
-    // Load-tier state: populated by /api/load-tier on page-init, refreshed on every poll completion.
-    // multiplier = 1 (idle) | 2 (mitigation) | 5 (max). base.vrmonitor is in seconds.
-    var loadTier = { tier: 'idle', multiplier: 1, base: { vrmonitor: 5, computer_monitoring: 60 } };
-    function nextStatusDelay() {
-      try { return Math.max(500, (loadTier.base.vrmonitor || 5) * (loadTier.multiplier || 1) * 1000); }
-      catch (e) { return REFRESH_MS; }
-    }
-    function refreshLoadTier() {
-      return fetch('/api/load-tier').then(function(r){ return r.json(); }).then(function(j){
-        if (j && j.loadTier) loadTier = j.loadTier;
-      }).catch(function(){});
-    }
+    // Load tier (VRHM.loadTier): multiplier 1 (idle) | 2 (mitigation) | 5 (max), base periods in seconds.
+    function nextStatusDelay() { return VRHM.loadTier.delayMs('vrmonitor', 5, 500); }
+    function refreshLoadTier() { return VRHM.loadTier.refresh(); }
     var NATURAL_W     = 480;    // natural render width of the status iframe
     var NO_STREAM_W   = 240;    // CSS width of offline tile (matches min() in .cell.no-stream)
     var NATURAL_H     = 260;    // fallback render height of the status iframe
@@ -2403,6 +2393,7 @@
             .catch(function() {});
         });
         setInterval(function() {
+          if (document.hidden) return;   // nothing to lay out in a background tab
           document.querySelectorAll('#grid .cell:not(.no-stream)').forEach(adaptCellAspectRatio);
         }, 1500);
       });

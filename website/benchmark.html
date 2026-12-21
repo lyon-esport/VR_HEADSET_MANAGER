@@ -722,7 +722,7 @@
       (p.phase || '') + left + ' - about ' + fmtDur(eta) + ' remaining (elapsed ' + fmtDur(elapsed) + ')');
     $('prog-text').textContent = txt;
   }
-  setInterval(renderProgress, 1000);
+  setInterval(function () { if (!document.hidden) renderProgress(); }, 1000);
 
   /* ---------- results ---------- */
   function loadResult() {
