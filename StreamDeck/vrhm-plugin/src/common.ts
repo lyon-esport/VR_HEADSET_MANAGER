@@ -99,6 +99,11 @@ export abstract class VrhmAction<S extends JsonObject> extends SingletonAction<S
 	}
 
 	override onWillDisappear(ev: WillDisappearEvent<S>): void {
+		// A key removed (or a page switched) while held must not fire its long press later.
+		const t = this.downAt.get(ev.action.id);
+		if (t) clearTimeout(t);
+		this.downAt.delete(ev.action.id);
+		this.longFired.delete(ev.action.id);
 		this.keys.delete(ev.action.id);
 		this.lastImage.delete(ev.action.id);
 		this.lastTitle.delete(ev.action.id);
@@ -140,6 +145,26 @@ export abstract class VrhmAction<S extends JsonObject> extends SingletonAction<S
 			return;
 		}
 		await this.run(k, () => this.press(k));
+	}
+
+	/**
+	 * Runs one request with the key showing "..." (store.busy), then the OK tick or the alert.
+	 * A second press while it runs is ignored. refresh: re-read the status right after.
+	 */
+	protected async busyRun(k: KeyCtx<S>, fn: () => Promise<boolean>, refresh = false): Promise<void> {
+		if (store.busy.has(k.action.id)) return;
+		store.busy.add(k.action.id);
+		void this.safeDraw(k);
+		let ok = false;
+		try {
+			ok = await fn();
+		} finally {
+			store.busy.delete(k.action.id);
+			void this.safeDraw(k);
+		}
+		if (ok) await k.action.showOk();
+		else await k.action.showAlert();
+		if (refresh) store.refreshSoon();
 	}
 
 	private async run(k: KeyCtx<S>, fn: () => unknown): Promise<void> {

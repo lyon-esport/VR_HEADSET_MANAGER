@@ -4,7 +4,7 @@
 // The `index` setting (1-based) picks the item; the template profiles number them in order.
 
 import streamDeck, { action } from "@elgato/streamdeck";
-import { displayName, fetchDataUri, get, getServerUrl, post } from "../api";
+import { cachedDataUri, displayName, get, getServerUrl, peekDataUri, post } from "../api";
 import { KeyCtx, PROFILES, VrhmAction, switchTo } from "../common";
 import { C, face } from "../render";
 import { store } from "../store";
@@ -21,7 +21,6 @@ function slotIndex(k: KeyCtx<SlotSettings>): number {
 // ---- favourites -----------------------------------------------------------------------------
 type Fav = { package: string; displayName: string; localIconPath: string };
 const favCache = new Map<number, { at: number; items: Fav[] }>();
-const iconCache = new Map<string, string | null>();
 const favLoading = new Set<number>();
 
 async function loadFavorites(id: number, name: string): Promise<void> {
@@ -35,7 +34,7 @@ async function loadFavorites(id: number, name: string): Promise<void> {
 			favCache.set(id, { at: Date.now(), items: r.data });
 			await Promise.all(
 				r.data.map(async (f) => {
-					if (f.localIconPath && !iconCache.has(f.localIconPath)) iconCache.set(f.localIconPath, await fetchDataUri(f.localIconPath));
+					if (f.localIconPath) await cachedDataUri(f.localIconPath);
 				}),
 			);
 			store.emit("change");
@@ -63,7 +62,7 @@ export class AppSlotAction extends VrhmAction<SlotSettings> {
 		const f = items[slotIndex(k) - 1];
 		if (!f) return this.paint(k, face({ bg: C.server }));
 		const running = store.status.get(h.ID)?.running_app === f.package;
-		const icon = f.localIconPath ? iconCache.get(f.localIconPath) ?? undefined : undefined;
+		const icon = f.localIconPath ? peekDataUri(f.localIconPath, () => store.emit("change")) : undefined;
 		return this.paint(
 			k,
 			face({ bg: running ? C.live : "#000000", image: icon, top: icon ? undefined : f.displayName, bottom: f.displayName, border: running ? C.ok : undefined }),
