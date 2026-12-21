@@ -1779,22 +1779,3 @@ function Limit-StreamMaskCache {
         try { [System.IO.File]::Delete($old.FullName) } catch {}
     }
 }
-
-
-# Turns "transparent outside the lenses" on or off for one view (views.<view>.transparent_corners),
-# for every eye mode of that view. Console counterpart of the checkbox in the visual view editor.
-# Example: Set-ViewTransparentCorners -Model 'Quest 3' -View 'square' -Enabled $true
-function Set-ViewTransparentCorners {
-    param([Parameter(Mandatory)][string]$Model, [Parameter(Mandatory)][string]$View, [Parameter(Mandatory)][bool]$Enabled)
-    return (Update-EyeMergeConfig -Model $Model -Mutate {
-        param($m)
-        $v = $m.views.$View
-        if (-not $v) { throw "View '$View' not found for model '$Model'." }
-        if ($Enabled) {
-            if ($v.PSObject.Properties.Name -contains 'transparent_corners') { $v.transparent_corners = $true }
-            else { $v | Add-Member -NotePropertyName 'transparent_corners' -NotePropertyValue $true }
-        } elseif ($v.PSObject.Properties.Name -contains 'transparent_corners') {
-            $v.PSObject.Properties.Remove('transparent_corners')
-        }
-    })
-}

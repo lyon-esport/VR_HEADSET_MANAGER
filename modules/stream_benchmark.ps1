@@ -169,7 +169,6 @@ function Confirm-StreamBenchmarkPause {
 }
 
 
-
 # ---------------------------------------------------------------------------
 # Options, plan (test grid) and estimate
 # ---------------------------------------------------------------------------
@@ -2043,30 +2042,6 @@ function Get-StreamBenchmarkLoadEstimate {
         MaxHeadsets = $maxN
         Fits = ($cpu -le $MaxCpu) -and -not (@($gpuOut) | Where-Object { -not $_.Fits }) -and $fpsOk
     }
-}
-
-
-function Get-StreamBenchmarkLinearFit {
-    <#
-    .SYNOPSIS
-    Least squares y = A + B x over paired -X / -Y (internal): @{A;B;Rmse;N}. With fewer than two
-    distinct x the line goes through the origin (B = mean y / mean x), which is what a single
-    measured point can honestly say about a cost that is zero at zero pixels per second.
-    #>
-    param([double[]]$X, [double[]]$Y)
-    $n = [Math]::Min($X.Count, $Y.Count)
-    if ($n -eq 0) { return @{ A = 0.0; B = 0.0; Rmse = 0.0; N = 0 } }
-    $mx = ($X | Measure-Object -Average).Average; $my = ($Y | Measure-Object -Average).Average
-    $sxx = 0.0; $sxy = 0.0
-    for ($i = 0; $i -lt $n; $i++) { $sxx += ($X[$i] - $mx) * ($X[$i] - $mx); $sxy += ($X[$i] - $mx) * ($Y[$i] - $my) }
-    if (@($X | Select-Object -Unique).Count -lt 2 -or $sxx -le 0) {
-        $a = 0.0; $b = if ($mx -gt 0) { $my / $mx } else { 0.0 }
-    } else {
-        $b = $sxy / $sxx; $a = $my - $b * $mx
-    }
-    $se = 0.0
-    for ($i = 0; $i -lt $n; $i++) { $r = $Y[$i] - ($a + $b * $X[$i]); $se += $r * $r }
-    return @{ A = $a; B = $b; Rmse = [Math]::Sqrt($se / $n); N = $n }
 }
 
 
