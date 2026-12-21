@@ -425,15 +425,30 @@ function Test-RequestPath {
 # Probe 1: ICMP ping to 8.8.8.8 (Google public DNS - no DNS lookup needed).
 # Probe 2: DNS resolution of 'dns.google' (proves DNS is working end-to-end).
 # Internet is considered UP if at least one probe succeeds.
+# The answer is reused for 15 s (a web request must not wait up to 3 s on every call);
+# -NoCache forces a fresh probe (console "check internet" item).
+# Example: if (-not (Test-InternetConnectivity)) { ... }
 function Test-InternetConnectivity {
     param(
-        [int]$TimeoutMs = 3000
+        [int]$TimeoutMs = 3000,
+        [switch]$NoCache
     )
+    $now = [DateTime]::UtcNow
+    if (-not $NoCache -and $script:InternetCheckCache -and ($now - $script:InternetCheckCache.At).TotalSeconds -lt 15) {
+        return $script:InternetCheckCache.Ok
+    }
     $ping   = [System.Net.NetworkInformation.Ping]::new()
-    $reply  = try { $ping.Send('8.8.8.8', $TimeoutMs) } catch { $null }
-    $pingOk = ($reply -and $reply.Status -eq 'Success')
-    $dnsOk  = try { $null = [System.Net.Dns]::GetHostAddresses('dns.google'); $true } catch { $false }
-    return ($pingOk -or $dnsOk)
+    try {
+        $reply  = try { $ping.Send('8.8.8.8', $TimeoutMs) } catch { $null }
+        $pingOk = ($reply -and $reply.Status -eq 'Success')
+    } finally { $ping.Dispose() }
+    $dnsOk = $false
+    if (-not $pingOk) {
+        $dnsOk = try { $null = [System.Net.Dns]::GetHostAddresses('dns.google'); $true } catch { $false }
+    }
+    $ok = [bool]($pingOk -or $dnsOk)
+    $script:InternetCheckCache = @{ At = $now; Ok = $ok }
+    return $ok
 }
 
 

@@ -698,7 +698,7 @@ function Get-CockpitKeymap {
             } else { Set-CockpitNotice -Text $msg.MenuWebServerDisabled -Kind err }
         } },
         @{ Key = 'I'; Group = 'Site';     Label = $c.TileInternet;   Action = {
-            if (Test-InternetConnectivity) { Set-CockpitNotice -Text $msg.InternetOK.Trim() -Kind ok }
+            if (Test-InternetConnectivity -NoCache) { Set-CockpitNotice -Text $msg.InternetOK.Trim() -Kind ok }
             else { Set-CockpitNotice -Text $msg.InternetProblem.Trim() -Kind err }
         } },
         @{ Key = 'V'; Group = 'System';   Label = $c.TileServices;   Action = { Show-SubMenu-Services } },

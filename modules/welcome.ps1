@@ -65,7 +65,7 @@ function Start-WelcomeBrowserLauncher {
         [int]$TimeoutSec = 30
     )
     $url = "http://localhost:$Port/$Page"
-    Start-Job -ScriptBlock {
+    $job = Start-Job -ScriptBlock {
         param($url, $port, $timeoutSec)
         $deadline = (Get-Date).AddSeconds($timeoutSec)
         while ((Get-Date) -lt $deadline) {
@@ -77,11 +77,20 @@ function Start-WelcomeBrowserLauncher {
                     Start-Process $url
                     return
                 }
-                $client.Close()
-            } catch { }
+            } catch { } finally { if ($client) { try { $client.Close() } catch { } } }
             Start-Sleep -Milliseconds 500
         }
-    } -ArgumentList $url, $Port, $TimeoutSec | Out-Null
+    } -ArgumentList $url, $Port, $TimeoutSec
+    # Remove the job once it ends, so it does not stay in the session job table.
+    try {
+        Register-ObjectEvent -InputObject $job -EventName StateChanged -Action {
+            if ($Sender.State -in @('Completed', 'Failed', 'Stopped')) {
+                Remove-Job -Job $Sender -Force -ErrorAction SilentlyContinue
+                Unregister-Event -SourceIdentifier $EventSubscriber.SourceIdentifier -ErrorAction SilentlyContinue
+                Remove-Job -Name $EventSubscriber.SourceIdentifier -Force -ErrorAction SilentlyContinue
+            }
+        } | Out-Null
+    } catch { }
 }
 
 

@@ -201,57 +201,20 @@ function Get-IpRange {
                     Write-Error -Message 'The number following the / must be between 7 and 30'
                     break
                 }
-                #Convert IP into binary
-                #Split IP into different octects and for each one, figure out the binary with leading zeros and add to the total
-                $Octets = $IP -split '\.'
-                $IPInBinary = @()
-                foreach ($Octet in $Octets) {
-                    #convert to binary
-                    $OctetInBinary = [convert]::ToString($Octet, 2)
-                    #get length of binary string add leading zeros to make octet
-                    $OctetInBinary = ('0' * (8 - ($OctetInBinary).Length) + $OctetInBinary)
-                    $IPInBinary = $IPInBinary + $OctetInBinary
-                }
-                $IPInBinary = $IPInBinary -join ''
-                #Get network ID by subtracting subnet mask
+                # Integer arithmetic on the 32-bit address (the old binary-string loop with
+                # array += was quadratic: about 10 s for a /16).
+                $Octets = @($IP -split '\.' | ForEach-Object { [uint32]$_ })
+                $addr = ($Octets[0] -shl 24) -bor ($Octets[1] -shl 16) -bor ($Octets[2] -shl 8) -bor $Octets[3]
                 $HostBits = 32 - $SubnetBits
-                $NetworkIDInBinary = $IPInBinary.Substring(0, $SubnetBits)
-                #Get host ID and get the first host ID by converting all 1s into 0s
-                $HostIDInBinary = $IPInBinary.Substring($SubnetBits, $HostBits)
-                $HostIDInBinary = $HostIDInBinary -replace '1', '0'
-                #Work out all the host IDs in that subnet by cycling through $i from 1 up to max $HostIDInBinary (i.e. 1s stringed up to $HostBits)
-                #Work out max $HostIDInBinary
-                $imax = [convert]::ToInt32(('1' * $HostBits), 2) - 1
-                $IPs = @()
-                #Next ID is first network ID converted to decimal plus $i then converted to binary
-                For ($i = 1 ; $i -le $imax ; $i++) {
-                    #Convert to decimal and add $i
-                    $NextHostIDInDecimal = ([convert]::ToInt32($HostIDInBinary, 2) + $i)
-                    #Convert back to binary
-                    $NextHostIDInBinary = [convert]::ToString($NextHostIDInDecimal, 2)
-                    #Add leading zeros
-                    #Number of zeros to add
-                    $NoOfZerosToAdd = $HostIDInBinary.Length - $NextHostIDInBinary.Length
-                    $NextHostIDInBinary = ('0' * $NoOfZerosToAdd) + $NextHostIDInBinary
-                    #Work out next IP
-                    #Add networkID to hostID
-                    $NextIPInBinary = $NetworkIDInBinary + $NextHostIDInBinary
-                    #Split into octets and separate by . then join
-                    $IP = @()
-                    For ($x = 1 ; $x -le 4 ; $x++) {
-                        #Work out start character position
-                        $StartCharNumber = ($x - 1) * 8
-                        #Get octet in binary
-                        $IPOctetInBinary = $NextIPInBinary.Substring($StartCharNumber, 8)
-                        #Convert octet into decimal
-                        $IPOctetInDecimal = [convert]::ToInt32($IPOctetInBinary, 2)
-                        #Add octet to IP
-                        $IP += $IPOctetInDecimal
-                    }
-                    #Separate by .
-                    $IP = $IP -join '.'
-                    $IPs += $IP
+                $hostMask = [uint32]([Math]::Pow(2, $HostBits) - 1)
+                $network  = [uint32]($addr -band (-bnot $hostMask -band [uint32]::MaxValue))
+                $imax     = [int]($hostMask - 1)
+                $IPs = New-Object 'System.Collections.Generic.List[string]' ([Math]::Max(0, $imax))
+                for ($i = 1; $i -le $imax; $i++) {
+                    $n = [uint32]($network + $i)
+                    $IPs.Add(('{0}.{1}.{2}.{3}' -f (($n -shr 24) -band 255), (($n -shr 16) -band 255), (($n -shr 8) -band 255), ($n -band 255)))
                 }
+                $IPs = $IPs.ToArray()
                 Write-Output -InputObject $IPs
             } else {
                 Write-Error -Message "Subnet [$subnet] is not in a valid format"
@@ -268,6 +231,9 @@ function Get-IpRange {
 
 #test-port -hostname "192.168.1.243"
 function Test-Port {
+    # TCP connect probe. Returns [pscustomobject]@{ hostname; port; open }. Never throws: a DNS
+    # failure, a refused connection or a timeout all give open = $false. The socket is always
+    # disposed. Example: (Test-Port -hostname 192.168.1.37 -port 5555 -timeout 300).open
     param (
         [Parameter(Mandatory=$true)]
         [string]$hostname,  # Hostname or IP address
@@ -275,30 +241,21 @@ function Test-Port {
         [int]$timeout = 200 # Wait timeout in milliseconds
     )
 
-    $requestCallback = $state = $null
-    $client = New-Object System.Net.Sockets.TcpClient
-
-    # Start the connection attempt
-    $beginConnect = $client.BeginConnect($hostname, $port, $requestCallback, $state)
-
-    # Wait for the specified timeout duration
-    $startTime = Get-Date
-    while (-not $client.Connected -and ((Get-Date) - $startTime).TotalMilliseconds -lt $timeout) {
-        Start-Sleep -Milliseconds 10  # Wait 10ms to avoid overloading the CPU
-    }
-
-    # Check whether the connection succeeded
-    if ($client.Connected) {
-        $open = $true
-    } else {
+    $open = $false
+    $client = $null
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $async = $client.BeginConnect($hostname, $port, $null, $null)
+        if ($async.AsyncWaitHandle.WaitOne([Math]::Max(1, $timeout), $false)) {
+            # EndConnect throws on a refused connection: that is a closed port.
+            try { $client.EndConnect($async); $open = $client.Connected } catch { $open = $false }
+        }
+    } catch {
         $open = $false
+    } finally {
+        if ($client) { try { $client.Close() } catch { } }
     }
 
-    # Close the connection
-    $client.Close()
-    Remove-Variable $beginConnect -ErrorAction SilentlyContinue
-
-    # Return the object with the test result
     return [pscustomobject]@{
         hostname = $hostname
         port     = $port
