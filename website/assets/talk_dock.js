@@ -76,8 +76,15 @@
   function listen() {
     var ch = null;
     try { ch = new BroadcastChannel('vrhm-call'); } catch (e) { ch = null; }
+    // The Talk page of the dock also posts its state to this window: the only way when it is another origin.
+    window.addEventListener('message', function (e) {
+      if (!frame || e.source !== frame.contentWindow || !e.data || e.data.vrhmCall !== 1) return;
+      onMsg({ data: e.data });
+    });
+    setInterval(paintTab, 1000);
     if (!ch) return;
-    ch.onmessage = function (e) {
+    ch.onmessage = onMsg;
+    function onMsg(e) {
       var m = e.data || {};
       if (!m.from) return;
       if (m.kind === 'state') {
@@ -85,9 +92,8 @@
         else delete peers[m.from];
         paintTab();
       } else if (m.kind === 'gone') { delete peers[m.from]; paintTab(); }
-    };
+    }
     try { ch.postMessage({ kind: 'hello', from: 'dock' + Math.random().toString(36).slice(2, 8), op: '' }); } catch (e) {}
-    setInterval(paintTab, 1000);
   }
 
   function narrow() { return !!(window.matchMedia && window.matchMedia(NARROW).matches); }

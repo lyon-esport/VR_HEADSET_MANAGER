@@ -79,7 +79,14 @@
     var self = Math.random().toString(36).slice(2, 10), peers = {}, ch = null, last = '';
     try { ch = new BroadcastChannel('vrhm-call'); } catch (e) { ch = null; }
     function op() { try { return String(opt.operator() || ''); } catch (e) { return ''; } }
-    function post(m) { if (!ch) return; m.from = self; m.op = op(); try { ch.postMessage(m); } catch (e) {} }
+    // Inside the Video Monitor dock the parent page may be another origin (HTTP page, HTTPS Talk page): BroadcastChannel
+    // does not cross origins, so the call state also goes to the parent window (talk_dock.js reads it).
+    var framed = false; try { framed = window.parent && window.parent !== window; } catch (e) { framed = false; }
+    function post(m) {
+      m.from = self; m.op = op();
+      if (ch) { try { ch.postMessage(m); } catch (e) {} }
+      if (framed && (m.kind === 'state' || m.kind === 'gone')) { try { window.parent.postMessage({ vrhmCall: 1, kind: m.kind, from: m.from, joined: m.joined || null }, '*'); } catch (e) {} }
+    }
     function changed2() { if (opt.onChange) { try { opt.onChange(); } catch (e) {} } }
     function publish(force) {
       var s = {};

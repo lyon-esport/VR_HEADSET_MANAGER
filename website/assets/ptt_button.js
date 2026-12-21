@@ -423,7 +423,8 @@
   function releaseHeld() { buttons.forEach(release2); buttons.forEach(holdUp); }
   window.addEventListener('blur', releaseHeld);
   document.addEventListener('visibilitychange', function () { if (document.hidden) releaseHeld(); });   // a joined call goes on in another tab
-  CM.onChange(function (here) { if (!here && joined && !joined.hold) leave(); if (here) joinTalk(); renderAll(); });
+  // A walkie / phone change (here or in another page of this browser) keeps the call: only the microphone follows the mode.
+  CM.onChange(function () { joinTalk(); renderAll(); });
   window.addEventListener('pagehide', function () {
     if (answer && answer.play) answer.play.close();
     if (answer && answer.owned && navigator.sendBeacon) { try { navigator.sendBeacon('/api/voice/listen', new Blob([JSON.stringify({ headsetId: answer.id, on: false, ifUnused: true })], { type: 'application/json' })); } catch (e) {} }
