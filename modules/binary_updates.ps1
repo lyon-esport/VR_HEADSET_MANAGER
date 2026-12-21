@@ -305,12 +305,11 @@ function Set-BinaryFolderConfig {
         [Parameter(Mandatory = $true)][string]$RelativeFolder,
         [switch]$UpdateTemplate
     )
-    $cfgFile = Join-Path $global:ScriptPath "config\config.json"
+    $cfgFile = Get-ConfigFilePath
     # Read-modify-write under the config lock (re-entrant: the update endpoints already hold it).
-    $lock = Enter-VqaLock -TimeoutMs 5000
-    try {
-        $cfg = Read-ConfigJson -ConfigFilePath $cfgFile -NonInteractive
-        if ($null -eq $cfg) { throw "config\config.json could not be read" }
+    # Throws when config.json cannot be read or written.
+    [void](Update-ConfigJson -Path $cfgFile -Mutate {
+        param($cfg)
         foreach ($path in $ConfigPaths) {
             $parts = $path -split '\.'
             $node = $cfg
@@ -327,10 +326,7 @@ function Set-BinaryFolderConfig {
                 $node | Add-Member -NotePropertyName $leaf -NotePropertyValue $RelativeFolder -Force
             }
         }
-        Write-ConfigJson -Object $cfg -Path $cfgFile -Depth 20
-    } finally {
-        if ($lock) { Exit-VqaLock -Stream $lock }
-    }
+    })
     $null = Get-Config -ConfigFilePath $cfgFile
 
     # The active binary folder changed: drop the startup unblock marker (main.ps1) so the
@@ -541,17 +537,20 @@ function Test-DevVersion {
 #   .gitignore              : scrcpy / mediamtx -> a managed block ignoring every version under
 #                             sources\<parent>\ except the new one; ffmpeg -> nothing to do, the
 #                             existing "/sources/ffmpeg*" rule already ignores any version.
+#   git index               : scrcpy / mediamtx -> every older folder or zip under
+#                             sources\<parent>\ is untracked (git rm --cached, kept on disk).
 # templates\config\config.json is handled by Set-BinaryFolderConfig -UpdateTemplate.
 # Each file is handled independently; a failure is logged as WARNING and never throws, because
 # the download and config.json write it follows already succeeded.
-# Returns @{ Dev; ReleaseInclude; GitIgnore } (booleans: file was changed).
+# Returns @{ Dev; ReleaseInclude; GitIgnore } (booleans: file was changed) and Untracked
+# (number of older version folders/zips untracked).
 # Example: Sync-DevBinaryTracking -Binary scrcpy -RelativeFolder 'scrcpy\scrcpy-win64-v4.2'
 function Sync-DevBinaryTracking {
     param(
         [Parameter(Mandatory = $true)][ValidateSet('scrcpy', 'mediamtx', 'ffmpeg')][string]$Binary,
         [Parameter(Mandatory = $true)][string]$RelativeFolder
     )
-    $out = @{ Dev = $false; ReleaseInclude = $false; GitIgnore = $false }
+    $out = @{ Dev = $false; ReleaseInclude = $false; GitIgnore = $false; Untracked = 0 }
     if (-not (Test-DevVersion)) { return $out }
     $out.Dev = $true
 
@@ -661,6 +660,29 @@ function Sync-DevBinaryTracking {
             }
         } catch {
             Write-Log ("Sync-DevBinaryTracking: .gitignore not updated: " + $_.Exception.Message) -Level WARNING
+        }
+
+        # --- untrack the older versions: .gitignore does not untrack files that are already
+        # committed, so every old folder stayed in Git (50-100 MB each). git rm --cached keeps
+        # them on disk; the deletion is staged for the next commit.
+        try {
+            $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($git -and (Test-Path -LiteralPath (Join-Path $global:ScriptPath '.git'))) {
+                $prefix  = "sources/{0}/" -f $spec.Parent
+                $tracked = @(& $git.Source -C $global:ScriptPath ls-files -- $prefix 2>$null)
+                $stale   = @($tracked | Where-Object { $_ -and $_.StartsWith($prefix) } |
+                    ForEach-Object { ($_.Substring($prefix.Length) -split '/')[0] } |
+                    Where-Object { $_ -and $_ -ne $leaf } | Sort-Object -Unique)
+                foreach ($name in $stale) {
+                    & $git.Source -C $global:ScriptPath rm -r --cached --quiet -- ($prefix + $name) 2>$null | Out-Null
+                    if ($LASTEXITCODE -eq 0) { $out.Untracked++ }
+                }
+                if ($out.Untracked -gt 0) {
+                    Write-Log ("Sync-DevBinaryTracking: untracked {0} older {1} item(s) under {2} (kept on disk, commit to apply)" -f $out.Untracked, $Binary, $prefix) -Level INFO
+                }
+            }
+        } catch {
+            Write-Log ("Sync-DevBinaryTracking: older versions not untracked: " + $_.Exception.Message) -Level WARNING
         }
     }
     return $out

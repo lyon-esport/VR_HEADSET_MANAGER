@@ -728,7 +728,7 @@ function Test-EyeMergeProfile {
 # Example: Update-EyeMergeParameters
 function Update-EyeMergeParameters {
     try {
-        $cfgPath = Join-Path $global:ScriptPath 'config\config.json'
+        $cfgPath = Get-ConfigFilePath
         if (-not (Test-Path -LiteralPath $cfgPath)) { return }
         $stamp = [System.IO.File]::GetLastWriteTimeUtc($cfgPath)
         if ($script:EyeMergeConfigStamp -and $script:EyeMergeConfigStamp -eq $stamp) { return }
@@ -1022,7 +1022,7 @@ function Get-EyeMergeMaps {
         $res.Key = $key; $res.Prefix = $prefix
 
         if (Test-Path -LiteralPath $metaPath) {
-            $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $meta = Read-JsonFile -Path $metaPath
             $allThere = @('bx','by','ox','oy','w' | Where-Object { -not (Test-Path -LiteralPath "$prefix.$_.raw") }).Count -eq 0
             if ($allThere) {
                 $res.Width = [int]$meta.Width; $res.Height = [int]$meta.Height; $res.Crop = $meta.Crop; $res.Ok = $true
@@ -1462,27 +1462,26 @@ function Find-HeadsetIpdFromFrame {
 # BOM, depth 20), reload globals. Returns $true/$false.
 function Update-EyeMergeConfig {
     param([Parameter(Mandatory)][string]$Model, [Parameter(Mandatory)][scriptblock]$Mutate, [switch]$CreateModel)
-    $cfgPath = Join-Path $global:ScriptPath 'config\config.json'
-    $cfgLock = Enter-VqaLock -TimeoutMs 5000
+    $cfgPath = Get-ConfigFilePath
     try {
-        $cfg = Read-ConfigJson -ConfigFilePath $cfgPath -NonInteractive
-        if (-not $cfg -or -not $cfg.scrcpy -or -not $cfg.scrcpy.parameters) {
-            Write-Log 'Eye merge: config.json could not be read.' -Level ERROR
-            return $false
+        $written = Update-ConfigJson -Path $cfgPath -Mutate {
+            param($cfg)
+            if (-not $cfg.scrcpy -or -not $cfg.scrcpy.parameters) {
+                Write-Log 'Eye merge: config.json could not be read.' -Level ERROR
+                return $false
+            }
+            $modelObj = $cfg.scrcpy.parameters.$Model
+            if (-not $modelObj) {
+                if (-not $CreateModel) { Write-Log ("Eye merge: model '{0}' not found in config.json." -f $Model) -Level ERROR; return $false }
+                $modelObj = [PSCustomObject]@{ views = [PSCustomObject]@{}; max_size = 0; video_codec = 'h264'; video_encoder = ''; video_buffer = 50; stay_awake = $true }
+                $cfg.scrcpy.parameters | Add-Member -NotePropertyName $Model -NotePropertyValue $modelObj
+            }
+            [void](& $Mutate $modelObj)
         }
-        $modelObj = $cfg.scrcpy.parameters.$Model
-        if (-not $modelObj) {
-            if (-not $CreateModel) { Write-Log ("Eye merge: model '{0}' not found in config.json." -f $Model) -Level ERROR; return $false }
-            $modelObj = [PSCustomObject]@{ views = [PSCustomObject]@{}; max_size = 0; video_codec = 'h264'; video_encoder = ''; video_buffer = 50; stay_awake = $true }
-            $cfg.scrcpy.parameters | Add-Member -NotePropertyName $Model -NotePropertyValue $modelObj
-        }
-        & $Mutate $modelObj
-        Write-ConfigJson -Object $cfg -Path $cfgPath -Depth 20
+        if (-not $written) { return $false }
     } catch {
         Write-Log ("Eye merge: config update for '{0}' failed: {1}" -f $Model, $_.Exception.Message) -Level ERROR
         return $false
-    } finally {
-        if ($cfgLock) { Exit-VqaLock -Stream $cfgLock }
     }
     Get-Config -ConfigFilePath $cfgPath | Out-Null
     # A running merged stream no longer matches a changed calibration / crop / depth / main eye:

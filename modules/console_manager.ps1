@@ -4059,7 +4059,7 @@ function Show-SubMenu-AdbWifiModes {
         if ($choice -in @('0', 'ESC')) { return }
         if ($choice -notin @('1', '2', '3', '4')) { continue }
 
-        $cfgPath = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath "config\config.json" }
+        $cfgPath = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Get-ConfigFilePath }
         $saved = $false
         $cfgLock = Enter-VqaLock -TimeoutMs 5000
         try {

@@ -806,7 +806,7 @@
   // hasAdvancedAgent() on kiosk_screens.html); none -> the row stays greyed out.
   // Calls onReady(ids) with the ids that can be shut down.
   window.TopBar._loadShutdownKiosks = function(rowEl, chkEl, labelEl, onReady) {
-    function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
     function setState(kiosks) {
       var ids = kiosks.map(function(k) { return k.ID; });
       var names = kiosks.map(function(k) { return k.Name || k.IPAddress || ('#' + k.ID); });

@@ -15,6 +15,44 @@ function Read-ConfigFileText {
     }
 }
 
+# Full path of the live config.json. One place for the path every module used to build itself.
+# Example: $cfgPath = Get-ConfigFilePath
+function Get-ConfigFilePath {
+    return (Join-Path -Path $global:ScriptPath -ChildPath 'config\config.json')
+}
+
+# Parsed content of any JSON file (UTF-8, BOM tolerated, literal path), read with ReadWrite +
+# Delete sharing like the config reader. A sharing violation (a writer swapping the file in) is
+# retried up to -Retries times, 50..250 ms apart. An empty file gives $null. Throws when the file
+# is missing, unreadable after the retries, or not valid JSON - a drop-in for
+# "Get-Content -Raw | ConvertFrom-Json" inside an existing try/catch. A JSON array is returned
+# as one array (not unrolled), as ConvertFrom-Json gives it.
+# Example: $meta = Read-JsonFile -Path $metaPath
+function Read-JsonFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$Retries = 5
+    )
+    $text = $null
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            $text = Read-ConfigFileText -Path $Path
+            break
+        } catch {
+            $ex = $_.Exception
+            if ($ex -is [System.Management.Automation.MethodInvocationException] -and $ex.InnerException) { $ex = $ex.InnerException }
+            $notFound = ($ex -is [System.IO.FileNotFoundException]) -or ($ex -is [System.IO.DirectoryNotFoundException])
+            $ioError  = ($ex -is [System.IO.IOException]) -or ($ex -is [System.UnauthorizedAccessException])
+            if ($notFound -or -not $ioError -or $attempt -gt $Retries) { throw }
+            Start-Sleep -Milliseconds (50 * $attempt)
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    $obj = $text | ConvertFrom-Json -ErrorAction Stop
+    if ($obj -is [array]) { return ,$obj }
+    return $obj
+}
+
 function Read-ConfigJson {
     <#
     .SYNOPSIS

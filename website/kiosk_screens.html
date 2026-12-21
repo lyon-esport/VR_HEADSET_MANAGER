@@ -1244,7 +1244,7 @@
 
     // Mirrors PowerShell Convert-Displayname: replace spaces with underscores
     function toDisplayName(name) {
-      return name.replace(/ /g, '_');
+      return VRHM.toDisplayName(name);   // null-safe shared version
     }
 
     // Builds this page's own video URL for a headset (same technique as
