@@ -182,22 +182,34 @@ class Store extends EventEmitter {
 	private talkJson = "";
 	private voiceIds = new Set<string>();
 	private voiceTimer: NodeJS.Timeout | undefined;
+	/** True while one pollVoice run is between its start and its re-arm: a key appearing then starts no second loop. */
+	private voicePolling = false;
 	private voiceGroupsAt = 0;
 	private voiceConfigAt = 0;
 	private voiceJson = "";
 
 	watchVoice(context: string): void {
 		this.voiceIds.add(context);
-		if (!this.voiceTimer) void this.pollVoice();
+		if (!this.voiceTimer && !this.voicePolling) void this.pollVoice();
 	}
 	unwatchVoice(context: string): void {
 		this.voiceIds.delete(context);
 	}
 
 	private async pollVoice(): Promise<void> {
+		if (this.voicePolling) return;
 		if (this.voiceTimer) clearTimeout(this.voiceTimer);
 		this.voiceTimer = undefined;
 		if (this.voiceIds.size === 0) return;
+		this.voicePolling = true;
+		try {
+			await this.pollVoiceOnce();
+		} finally {
+			this.voicePolling = false;
+		}
+		if (this.voiceIds.size > 0 && !this.voiceTimer) this.voiceTimer = setTimeout(() => void this.pollVoice(), 1000);
+	}
+	private async pollVoiceOnce(): Promise<void> {
 		let changed = false;
 		if (this.serverOnline || this.voice === undefined) {
 			changed = (await this.fetchVoiceState()) !== undefined && this.voiceJson !== this.lastEmittedVoice;
@@ -218,7 +230,6 @@ class Store extends EventEmitter {
 			this.lastEmittedVoice = this.voiceJson;
 			this.emit("change");
 		}
-		this.voiceTimer = setTimeout(() => void this.pollVoice(), 1000);
 	}
 	private lastEmittedVoice = "";
 

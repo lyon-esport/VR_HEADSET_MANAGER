@@ -209,20 +209,20 @@ export class SoundAction extends VrhmAction<Settings> {
 		return r.ok;
 	}
 
-	/** Changes PTT.min_voice_volume_pct in the server configuration (same save as the configuration page). */
+	/**
+	 * Changes the headset speaker level of every headset (PTT.headset_speaker_pct, was min_voice_volume_pct)
+	 * through POST /api/voice/levels, which writes that one key only: a whole-config save could overwrite an edit
+	 * made meanwhile on the configuration page.
+	 */
 	private async setMinVoice(delta: number): Promise<boolean> {
-		const c = await get<any>("/api/config", 8000);
-		if (!c.ok || !c.data || typeof c.data !== "object") return false;
-		const cfg = c.data;
-		if (!cfg.PTT || typeof cfg.PTT !== "object") cfg.PTT = {};
-		const cur = Number(cfg.PTT.min_voice_volume_pct ?? store.minVoicePct ?? 50);
+		const l = await get<any>("/api/voice/levels", 8000);
+		const cur = Number(l.ok && l.data && l.data.speaker !== undefined ? l.data.speaker : (store.minVoicePct ?? 50));
 		const base = Number.isFinite(cur) ? cur : 50;
 		const next = Math.max(0, Math.min(100, base + delta));
 		if (next === base) return true;
-		cfg.PTT.min_voice_volume_pct = next;
-		const r = await post("/api/config/save", cfg, 15000);
+		const r = await post("/api/voice/levels", { headsetId: 0, kind: "speaker", value: next }, 15000);
 		if (!r.ok) {
-			streamDeck.logger.warn(`config save failed: ${r.error}`);
+			streamDeck.logger.warn(`speaker level save failed: ${r.error}`);
 			return false;
 		}
 		store.minVoicePct = next;
