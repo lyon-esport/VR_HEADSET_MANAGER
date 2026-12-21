@@ -205,8 +205,9 @@ function ConvertFrom-BatteryDump {
     }
 
     # Charging state
-    # Charging = connected to power: AC, USB or wireless source plugged (same meaning as the companion).
-    $chargingMatch = @($batteryInfo | Select-String "(AC|USB|Wireless) powered:\s+(true|false)")
+    # Charging = connected to power: AC, USB, wireless or dock source plugged (same meaning as the companion
+    # and ConvertFrom-BatteryPowerDump).
+    $chargingMatch = @($batteryInfo | Select-String "(AC|USB|Wireless|Dock) powered:\s+(true|false)")
     if ($chargingMatch.Count -gt 0) {
         $result.Charging = (@($chargingMatch | Where-Object { $_.Matches[0].Groups[2].Value -eq "true" }).Count -gt 0)
     }
