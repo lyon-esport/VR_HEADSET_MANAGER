@@ -347,11 +347,23 @@
       // Polling: fetch only JSON data, update DOM in-place (no full-page reload)
       (function () {
         var INTERVAL_MS = 2000;
+        // Inside the Video Monitor the parent page sends this headset's row of its own
+        // /api/headsets-status poll (postMessage, same origin): no request of our own while it
+        // keeps coming (FED_MS). Standalone (OBS source, direct link) nothing comes: we poll.
+        var FED_MS = 15000, _fedAt = 0;
+        window.addEventListener('message', function (e) {
+          if (e.origin !== location.origin || window.parent === window || e.source !== window.parent) return;
+          var m = e.data;
+          if (!m || m.type !== 'vrhm-headset-status' || String(m.id) !== String(_ID) || !m.data) return;
+          _fedAt = Date.now();
+          try { _updateFromJson(m.data); } catch (err) {}
+        });
         // Guarded poller for an OBS Browser Source: chained setTimeout (a slow answer never
         // overlaps the next request), x2 backoff up to 30 s while the server is down, and
         // NO hidden-tab pause - an OBS source can report itself hidden while on air.
         var _errors = 0;
         function refresh() {
+          if (_fedAt && Date.now() - _fedAt < FED_MS) { setTimeout(refresh, INTERVAL_MS); return; }
           fetch('/api/headset-status?id=' + encodeURIComponent(_ID), { cache: 'no-store' })
             .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
             .then(function (d) { _errors = 0; _updateFromJson(d); })

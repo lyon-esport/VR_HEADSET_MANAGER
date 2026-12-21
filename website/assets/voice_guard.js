@@ -45,7 +45,7 @@
   var LIMIT = 0.7;                     // output peak
   var FFT_N = 1024, HOWL_CHECKS = 6, HOWL_SHARE = 0.75, HOWL_MIN_POWER = 1e-5;   // 6 x 50 ms
   var NOTCH_MAX = 6, NOTCH_S = 15;
-  var EN = 512, EH = 128, EB = EN / 2 + 1;      // echo canceller: 10.7 ms frames, 2.7 ms apart (this is also the delay it adds)
+  var EN = 512, EH = 128, EB = EN / 2 + 1;      // echo canceller: 10.7 ms frames, 2.7 ms apart (the delay it adds once working)
   var E_PRE_MS = 16, E_SPAN_MS = 130;           // the delays it models: from 16 ms before the one found to 114 ms after it
   var E_TOP_HZ = 8000;                          // above this the bands follow the ones below
   var E_FORGET = 0.9997, E_LEAK = 0.06, E_OVER = 1.6, E_FLOOR = 0.03;
@@ -70,7 +70,9 @@
   // Removes a delayed copy of the reference from a signal. In every frequency band a Kalman filter learns how the
   // reference comes back (delay, room, loudness); its own uncertainty slows it down while somebody speaks over the
   // echo, so no separate double talk detection is needed. What the filter cannot predict (voice codec, speaker
-  // distortion) is lowered by a spectral gain. Does nothing, apart from its delay, until setLag is called.
+  // distortion) is lowered by a spectral gain. Until setLag is called the sound passes straight through, without the
+  // frame delay (a Listen with no echo, the usual case, gets no extra latency); from then on the delayed, cleaned
+  // signal is used, faded in over one hop (2.7 ms) so the step of about 10 ms makes no click.
   function EchoCanceller(rate, maxLag) {
     this.rate = rate;
     this.taps = Math.ceil(E_SPAN_MS / 1000 * rate / EH);
@@ -85,11 +87,12 @@
     this.wr = new Float64Array(m); this.wi = new Float64Array(m); this.p = new Float64Array(m);
     this.psi = new Float64Array(EB); this.g = new Float64Array(EB).fill(1); this.pe = new Float64Array(EB); this.pr = new Float64Array(EB);
     this.re = new Float64Array(EN); this.im = new Float64Array(EN);
-    this.lag = 0; this.head = 0; this.echo = 0; this.left = 0;
+    this.lag = 0; this.head = 0; this.echo = 0; this.left = 0; this.fade = 0;
   }
   EchoCanceller.prototype.setLag = function (lag) {
     var pre = E_PRE_MS / 1000 * this.rate, d = lag - this.lag;
     if (this.lag && d > -pre * 0.6 && d < this.rate * 0.05) return;      // still inside the delays it models
+    if (!this.lag) this.fade = EH;                                          // leaves pass-through: fade the delayed path in
     this.lag = lag; this.base = Math.max(EN, Math.round(lag - pre));
     this.wr.fill(0); this.wi.fill(0); this.p.fill(0.05); this.psi.fill(1e-6); this.echo = this.left = 0;
     for (var t = this.taps - 1; t >= 0; t--) this.frame(t * EH);          // the past of the reference, oldest first
@@ -107,6 +110,8 @@
     this.q[this.k] = x;
     var y = this.ola[this.k];
     if (++this.k >= EH) { this.k = 0; this.step(); }
+    if (!this.lag) return x;
+    if (this.fade > 0) { var a = 1 - this.fade / EH; this.fade--; return y * a + x * (1 - a); }
     return y;
   };
   EchoCanceller.prototype.step = function () {

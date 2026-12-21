@@ -1324,7 +1324,7 @@
     Promise.all([MetricChart.loadThresholds(), Accessories.loadThresholds()]).finally(statusLoop);
     // Push (ADR-0020): re-fetch as soon as the monitor writes a status change. The timer
     // above stays as the fallback when the push channel is unavailable.
-    if (window.LiveEvents) { LiveEvents.subscribe('headset_status', pollHeadsetsStatus); }
+    if (window.LiveEvents) { LiveEvents.subscribe('headset_status', pollHeadsetsStatus, 2000); }
 
     // Headset settings shown over the table (the page stays loaded), same overlay as the capture view
     function openSettingsOverlay(dn) {

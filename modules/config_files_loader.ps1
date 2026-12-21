@@ -329,6 +329,10 @@ function Get-Config {
     # How the headset microphone reaches the PC: auto (headset app, scrcpy when it cannot), companion or scrcpy.
     $pttMicSrc = if ($pttCfg -and $null -ne $pttCfg.headset_mic_source) { ([string]$pttCfg.headset_mic_source).Trim().ToLowerInvariant() } else { 'auto' }
     $global:PTT_headset_mic_source = if ($pttMicSrc -in @('auto', 'companion', 'scrcpy')) { $pttMicSrc } else { 'auto' }
+    # Codec of a headset microphone sent by the headset app for a Listen: g722 (no codec delay, the shortest) or
+    # opus (smaller). Both in 20 ms packets.
+    $pttListenCodec = if ($pttCfg -and $null -ne $pttCfg.listen_codec) { ([string]$pttCfg.listen_codec).Trim().ToLowerInvariant() } else { 'g722' }
+    $global:PTT_listen_codec = if ($pttListenCodec -in @('g722', 'opus')) { $pttListenCodec } else { 'g722' }
     $pttHotkey = if ($pttCfg -and $null -ne $pttCfg.hotkey) { ([string]$pttCfg.hotkey).Trim() } else { 'Space' }
     $global:PTT_hotkey = if ($pttHotkey) { $pttHotkey } else { 'Space' }
     # A headset next to the operator plays their voice more quietly (no echo, no howl).
@@ -657,6 +661,9 @@ function Get-Config {
     $global:WebServer_sse_poll_ms       = if ($configContent.WebServer.sse.poll_ms)       { [Math]::Max(100, [int]$configContent.WebServer.sse.poll_ms) } else { 250 }
     $global:WebServer_sse_max_clients   = if ($configContent.WebServer.sse.max_clients)   { [Math]::Max(1, [int]$configContent.WebServer.sse.max_clients) } else { 32 }
     $global:WebServer_sse_heartbeat_sec = if ($configContent.WebServer.sse.heartbeat_sec) { [Math]::Max(5, [int]$configContent.WebServer.sse.heartbeat_sec) } else { 15 }
+    # GET /api/debug/webserver (request counts per route, memory, in-memory collection sizes) answers
+    # only when this is on, and only to this PC. Off by default.
+    $global:WebServer_debug_report      = if ($null -ne $configContent.WebServer.debug_report) { [bool]$configContent.WebServer.debug_report } else { $false }
 
     # mDNS responder
     $mdnsEnabledRaw = if ($null -ne $configContent.MdnsResponder.enabled) { $configContent.MdnsResponder.enabled } else { $false }

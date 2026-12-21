@@ -93,9 +93,14 @@ for (const [gain, delay, opt] of [[0.5, 500], [2, 900], [0, 500], [1, 40, 'pc'],
     H.process(hpOnly.subarray(i, i + 128), clean.subarray(i, i + 128), silent);
   }
   const level = (x, a, b) => { let s = 0; for (let i = a * R; i < b * R; i++) s += x[i] * x[i]; return 10 * Math.log10(s / ((b - a) * R) + 1e-12); };
-  let c = 0, a = 0, b = 0;
-  for (let i = 10 * R; i < 15 * R; i++) { c += out[i] * clean[i]; a += out[i] * out[i]; b += clean[i] * clean[i]; }
-  const same = c / Math.sqrt(a * b);
+  // The canceller passes the sound through until it finds an echo, then delays it by its frames (up to 512 samples):
+  // compare at the best alignment.
+  let same = -1;
+  for (let sh = 0; sh <= 512; sh++) {
+    let c = 0, a = 0, b = 0;
+    for (let i = 10 * R; i < 15 * R; i++) { c += out[i] * clean[i - sh]; a += out[i] * out[i]; b += clean[i - sh] * clean[i - sh]; }
+    same = Math.max(same, c / Math.sqrt(a * b));
+  }
   const label = opt ? 'operator microphone hears the PC x' : 'listen echo x';
   if (gain) check(label + gain + ', ' + delay + ' ms: cancelled', level(out, 4, 8.5) < level(sig, 4, 8.5) - 15, level(sig, 4, 8.5).toFixed(0) + ' dB -> ' + level(out, 4, 8.5).toFixed(0) + ' dB');
   check(label + gain + ', ' + delay + ' ms: the ' + (opt ? 'operator' : 'player') + ' stays', same > (gain > 1 ? 0.7 : 0.9), 'likeness ' + same.toFixed(2));

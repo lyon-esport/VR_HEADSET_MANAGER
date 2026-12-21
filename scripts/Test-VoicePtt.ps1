@@ -44,6 +44,9 @@ $script:kv = @{}
 function Set-DbKeyValue { param([string]$Key, $Value, [int]$Depth = 20) $script:kv[$Key] = (ConvertTo-Json -InputObject $Value -Depth $Depth -Compress) }
 function Get-DbKeyValue { param([string]$Key, $Default = $null) if ($script:kv.ContainsKey($Key)) { return ($script:kv[$Key] | ConvertFrom-Json) } else { return $Default } }
 function Invoke-DbTransaction { param([scriptblock]$Script) return (& $Script) }
+# Named statements without a fake of their own (counter touches): counted by name.
+$script:dbNonQueries = @{}
+function Invoke-DbNonQuery { param([string]$Name, [hashtable]$Parameters) $script:dbNonQueries[$Name] = 1 + [int]$script:dbNonQueries[$Name]; return 1 }
 
 # Registry: 1 A, 2 B, 3 C (placeholder address), 4 D.
 $script:registry = @(
@@ -88,6 +91,11 @@ foreach ($c in @(
         @('auto', '1.10', 99999, 'companion'), @('auto', '1.8.0', 10, 'scrcpy'), @('companion', '', 10, 'companion'), @('scrcpy', '1.8.0', 99999, 'scrcpy'))) {
     Assert-Case ("mic source {0} / app '{1}' / failed {2} s ago -> {3}" -f $c) ((Resolve-VoiceMicSource -Setting $c[0] -AppVersion $c[1] -FailedAgoSec $c[2]) -eq $c[3])
 }
+$lb = Get-VoiceListenMicBody -MicPath 'mic/q3_blue' -Codec 'g722'
+Assert-Case 'listen mic: g722 in 20 ms packets (no blockMs sent), never speech only' ($lb.codec -eq 'g722' -and -not $lb.ContainsKey('blockMs') -and $lb.speechOnly -eq $false -and $lb.path -eq 'mic/q3_blue')
+$lb = Get-VoiceListenMicBody -MicPath 'mic/q3_blue' -Codec 'opus'
+Assert-Case 'listen mic: opus keeps 20 ms (no blockMs sent)' ($lb.codec -eq 'opus' -and -not $lb.ContainsKey('blockMs') -and $lb.speechOnly -eq $false)
+Assert-Case 'listen mic: the default codec is g722' ((Get-VoiceListenMicBody -MicPath 'mic/x').codec -eq 'g722')
 
 # ------------------------------------------------------------------ stop during a start
 Reset-Fakes
@@ -619,6 +627,10 @@ Reset-Fakes
 $H1 = 'hold-aaaa-0001'; $H2 = 'hold-bbbb-0002'
 $r1 = Send-VoiceRemotePtt -Operator 'Manu D.' -Action down -HoldId $H1 -TargetType group -TargetId 2
 Assert-Case 'remote: a key down is queued' ($r1.Ok -and -not $r1.Disabled -and $r1.Seq -gt 0 -and $r1.Path -eq 'ptt/op-manu-d')
+Assert-Case 'remote: a queued command moves the voice_remote counter (the Talk pages read their queue on it, not on app_kv)' ([int]$script:dbNonQueries['voice_remote.touch'] -ge 1)
+$talkJs = [System.IO.File]::ReadAllText((Join-Path $root 'website\assets\vrhm_talk.js'))
+Assert-Case 'remote: the Talk page reads its queue on the voice_remote counter, not on every app_kv change' ($talkJs -match "subscribe\('voice_remote', remoteNudge\)" -and $talkJs -notmatch "subscribe\('app_kv', remoteNudge\)")
+Assert-Case 'remote: migration 016 adds the voice_remote counter' ([System.IO.File]::ReadAllText((Join-Path $root 'modules\db\schema\016_voice_remote_counter.sql')) -match "INSERT OR IGNORE INTO db_versions\(name\) VALUES \('voice_remote'\)")
 $q1 = Get-VoiceRemotePtt -Operator 'manu-d'
 Assert-Case 'remote: the operator name is matched through its path, the holdId is kept' ($q1.Ok -and @($q1.Commands).Count -eq 1 -and $q1.Commands[0].Action -eq 'down' -and $q1.Commands[0].HoldId -eq $H1 -and $q1.Commands[0].TargetType -eq 'group' -and $q1.Commands[0].TargetId -eq 2 -and $q1.Seq -eq $r1.Seq)
 Assert-Case 'remote: another operator does not see it' (@((Get-VoiceRemotePtt -Operator 'someone').Commands).Count -eq 0)

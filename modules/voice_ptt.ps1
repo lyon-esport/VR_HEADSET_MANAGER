@@ -92,6 +92,7 @@ $script:VoiceSettingDefaults = @{
     record_player_answers    = $false
     latch_mode               = $false
     headset_mic_source       = 'auto'
+    listen_codec             = 'g722'
     near_voice_reduction     = $true
     listen_agc               = $true
     conference_max_speakers  = 4
@@ -169,6 +170,7 @@ function Get-VoiceSettings {
         recordPlayerAnswers   = [bool](Get-VoiceSetting -Name 'record_player_answers')
         latchMode             = [bool](Get-VoiceSetting -Name 'latch_mode')
         headsetMicSource      = [string](Get-VoiceSetting -Name 'headset_mic_source')
+        listenCodec           = [string](Get-VoiceSetting -Name 'listen_codec')
         nearVoiceReduction    = [bool](Get-VoiceSetting -Name 'near_voice_reduction')
         listenAgc             = [bool](Get-VoiceSetting -Name 'listen_agc')
         announceSound         = (Get-VoiceSoundChoice -Kind announce)
@@ -1604,7 +1606,7 @@ function Sync-VoiceReadyMics {
         $micPaths = @{}
         foreach ($r in $rows) { $micPaths[[string]$r.Id] = Get-VoiceMicPath -HeadsetName ([string]$r.Name) }
         if ($start.Count -gt 0) {
-            $requests = @($start | ForEach-Object { @{ Key = [string]$_.Id; IP = [string]$_.Ip; Path = '/voice/mic/start'; Body = @{ path = $micPaths[[string]$_.Id]; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $false } } })
+            $requests = @($start | ForEach-Object { @{ Key = [string]$_.Id; IP = [string]$_.Ip; Path = '/voice/mic/start'; Body = (Get-VoiceListenMicBody -MicPath $micPaths[[string]$_.Id]) } })
             $failText = @()
             foreach ($a in @(Invoke-CompanionPostMany -Requests $requests -TimeoutMs ([int](Get-VoiceSetting -Name 'companion_timeout_ms')))) {
                 if ($a.Ok) { $okIds += [int]$a.Key } else { $failText += ('{0}: {1}' -f $a.Key, $(if ($a.Error) { [string]$a.Error } else { 'HTTP ' + $a.Status })) }
@@ -2106,6 +2108,8 @@ function Send-VoiceRemotePtt {
             }
             $doc.Seq = $newSeq
             Save-VoiceRemoteDoc -Doc $doc
+            # The Talk pages read their queue when this counter moves (migration 016), not on every app_kv change.
+            Invoke-DbNonQuery -Name 'voice_remote.touch' | Out-Null
             $remoteBox.Seq = $newSeq
         } | Out-Null
         if ($Action -ne 'hold') { Write-Log ("Voice: remote talk {0} for '{1}' ({2} {3})" -f $Action, $Operator, $TargetType, $TargetId) -Level INFO }
@@ -2484,6 +2488,19 @@ function Set-VoiceMicFailure {
     } catch { }
 }
 
+# Pure. Body of POST /voice/mic/start for a Listen (or a microphone kept ready): never speech only (a browser takes
+# the silences for network delay and buffers up to 0.9 s), codec PTT.listen_codec: g722 (no codec frame or encoder
+# delay) or opus (smaller). Both in 20 ms packets: 10 ms blocks (Companion 1.8.1, blockMs 10) were measured worse,
+# the headsets hand the microphone over every 20 ms, so the packets came in pairs and the browser buffered more.
+# Example: Get-VoiceListenMicBody -MicPath 'mic/q3_blue'
+function Get-VoiceListenMicBody {
+    param([Parameter(Mandatory)][string]$MicPath, [string]$Codec = '')
+    if (-not $Codec) { $Codec = [string](Get-VoiceSetting -Name 'listen_codec') }
+    $b = @{ path = $MicPath; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $false }
+    $b.codec = $(if ($Codec -eq 'opus') { 'opus' } else { 'g722' })
+    return $b
+}
+
 # Pure. The way to get the microphone of one headset: 'companion' or 'scrcpy'. -Setting = PTT.headset_mic_source,
 # -AppVersion = version of the headset app ('' = unknown or not reporting), -FailedAgoSec = age of its last failure.
 # Example: Resolve-VoiceMicSource -Setting auto -AppVersion '1.8.0' -FailedAgoSec 9999   # -> companion
@@ -2517,7 +2534,7 @@ function Start-VoiceMicFromApp {
     }
     if ($wait.Count -eq 0) { return $done }
     # Not speech only: a browser takes the silences for network delay and buffers up to 0.9 s (measured).
-    $requests = { param($Path, $Method) @($wait.Values | ForEach-Object { @{ Key = $_.key; IP = [string]$_.row.IPAddress; Path = $Path; Method = $Method; Body = @{ path = $_.micPath; rtspPort = [int]$global:mediamtxRtspPort; speechOnly = $false } } }) }
+    $requests = { param($Path, $Method) @($wait.Values | ForEach-Object { @{ Key = $_.key; IP = [string]$_.row.IPAddress; Path = $Path; Method = $Method; Body = (Get-VoiceListenMicBody -MicPath $_.micPath) } }) }
     $timeout = [int](Get-VoiceSetting -Name 'companion_timeout_ms')
     $why = @{}
     $answers = @(Invoke-CompanionPostMany -Requests (& $requests '/voice/mic/start' 'POST') -TimeoutMs $timeout)
@@ -2613,7 +2630,7 @@ function Test-VoiceMicWanted {
 # Writes one PTT.* setting to config.json and applies it to this process. Returns @{ Ok; Error }.
 # Example: Set-VoiceConfigValue -Name near_voice_reduction -Value $false
 function Set-VoiceConfigValue {
-    param([Parameter(Mandatory)][ValidateSet('enabled', 'headset_mic_source', 'headset_speaker_pct', 'headset_mic_pct', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_wait_chime', 'announce_sound', 'announce_end_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
+    param([Parameter(Mandatory)][ValidateSet('enabled', 'headset_mic_source', 'listen_codec', 'headset_speaker_pct', 'headset_mic_pct', 'near_voice_reduction', 'listen_agc', 'conference_max_speakers', 'answer_tail_sec', 'ready_player_mics', 'announce_wait_chime', 'announce_sound', 'announce_end_sound', 'conference_start_sound', 'conference_stop_sound')][string]$Name, [Parameter(Mandatory)]$Value)
     try {
         $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Join-Path $global:ScriptPath 'config\config.json' }
         $lock = Enter-VqaLock -TimeoutMs 5000

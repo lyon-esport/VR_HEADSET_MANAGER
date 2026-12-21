@@ -568,6 +568,62 @@ function Invoke-RouteLogsBundleFile {
     return
 }
 
+# API: GET /api/debug/webserver - diagnostics of the web server process, for load and memory work: request
+# counts per route (rate, average and max ms since start, Add-WebRequestStat), process memory and CPU, GC
+# counts, and the size of every collection held in the web server's script and global scopes (a growing one
+# is a leak). 404 unless WebServer.debug_report is on; 403 for any caller but this PC (also through the
+# HTTPS front). ?reset=1 restarts the request counters.
+function Invoke-RouteWebServerDebug {
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+    try {
+        if (-not $global:WebServer_debug_report) { Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'WebServer.debug_report is off' }; return }
+        $peer = ''
+        try { $peer = [string]$request.RemoteEndPoint.Address } catch { }
+        if (-not ($peer -eq '127.0.0.1' -or $peer -eq '::1') -or $request.Headers['X-Forwarded-For']) {
+            Send-JsonResponse -Response $response -StatusCode 403 -NoCors -Body @{ ok = $false; error = 'this PC only' }; return
+        }
+        $since = if ($script:WebRequestStatsSince) { $script:WebRequestStatsSince } else { [datetime]::UtcNow }
+        $el = [Math]::Max(1.0, ([datetime]::UtcNow - $since).TotalSeconds)
+        $routes = @()
+        if ($script:WebRequestStats) {
+            $routes = @($script:WebRequestStats.GetEnumerator() | Sort-Object { $_.Value.Ms } -Descending | ForEach-Object {
+                [ordered]@{ route = $_.Key; count = $_.Value.N; perSec = [Math]::Round($_.Value.N / $el, 3)
+                            avgMs = [Math]::Round($_.Value.Ms / [Math]::Max(1, $_.Value.N), 1); maxMs = [Math]::Round($_.Value.Max, 0)
+                            busyPct = [Math]::Round($_.Value.Ms / $el / 10, 2) }
+            })
+        }
+        $collections = @()
+        foreach ($scopeName in @('Script', 'Global')) {
+            foreach ($v in @(Get-Variable -Scope $scopeName -ErrorAction SilentlyContinue)) {
+                $val = $v.Value
+                if ($val -is [System.Collections.ICollection] -and -not ($val -is [string])) {
+                    $n = 0
+                    try { $n = [int]$val.Count } catch { }
+                    if ($n -ge 20) { $collections += [ordered]@{ name = ($scopeName.ToLower() + ':' + $v.Name); count = $n } }
+                }
+            }
+        }
+        $collections = @($collections | Sort-Object { $_.count } -Descending | Select-Object -First 40)
+        $proc = Get-Process -Id $PID
+        $body = [ordered]@{
+            ok = $true; sinceUtc = $since.ToString('o'); seconds = [int]$el
+            process = [ordered]@{ privateMB = [int]($proc.PrivateMemorySize64 / 1MB); workingSetMB = [int]($proc.WorkingSet64 / 1MB)
+                                  cpuSec = [int]$proc.TotalProcessorTime.TotalSeconds; threads = $proc.Threads.Count; handles = $proc.HandleCount
+                                  gcHeapMB = [int]([GC]::GetTotalMemory($false) / 1MB); gc0 = [GC]::CollectionCount(0); gc1 = [GC]::CollectionCount(1); gc2 = [GC]::CollectionCount(2)
+                                  errors = $global:Error.Count }
+            sse = [ordered]@{ clients = [int]$script:SseState['Count']; queued = $(if ($script:SseQueue) { $script:SseQueue.Count } else { 0 }) }
+            routes = $routes
+            collections = $collections
+        }
+        if ([string]$request.QueryString['reset'] -eq '1') { $script:WebRequestStats = @{}; $script:WebRequestStatsSince = [datetime]::UtcNow }
+        Send-JsonResponse -Response $response -NoCors -Body $body -Depth 5
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally { Close-HttpResponse -Response $response }
+}
+
 # API: GET /api/version  - returns the application version string from version.txt
 function Invoke-RouteVersion {
     # GET /api/version

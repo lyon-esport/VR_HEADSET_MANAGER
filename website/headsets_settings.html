@@ -4192,11 +4192,12 @@
     // (auto-restart / record buttons) refresh as soon as the server writes them. pollAll
     // stays as the fallback when the push channel is unavailable.
     if (window.LiveEvents) {
-      LiveEvents.subscribe('headset_status', pollHeadsetsStatus);
+      // At most one fetch per 2 s per counter (app_kv / headset_status move several times a second).
+      LiveEvents.subscribe('headset_status', pollHeadsetsStatus, 2000);
       LiveEvents.subscribe('headsets',       pollHeadsetsCsv);
       // The "capture starting" mark lives in app_kv (written by whichever process starts or
       // restarts the capture): react to it as soon as it is set or cleared.
-      LiveEvents.subscribe('app_kv',         pollHeadsetsStatus);
+      LiveEvents.subscribe('app_kv',         pollHeadsetsStatus, 2000);
     }
 
     // Timer helpers

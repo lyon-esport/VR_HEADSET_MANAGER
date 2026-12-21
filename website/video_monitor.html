@@ -187,6 +187,9 @@
     /* Flex row-break: forces streaming cells into their own row above offline tiles */
     .stream-break { order: 99999; flex: 0 0 100%; height: 0; }
 
+    /* Printing (Ctrl+P): the headset tiles only, without the top bar. */
+    @media print { .topbar { display: none !important; } }
+
     /* Full-cell video iframe */
     .video-frame {
       position: absolute;
@@ -700,9 +703,9 @@
         </svg>
         <span class="topbar-btn-label">Timer</span>
       </button>
-      <!-- Shows or hides the talk button of every tile (assets/ptt_button.js adds the icon) -->
+      <!-- Talk buttons on / off: shows or hides the talk button of every tile, kept in this browser (assets/ptt_button.js adds the icon) -->
       <button class="actions-btn" id="talk-toggle" type="button" hidden style="display:none">
-        <span class="topbar-btn-label">Talk</span>
+        <span class="topbar-btn-label">Talk buttons</span>
       </button>
       <button class="actions-btn" id="hidetopbar-toggle" title="Hide status bar (wall view: keeps the current filter, fills the window)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1322,6 +1325,36 @@
         .then(function() { setTimeout(function() { btn.disabled = false; btn.textContent = label; }, 8000); });
     }
 
+    // The status frame of each tile ([monitoring] page) gets its headset's row of this poll instead of
+    // polling /api/headset-status itself every 2 s (it polls again on its own when nothing came for 15 s).
+    // The row is given the typed shape of /api/headset-status (numbers, null for '-'), which is what
+    // the frame reads; /api/headsets-status keeps the raw texts ("79 %", "41.0", "-").
+    function statusFrameRow(item) {
+      function num(v, rnd) {
+        if (v === null || v === undefined || v === '' || v === '-') return null;
+        var n = parseFloat(String(v).replace(/\s*%/, '').replace(',', '.'));
+        return isNaN(n) ? null : (rnd ? Math.round(n) : Math.trunc(n));
+      }
+      function txt(v) { return (v === null || v === undefined || v === '-') ? '' : v; }
+      function yes(v) { return v === true || v === 'True' || v === 'true'; }
+      return {
+        ping: yes(item.ping), charging: yes(item.charging),
+        battery: num(item.battery), battery_ctrl_left: num(item.battery_ctrl_left), battery_ctrl_right: num(item.battery_ctrl_right),
+        temp: num(item.temp, true), time_remaining_min: num(item.time_remaining_min),
+        charging_wattage: txt(item.charging_wattage), power_state: txt(item.power_state)
+      };
+    }
+    function feedStatusFrames(items) {
+      var byId = {};
+      items.forEach(function(item) { byId[String(item.id)] = statusFrameRow(item); });
+      document.querySelectorAll('#grid .cell').forEach(function(cell) {
+        var row = byId[String(cell.dataset.id)];
+        var fr = cell.querySelector('.status-frame');
+        if (!row || !fr || !fr.contentWindow) return;
+        try { fr.contentWindow.postMessage({ type: 'vrhm-headset-status', id: String(cell.dataset.id), data: row }, location.origin); } catch (e) {}
+      });
+    }
+
     // ------ Headsets status polling (single API call replaces two CSV reads) -------------------------------------------------------------------------------
     function pollHeadsetsStatus() {
       return fetch('/api/headsets-status')
@@ -1347,6 +1380,7 @@
             autoRestartState[item.display_name] = item.scrcpy_auto_restart;
           });
           headsetStatus = newStatus;
+          feedStatusFrames(items);
           updateRunningApps();
           updateAccessories();
           updatePttButtons();
@@ -1812,32 +1846,68 @@
         }).catch(function() {});
     }
 
+    // Timer overlays count down (or up) in the page: the server is read every 10 s (30 s for an offline
+    // or filtered-out tile), at once when the headset_timers counter moves (start / pause / resume /
+    // reset / config, ADR-0020), and when a countdown reaches zero. Reading every tile every second
+    // was the biggest load of the web server.
+    var timerLocal = {};   // tid -> { secs, mode, run }  (run: counting in the page)
+    function formatTimerSecs(t) {
+      var m = Math.floor(t / 60), s = t % 60;
+      return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+    }
+    function applyTimerStatus(tid, j) {
+      var overlay = document.querySelector('.timer-overlay[data-timer-cell="' + tid + '"]');
+      var btn = document.querySelector('.cell-timer-btn[data-timer-cell="' + tid + '"]');
+      var v = (j.value || '').trim();
+      if (overlay) {
+        if (v) { overlay.textContent = v; overlay.classList.add('visible'); }
+        else   { overlay.classList.remove('visible'); }
+      }
+      if (btn) {
+        btn.classList.remove('running', 'paused');
+        if (j.active) { btn.classList.add('running'); }
+        else if (j.paused) { btn.classList.add('paused'); }
+      }
+      var m = /^(\d+):(\d{2})$/.exec(v);
+      timerLocal[tid] = { secs: m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : -1,
+                          mode: j.mode === 'inc' ? 'inc' : 'dec', run: !!(j.active && !j.paused && m) };
+    }
+    setInterval(function() {
+      Object.keys(timerLocal).forEach(function(tid) {
+        var L = timerLocal[tid];
+        if (!L.run || L.secs < 0) return;
+        if (L.mode === 'inc') L.secs++;
+        else if (L.secs > 0) L.secs--;
+        var overlay = document.querySelector('.timer-overlay[data-timer-cell="' + tid + '"]');
+        if (overlay) overlay.textContent = formatTimerSecs(L.secs);
+        if (L.mode !== 'inc' && L.secs === 0) {   // the server writes "Time's up !": read it
+          L.run = false;
+          setTimeout(function() { refreshCellTimer(tid); }, 1200);
+        }
+      });
+    }, 1000);
+    function refreshCellTimer(tid) {
+      if (timerIntervals[tid]) timerIntervals[tid].runNow();
+    }
+
     function startCellTimerPoll(tid) {
       stopCellTimerPoll(tid);
       function poll() {
         return fetch('/api/timer?id=' + tid + '&action=status&_=' + Date.now())
           .then(function(r) { return r.ok ? r.json() : null; })
-          .then(function(j) {
-            if (!j) return;
-            var overlay = document.querySelector('.timer-overlay[data-timer-cell="' + tid + '"]');
-            var btn = document.querySelector('.cell-timer-btn[data-timer-cell="' + tid + '"]');
-            var v = (j.value || '').trim();
-            if (overlay) {
-              if (v) { overlay.textContent = v; overlay.classList.add('visible'); }
-              else   { overlay.classList.remove('visible'); }
-            }
-            if (btn) {
-              btn.classList.remove('running', 'paused');
-              if (j.active) { btn.classList.add('running'); }
-              else if (j.paused) { btn.classList.add('paused'); }
-            }
-          }).catch(function() {});
+          .then(function(j) { if (j) applyTimerStatus(tid, j); })
+          .catch(function() {});
       }
-      timerIntervals[tid] = VRHM.poll(poll, { intervalMs: 1000, maxBackoffMs: 10000 });
+      timerIntervals[tid] = VRHM.poll(poll, { intervalMs: function() {
+        var ov = document.querySelector('.timer-overlay[data-timer-cell="' + tid + '"]');
+        var cell = ov && ov.closest('.cell');
+        return (cell && (cell.classList.contains('no-stream') || cell.classList.contains('hidden'))) ? 30000 : 10000;
+      }, liveEventsCounter: 'headset_timers', maxBackoffMs: 30000 });
     }
 
     function stopCellTimerPoll(tid) {
       if (timerIntervals[tid]) { timerIntervals[tid].stop(); delete timerIntervals[tid]; }
+      if (timerLocal[tid]) timerLocal[tid].run = false;
     }
 
     // ---- Timer cell button click/long-press (delegated) ----
@@ -1854,7 +1924,7 @@
         fetch('/api/timer?id=' + tid + '&action=reset')
           .then(function(r) { return r.json(); })
           .then(function(j) {
-            if (j.ok) { btn.classList.remove('running', 'paused'); }
+            if (j.ok) { btn.classList.remove('running', 'paused'); refreshCellTimer(tid); }
           }).catch(function() {});
       }
 
@@ -1868,7 +1938,7 @@
           fetch('/api/timer?id=' + tid + '&action=pause')
             .then(function(r) { return r.json(); })
             .then(function(j) {
-              if (j.ok) { btn.classList.remove('running'); btn.classList.add('paused'); }
+              if (j.ok) { btn.classList.remove('running'); btn.classList.add('paused'); refreshCellTimer(tid); }
             }).catch(function() {});
         } else if (btn.classList.contains('paused')) {
           if (now - (_lastToggleTime[tid] || 0) < 800) { doResetBtn(btn); return; }
@@ -1876,14 +1946,14 @@
           fetch('/api/timer?id=' + tid + '&action=resume')
             .then(function(r) { return r.json(); })
             .then(function(j) {
-              if (j.ok) { btn.classList.remove('paused'); btn.classList.add('running'); }
+              if (j.ok) { btn.classList.remove('paused'); btn.classList.add('running'); refreshCellTimer(tid); }
             }).catch(function() {});
         } else {
           _lastToggleTime[tid] = 0;
           fetch('/api/timer?id=' + tid + '&action=start')
             .then(function(r) { return r.json(); })
             .then(function(j) {
-              if (j.ok) { btn.classList.add('running'); }
+              if (j.ok) { btn.classList.add('running'); refreshCellTimer(tid); }
             }).catch(function() {});
         }
       }
@@ -2313,11 +2383,13 @@
         // status fetch at once, so a cell loads its video as soon as scrcpy runs. The loop
         // above stays as the fallback when the push channel is unavailable.
         if (window.LiveEvents) {
-          LiveEvents.subscribe('headset_status', function() { pollHeadsetsStatus(); });
-          LiveEvents.subscribe('headsets',       function() { pollHeadsetsStatus(); });
+          // At most one status fetch per 2 s per counter: app_kv and headset_status move several
+          // times a second on a busy server, and each move used to cost a full /api/headsets-status.
+          LiveEvents.subscribe('headset_status', function() { pollHeadsetsStatus(); }, 2000);
+          LiveEvents.subscribe('headsets',       function() { pollHeadsetsStatus(); }, 2000);
           // The "capture starting" mark is an app_kv row (set/cleared by the process that
           // starts the capture): show or drop the spinner as soon as it changes.
-          LiveEvents.subscribe('app_kv',         function() { pollHeadsetsStatus(); });
+          LiveEvents.subscribe('app_kv',         function() { pollHeadsetsStatus(); }, 2000);
         }
         document.querySelectorAll('#grid .cell').forEach(function(cell) {
           var dn = cell.dataset.display;

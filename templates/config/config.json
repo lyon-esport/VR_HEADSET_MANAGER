@@ -36,6 +36,7 @@
                 "record_player_answers":  false,
                 "latch_mode":  false,
                 "headset_mic_source":  "auto",
+                "listen_codec":  "g722",
                 "near_voice_reduction":  true,
                 "listen_agc":  true,
                 "announce_sound":  "builtin:station",
@@ -553,7 +554,8 @@
                                   "poll_ms":  250,
                                   "max_clients":  32,
                                   "heartbeat_sec":  15
-                              }
+                              },
+                      "debug_report":  false
                   },
     "Network":  {
                     "waitForValidNetwork":  true,

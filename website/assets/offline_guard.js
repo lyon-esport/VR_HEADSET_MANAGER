@@ -9,6 +9,9 @@
  *   - Pings GET /api/version every 5 s (15 s in a hidden tab). Two failures in a row (or a
  *     'vrhm:fetch-error' event from vrhm_common.js followed by one failed ping) show a
  *     full-screen overlay: logo, Nyan Cat, text, elapsed counter.
+ *   - A ping that gets no answer within PING_TIMEOUT only means "busy" (the server answers
+ *     requests one by one, and a page load queues dozens of them): SLOW_TO_SHOW such pings
+ *     in a row are needed. A refused connection or an error answer counts as down at once.
  *   - While shown it pings every 2 s. On the first answer {"app":"VRHM"} it reloads the SAME
  *     url (query string and hash kept), or only hides itself with data-no-reload.
  *   - Works with no internet: logo is inline SVG, the cat is assets/nyancat.gif preloaded
@@ -28,8 +31,9 @@
   var NORMAL_MS     = 5000;
   var HIDDEN_MS     = 15000;
   var DOWN_MS       = 2000;
-  var PING_TIMEOUT  = 3000;
+  var PING_TIMEOUT  = 6000;
   var FAILS_TO_SHOW = 2;
+  var SLOW_TO_SHOW  = 3;           // pings without any answer in time (busy server, not down)
   var BG            = '#003366';   // classic Nyan Cat night-sky blue (the GIF is transparent)
 
   var scriptEl = document.currentScript;
@@ -52,6 +56,7 @@
   }[lang];
 
   var fails = 0;
+  var slowFails = 0;
   var shown = false;
   var downSince = 0;
   var timer = null;
@@ -188,7 +193,8 @@
     if (pinging) return Promise.resolve();
     pinging = true;
     var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    var t = ac ? setTimeout(function () { ac.abort(); }, PING_TIMEOUT) : null;
+    var timedOut = false;
+    var t = ac ? setTimeout(function () { timedOut = true; ac.abort(); }, PING_TIMEOUT) : null;
     return fetch(VERSION_URL + '?_=' + Date.now(), { cache: 'no-store', signal: ac ? ac.signal : undefined })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) {
@@ -199,19 +205,20 @@
       .then(function (ok) {
         if (t) clearTimeout(t);
         pinging = false;
-        if (ok) onUp(); else onDown();
+        if (ok) onUp(); else onDown(timedOut);
       });
   }
 
-  function onDown() {
-    fails++;
-    if (fails >= FAILS_TO_SHOW) show();
+  function onDown(timedOut) {
+    if (timedOut && !shown) slowFails++; else fails++;
+    if (fails >= FAILS_TO_SHOW || slowFails >= SLOW_TO_SHOW) show();
     next();
   }
 
   function onUp() {
     var wasShown = shown;
     fails = 0;
+    slowFails = 0;
     if (wasShown) {
       if (noReload) { hide(); }
       else {

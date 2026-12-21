@@ -909,9 +909,28 @@
     }
   }
 
+  // Talk pages of THIS browser (other tabs, the Video Monitor dock): they share the operator name of the
+  // device, so they are no conflict. Each page says hello on a BroadcastChannel every 3 s; only a page of the
+  // same name that is not one of them (another device, another browser) shows the warning.
+  var localPages = {}, pagesCh = null;
+  function pagesHello() { if (pagesCh) try { pagesCh.postMessage({ pageId: pageId, op: opName || '' }); } catch (e) {} }
+  function pagesStart() {
+    try { pagesCh = new BroadcastChannel('vrhm-talk-pages'); } catch (e) { pagesCh = null; return; }
+    pagesCh.onmessage = function (e) {
+      var d = e.data || {};
+      if (!d.pageId || d.pageId === pageId) return;
+      if (!localPages[d.pageId]) { localPages[d.pageId] = Date.now(); remoteBanner(); pagesHello(); }
+      localPages[d.pageId] = Date.now();
+    };
+    pagesHello();
+    setInterval(pagesHello, 3000);
+  }
   function remoteBanner() {
     var el = $('ban-dup');
-    if (el) el.hidden = remote.pages.length <= 1;
+    if (!el) return;
+    var now = Date.now();
+    var foreign = remote.pages.filter(function (p) { return p !== pageId && !(localPages[p] && now - localPages[p] < 10000); });
+    el.hidden = foreign.length === 0;
   }
 
   function remoteFetch() {
@@ -988,7 +1007,10 @@
   }
 
   function remoteStart() {
-    if (window.LiveEvents) window.LiveEvents.subscribe('app_kv', remoteNudge);
+    pagesStart();
+    // voice_remote moves only when a remote command (Stream Deck key) is queued; app_kv moved several
+    // times a second for other reasons and made every Talk page read its queue that often.
+    if (window.LiveEvents) window.LiveEvents.subscribe('voice_remote', remoteNudge);
     document.addEventListener('visibilitychange', function () { remote.hiddenSince = document.hidden ? Date.now() : 0; });
     remote.hiddenSince = document.hidden ? Date.now() : 0;
     remoteStartTicker();

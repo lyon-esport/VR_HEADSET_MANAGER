@@ -2,8 +2,8 @@
  * video grid, opened and hidden with the arrow tab (|> hides, <| shows). Shown only when Talk is enabled
  * (GET /api/voice/config, PTT.enabled). The panel is loaded the first time it is opened. When hidden, the
  * slim tab shows the team, the time and a live dot of the call of this browser, heard on the
- * BroadcastChannel 'vrhm-call' (call_mode.js link). The headsets of that call get a green frame and an
- * "in call" tag on their tiles (cells .cell[data-id]).
+ * BroadcastChannel 'vrhm-call' (call_mode.js link). The tiles get no call marking: the talk button of a tile
+ * already shows its call state (and the Talk buttons toggle of the top bar hides all of it).
  * Open / hidden is kept per browser (localStorage vrhm-talk-dock). On a narrow screen (under 700 px, a phone) there
  * is no room beside the captures: no dock at all (its Talk page is unloaded), the top bar Talk button opens the Talk
  * page. ASCII only.
@@ -39,11 +39,9 @@
       'body.talk-dock-open{padding-right:' + WIDTH + 'px;box-sizing:border-box}' +
       '[data-theme=light] #talk-dock .td-panel{background:#fff;border-color:#d0d0d0}' +
       '[data-theme=light] #talk-dock .td-tab{background:#fff;color:#111;border-color:#d0d0d0}' +
-      '.talk-incall{outline:3px solid #22c55e;outline-offset:-3px}' +
-      '.talk-incall-tag{position:absolute;left:8px;bottom:8px;z-index:20;background:#16a34a;color:#fff;font:800 11px system-ui,sans-serif;' +
-        'text-transform:uppercase;letter-spacing:.05em;padding:3px 8px;border-radius:999px;pointer-events:none}' +
-      '.talk-incall-tag.muted{background:#dc2626}' +
-      'body.hidetopbar #talk-dock{top:0}';
+      'body.hidetopbar #talk-dock{top:0}' +
+      // A printed page shows the headsets only: no Talk panel and no space kept for it.
+      '@media print{#talk-dock{display:none!important}body.talk-dock-open{padding-right:0!important}}';
     document.head.appendChild(s);
   }
 
@@ -73,26 +71,6 @@
     root.classList.toggle('live', !!call);
     tabTxt.textContent = call ? ((call.place || 'Talk') + ' - ' + fmt(now - (call.at || now))) : 'Talk';
     tabDot.style.background = call && call.color ? call.color : '';
-    markTiles();
-  }
-
-  // Green frame + "in call" / "muted" tag on the tiles of the headsets of the call.
-  function markTiles() {
-    var ids = {};
-    if (call && call.ids) call.ids.forEach(function (id) { ids[String(id)] = true; });
-    var cells = document.querySelectorAll('.cell[data-id]');
-    for (var i = 0; i < cells.length; i++) {
-      var on = !!ids[cells[i].getAttribute('data-id')];
-      cells[i].classList.toggle('talk-incall', on);
-      var tag = cells[i].querySelector(':scope > .talk-incall-tag');
-      if (on && !tag) { tag = document.createElement('span'); tag.className = 'talk-incall-tag'; cells[i].appendChild(tag); }
-      if (!on && tag) tag.parentNode.removeChild(tag);
-      if (on) {
-        var muted = !!(call && call.muted);
-        tag.classList.toggle('muted', muted);
-        tag.textContent = muted ? tx('muted', 'muet') : tx('in call', 'en appel');
-      }
-    }
   }
 
   function listen() {

@@ -362,8 +362,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 
-// One thread and one request per connection ("Connection: close" both ways): simple, and a held
-// event stream (/api/events) costs one sleeping thread. Never touches PowerShell.
+// One thread per client connection, which serves its requests one after the other (keep-alive, see Handle);
+// a held event stream (/api/events) costs one sleeping thread. Never touches PowerShell.
 public sealed class VrhmTalkTlsProxy
 {
     // The running instance, visible from every runspace of the web server process.
@@ -374,6 +374,8 @@ public sealed class VrhmTalkTlsProxy
     const int MaxBodyBytes = 1048576;
     const int HeadTimeoutMs = 10000;
     const int UpstreamTimeoutMs = 120000;
+    const int IdleTimeoutMs = 15000;            // a kept connection with no new request is closed after this
+    const int MaxRequestsPerConnection = 1000;
 
     readonly TcpListener listener;
     readonly int port, httpPort, webrtcPort;
@@ -463,17 +465,24 @@ public sealed class VrhmTalkTlsProxy
     }
 
     // Reads up to the blank line; what was read past it goes to rest.
-    static string ReadHead(Stream s, out byte[] rest)
+    // pre: bytes already received past the previous request (pipelining), searched first.
+    static string ReadHead(Stream s, byte[] pre, out byte[] rest)
     {
         rest = new byte[0];
         MemoryStream ms = new MemoryStream();
         byte[] buf = new byte[4096];
+        bool usePre = pre != null && pre.Length > 0;
         while (true)
         {
-            int n = s.Read(buf, 0, buf.Length);
-            if (n <= 0) return null;
+            int n;
             int from = Math.Max(0, (int)ms.Length - 3);
-            ms.Write(buf, 0, n);
+            if (usePre) { ms.Write(pre, 0, pre.Length); n = pre.Length; usePre = false; }
+            else
+            {
+                n = s.Read(buf, 0, buf.Length);
+                if (n <= 0) return null;
+                ms.Write(buf, 0, n);
+            }
             byte[] all = ms.GetBuffer();
             int len = (int)ms.Length;
             for (int i = from; i + 3 < len; i++)
@@ -548,19 +557,52 @@ public sealed class VrhmTalkTlsProxy
         return name.StartsWith("x-forwarded-", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Keep-alive (both ways): a browser sends many small requests (polls of the pages); one TLS handshake and one
+    // local connection per request was most of the cost of this front. A connection serves requests one after the
+    // other while each answer has a known length (Content-Length, or none for HEAD / 204 / 304); an answer without
+    // one (an event stream, a chunked reply), a WebRTC signalling request or "Connection: close" from either side
+    // ends the connection after it, as before. Idle connections close after IdleTimeoutMs.
     void Handle(TcpClient c, SslStream ssl, Timer guard)
     {
+        TcpClient up = null;
+        NetworkStream us = null;
+        int upPortNow = -1;
+        byte[] carry = new byte[0];
+        try
+        {
+            for (int reqNo = 0; running && reqNo < MaxRequestsPerConnection; reqNo++)
+            {
+                if (reqNo > 0)
+                {
+                    c.ReceiveTimeout = IdleTimeoutMs;
+                    guard.Change(IdleTimeoutMs + HeadTimeoutMs, Timeout.Infinite);
+                }
+                if (!HandleOne(c, ssl, guard, ref up, ref us, ref upPortNow, ref carry)) return;
+            }
+        }
+        finally
+        {
+            if (up != null) { try { up.Close(); } catch { } }
+        }
+    }
+
+    // One request of a client connection. Returns true when the connection stays open for the next one.
+    bool HandleOne(TcpClient c, SslStream ssl, Timer guard, ref TcpClient up, ref NetworkStream us, ref int upPortNow, ref byte[] carry)
+    {
         byte[] rest;
-        string head = ReadHead(ssl, out rest);
-        if (head == null) return;
+        string head = ReadHead(ssl, carry, out rest);
+        carry = new byte[0];
+        if (head == null) return false;
+        guard.Change(HeadTimeoutMs, Timeout.Infinite);
         string[] lines = head.Split(new string[] { "\r\n" }, StringSplitOptions.None);
         string[] rl = lines[0].Split(' ');
         if (rl.Length != 3 || !rl[2].StartsWith("HTTP/1.", StringComparison.Ordinal) || !rl[1].StartsWith("/", StringComparison.Ordinal))
-        { Reply(ssl, "400 Bad Request", "", "bad request"); return; }
+        { Reply(ssl, "400 Bad Request", "", "bad request"); return false; }
         string method = rl[0], target = rl[1];
         int q = target.IndexOf('?');
         string path = q < 0 ? target : target.Substring(0, q);
         string query = q < 0 ? "" : target.Substring(q);
+        bool clientClose = rl[2] == "HTTP/1.0";
 
         string host = "", accept = "";
         int bodyLen = 0;
@@ -569,23 +611,28 @@ public sealed class VrhmTalkTlsProxy
         {
             int k = lines[i].IndexOf(':');
             if (k <= 0 || lines[i][0] == ' ' || lines[i][0] == '\t' || lines[i][k - 1] == ' ')
-            { Reply(ssl, "400 Bad Request", "", "bad header"); return; }
+            { Reply(ssl, "400 Bad Request", "", "bad header"); return false; }
             string name = lines[i].Substring(0, k), val = lines[i].Substring(k + 1).Trim();
             string low = name.ToLowerInvariant();
-            if (low == "transfer-encoding") { Reply(ssl, "411 Length Required", "", "length required"); return; }
+            if (low == "transfer-encoding") { Reply(ssl, "411 Length Required", "", "length required"); return false; }
             if (low == "content-length")
             {
                 int v;
-                if (bodyLen != 0 || !int.TryParse(val, System.Globalization.NumberStyles.None, null, out v)) { Reply(ssl, "400 Bad Request", "", "bad length"); return; }
+                if (bodyLen != 0 || !int.TryParse(val, System.Globalization.NumberStyles.None, null, out v)) { Reply(ssl, "400 Bad Request", "", "bad length"); return false; }
                 bodyLen = v;
                 continue;
+            }
+            if (low == "connection")
+            {
+                if (val.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0) clientClose = true;
+                else if (val.IndexOf("keep-alive", StringComparison.OrdinalIgnoreCase) >= 0) clientClose = false;
             }
             if (low == "host") host = val;
             if (low == "accept") accept = val;
             if (!IsHop(name)) headers.Add(name + ": " + val);
         }
         string hostName = CleanHost(host);
-        if (hostName == null) { Reply(ssl, "400 Bad Request", "", "bad host"); return; }
+        if (hostName == null) { Reply(ssl, "400 Bad Request", "", "bad host"); return false; }
 
         string mapped = webrtcPort > 0 ? MapWebrtc(method, path) : null;
         bool rtc = mapped != null;
@@ -595,7 +642,7 @@ public sealed class VrhmTalkTlsProxy
                 Reply(ssl, "302 Found", "Location: http://" + hostName + ":" + httpPort + path + query.Replace("\r", "").Replace("\n", "") + "\r\n", "");
             else
                 Reply(ssl, "403 Forbidden", "", "not available over the HTTPS port");
-            return;
+            return false;
         }
 
         // A small body is read first; a large one (an upload) is streamed to the web server as it comes.
@@ -603,81 +650,153 @@ public sealed class VrhmTalkTlsProxy
         int got = Math.Min(rest.Length, bodyLen);
         byte[] body = new byte[streamBody ? got : bodyLen];
         Buffer.BlockCopy(rest, 0, body, 0, got);
+        if (rest.Length > bodyLen)
+        {
+            // The next request(s) already arrived behind this one (pipelining): kept for the next round.
+            carry = new byte[rest.Length - bodyLen];
+            Buffer.BlockCopy(rest, bodyLen, carry, 0, carry.Length);
+        }
         while (!streamBody && got < bodyLen)
         {
             int n = ssl.Read(body, got, bodyLen - got);
-            if (n <= 0) return;
+            if (n <= 0) return false;
             got += n;
         }
         guard.Change(Timeout.Infinite, Timeout.Infinite);
 
-        using (TcpClient up = new TcpClient(AddressFamily.InterNetwork))
-        {
-            try { up.Connect(IPAddress.Loopback, rtc ? webrtcPort : httpPort); }
-            catch { Reply(ssl, "502 Bad Gateway", "", rtc ? "media server not reachable" : "web server not reachable"); return; }
-            up.NoDelay = true;
-            up.ReceiveTimeout = UpstreamTimeoutMs;
-            up.SendTimeout = 15000;
-            NetworkStream us = up.GetStream();
-            StringBuilder sb = new StringBuilder();
-            sb.Append(method).Append(' ').Append(rtc ? mapped : path).Append(query).Append(" HTTP/1.1\r\n");
-            sb.Append("Host: ").Append(rtc ? "127.0.0.1:" + webrtcPort : hostName + ":" + httpPort).Append("\r\n");
-            foreach (string h in headers) sb.Append(h).Append("\r\n");
-            sb.Append("X-Forwarded-Proto: https\r\nX-Forwarded-For: ").Append(((IPEndPoint)c.Client.RemoteEndPoint).Address).Append("\r\n");
-            if (bodyLen > 0 || method == "POST" || method == "PATCH") sb.Append("Content-Length: ").Append(bodyLen).Append("\r\n");
-            sb.Append("Connection: close\r\n\r\n");
-            WriteText(us, sb.ToString());
-            if (!streamBody && bodyLen > 0) { us.Write(body, 0, bodyLen); us.Flush(); }
-            if (streamBody)
-            {
-                if (got > 0) us.Write(body, 0, got);
-                byte[] chunk = new byte[65536];
-                while (got < bodyLen)
-                {
-                    int n = ssl.Read(chunk, 0, Math.Min(chunk.Length, bodyLen - got));
-                    if (n <= 0) return;
-                    us.Write(chunk, 0, n);
-                    got += n;
-                }
-                us.Flush();
-            }
+        // The upstream connection is kept for the web server (it answers keep-alive); a WebRTC request gets its own.
+        int upPort = rtc ? webrtcPort : httpPort;
+        bool reused = up != null && upPortNow == upPort && !rtc;
+        if (!reused && up != null) { try { up.Close(); } catch { } up = null; us = null; }
 
-            byte[] first;
-            string rh = ReadHead(us, out first);
-            if (rh == null) { Reply(ssl, "502 Bad Gateway", "", "no answer"); return; }
-            string[] rlines = rh.Split(new string[] { "\r\n" }, StringSplitOptions.None);
-            StringBuilder o = new StringBuilder();
-            o.Append(rlines[0]).Append("\r\n");
-            for (int i = 1; i < rlines.Length; i++)
+        StringBuilder sb = new StringBuilder();
+        sb.Append(method).Append(' ').Append(rtc ? mapped : path).Append(query).Append(" HTTP/1.1\r\n");
+        sb.Append("Host: ").Append(rtc ? "127.0.0.1:" + webrtcPort : hostName + ":" + httpPort).Append("\r\n");
+        foreach (string h in headers) sb.Append(h).Append("\r\n");
+        sb.Append("X-Forwarded-Proto: https\r\nX-Forwarded-For: ").Append(((IPEndPoint)c.Client.RemoteEndPoint).Address).Append("\r\n");
+        if (bodyLen > 0 || method == "POST" || method == "PATCH") sb.Append("Content-Length: ").Append(bodyLen).Append("\r\n");
+        sb.Append(rtc ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n");
+        string reqHead = sb.ToString();
+
+        string rh = null;
+        byte[] first = new byte[0];
+        for (int attempt = 0; attempt < 2 && rh == null; attempt++)
+        {
+            if (up == null)
             {
-                int k = rlines[i].IndexOf(':');
-                if (k <= 0) continue;
-                string low = rlines[i].Substring(0, k).ToLowerInvariant();
-                if (low == "connection" || low == "keep-alive") continue;
-                if (rtc && low == "location")
-                {
-                    // The session resource must come back through this port.
-                    string loc = rlines[i].Substring(k + 1).Trim();
-                    Uri abs;
-                    if (loc.StartsWith("http", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(loc, UriKind.Absolute, out abs)) loc = abs.PathAndQuery;
-                    if (loc.StartsWith("/", StringComparison.Ordinal)) loc = "/webrtc" + loc;
-                    o.Append("Location: ").Append(loc).Append("\r\n");
-                    continue;
-                }
-                o.Append(rlines[i]).Append("\r\n");
+                up = new TcpClient(AddressFamily.InterNetwork);
+                try { up.Connect(IPAddress.Loopback, upPort); }
+                catch { try { up.Close(); } catch { } up = null; Reply(ssl, "502 Bad Gateway", "", rtc ? "media server not reachable" : "web server not reachable"); return false; }
+                up.NoDelay = true;
+                up.ReceiveTimeout = UpstreamTimeoutMs;
+                up.SendTimeout = 15000;
+                us = up.GetStream();
+                upPortNow = upPort;
+                reused = false;
             }
-            o.Append("Connection: close\r\n\r\n");
-            WriteText(ssl, o.ToString());
-            if (first.Length > 0) { ssl.Write(first, 0, first.Length); ssl.Flush(); }
-            byte[] buf = new byte[16384];
-            while (running)
+            try
             {
-                int n = us.Read(buf, 0, buf.Length);
-                if (n <= 0) break;
-                ssl.Write(buf, 0, n);
-                ssl.Flush();
+                WriteText(us, reqHead);
+                if (!streamBody && bodyLen > 0) { us.Write(body, 0, bodyLen); us.Flush(); }
+                if (streamBody)
+                {
+                    if (got > 0) us.Write(body, 0, got);
+                    byte[] chunk = new byte[65536];
+                    while (got < bodyLen)
+                    {
+                        int n = ssl.Read(chunk, 0, Math.Min(chunk.Length, bodyLen - got));
+                        if (n <= 0) return false;
+                        us.Write(chunk, 0, n);
+                        got += n;
+                    }
+                    us.Flush();
+                }
+                rh = ReadHead(us, new byte[0], out first);
+            }
+            catch { rh = null; }
+            if (rh == null)
+            {
+                // A kept connection the web server closed meanwhile: once more on a new one (nothing was answered).
+                try { up.Close(); } catch { }
+                up = null; us = null;
+                if (!reused || streamBody) break;
             }
         }
+        if (rh == null) { Reply(ssl, "502 Bad Gateway", "", "no answer"); return false; }
+
+        string[] rlines = rh.Split(new string[] { "\r\n" }, StringSplitOptions.None);
+        int status = 0;
+        string[] sl = rlines[0].Split(' ');
+        if (sl.Length > 1) int.TryParse(sl[1], out status);
+        long contentLength = -1;
+        bool chunked = false, upClose = false;
+        StringBuilder o = new StringBuilder();
+        o.Append(rlines[0]).Append("\r\n");
+        for (int i = 1; i < rlines.Length; i++)
+        {
+            int k = rlines[i].IndexOf(':');
+            if (k <= 0) continue;
+            string low = rlines[i].Substring(0, k).ToLowerInvariant();
+            string val = rlines[i].Substring(k + 1).Trim();
+            if (low == "connection") { if (val.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0) upClose = true; continue; }
+            if (low == "keep-alive") continue;
+            if (low == "content-length") { long cl; if (long.TryParse(val, out cl) && cl >= 0) contentLength = cl; }
+            if (low == "transfer-encoding" && val.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0) chunked = true;
+            if (rtc && low == "location")
+            {
+                // The session resource must come back through this port.
+                string loc = val;
+                Uri abs;
+                if (loc.StartsWith("http", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(loc, UriKind.Absolute, out abs)) loc = abs.PathAndQuery;
+                if (loc.StartsWith("/", StringComparison.Ordinal)) loc = "/webrtc" + loc;
+                o.Append("Location: ").Append(loc).Append("\r\n");
+                continue;
+            }
+            o.Append(rlines[i]).Append("\r\n");
+        }
+        bool noBody = method == "HEAD" || status == 204 || status == 304 || (status >= 100 && status < 200);
+        bool sized = !chunked && (noBody || contentLength >= 0);
+        long toCopy = noBody ? 0 : contentLength;
+        bool keep = sized && !rtc && !clientClose && status != 101;
+        o.Append(keep ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n");
+        WriteText(ssl, o.ToString());
+
+        if (!sized)
+        {
+            // Length unknown (event stream, chunked reply): relay until the web server closes, then close.
+            if (first.Length > 0) { ssl.Write(first, 0, first.Length); ssl.Flush(); }
+            byte[] sbuf = new byte[16384];
+            while (running)
+            {
+                int n = us.Read(sbuf, 0, sbuf.Length);
+                if (n <= 0) break;
+                ssl.Write(sbuf, 0, n);
+                ssl.Flush();
+            }
+            try { up.Close(); } catch { }
+            up = null; us = null;
+            return false;
+        }
+
+        long sent = 0;
+        int firstUse = (int)Math.Min(first.Length, toCopy);
+        if (firstUse > 0) { ssl.Write(first, 0, firstUse); sent = firstUse; }
+        byte[] buf = new byte[16384];
+        while (sent < toCopy && running)
+        {
+            int n = us.Read(buf, 0, (int)Math.Min(buf.Length, toCopy - sent));
+            if (n <= 0) break;
+            ssl.Write(buf, 0, n);
+            sent += n;
+        }
+        ssl.Flush();
+        if (sent < toCopy || upClose || first.Length > firstUse || rtc)
+        {
+            try { up.Close(); } catch { }
+            up = null; us = null;
+            if (sent < toCopy) return false;
+        }
+        return keep;
     }
 
     // Host header without its port; null when it is not a plain host name or IPv4 address.

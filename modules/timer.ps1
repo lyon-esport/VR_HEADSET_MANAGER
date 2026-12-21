@@ -7,15 +7,35 @@
 # themselves when a new timer starts: the job exits as soon as its token no longer matches the file.
 
 $script:activeTimers = @{}   # key: int headsetId, value: @{job; filePath; paused; pausedRemaining; mode; startTime; totalSecs}
+# Memos of Get-TimerStatus (polled by every page that shows a timer): the file name of a headset
+# (60 s) and its timer configuration (10 s, dropped by Set-TimerConfig). key: int headsetId.
+$script:TimerNameMemo   = @{}
+$script:TimerConfigMemo = @{}
+$script:TimerNameMemoMs   = 60000
+$script:TimerConfigMemoMs = 10000
+
+# Moves the headset_timers change counter after a start / pause / resume / stop, so the pages
+# that count a timer down themselves (video_monitor.html) read its status once. Never throws.
+# Example: Send-TimerChanged
+function Send-TimerChanged {
+    try { Invoke-DbNonQuery -Name 'timers.touch' | Out-Null } catch { }
+}
 
 function Get-TimerSafeName {
     param([int]$headsetId)
     # One row by primary key. This used to read the entire registry and filter it
     # in PowerShell, and it is called by both timer path helpers, so every timer
-    # file path cost a full table read.
+    # file path cost a full table read. Memo of 60 s ($script:TimerNameMemo).
+    $nowMs = [Environment]::TickCount
+    $memo = $script:TimerNameMemo[$headsetId]
+    if ($memo -and [int]($nowMs - $memo.At) -ge 0 -and [int]($nowMs - $memo.At) -lt $script:TimerNameMemoMs) { return $memo.Name }
     try {
         $h = @(Invoke-DbQuery -Name 'headsets.get_by_id' -Parameters @{ id = $headsetId }) | Select-Object -First 1
-        if ($h -and $h.Name) { return Convert-Displayname $h.Name }
+        if ($h -and $h.Name) {
+            $safe = Convert-Displayname $h.Name
+            $script:TimerNameMemo[$headsetId] = @{ At = $nowMs; Name = $safe }
+            return $safe
+        }
     }
     catch {
         Write-Log ("Get-TimerSafeName: could not resolve headset {0} - {1}" -f $headsetId, $_.Exception.Message) -Level DEBUG
@@ -135,14 +155,19 @@ function Reset-TimerRunTokens {
 # loads no modules, and served as a static file to remote OBS browser sources.
 function Get-TimerConfig {
     param([int]$headsetId)
+    $nowMs = [Environment]::TickCount
+    $memo = $script:TimerConfigMemo[$headsetId]
+    if ($memo -and [int]($nowMs - $memo.At) -ge 0 -and [int]($nowMs - $memo.At) -lt $script:TimerConfigMemoMs) { return $memo.Config.Clone() }
     try {
         $row = @(Invoke-DbQuery -Name 'timers.get' -Parameters @{ headset_id = $headsetId }) | Select-Object -First 1
         if ($row) {
-            return @{
+            $cfg = @{
                 minutes = [int]$row.Minutes
                 seconds = [int]$row.Seconds
                 mode    = [string]$row.Mode
             }
+            $script:TimerConfigMemo[$headsetId] = @{ At = $nowMs; Config = $cfg }
+            return $cfg.Clone()
         }
     } catch {
         Write-Log ("Get-TimerConfig: " + $_.Exception.Message) -Level WARNING
@@ -158,6 +183,7 @@ function Set-TimerConfig {
         [string]$mode
     )
     if ($mode -ne 'inc') { $mode = 'dec' }
+    $script:TimerConfigMemo.Remove($headsetId)
     try {
         Invoke-DbNonQuery -Name 'timers.upsert' -Parameters @{
             headset_id = $headsetId
@@ -253,6 +279,7 @@ function Start-HeadsetTimer {
         elapsedBefore   = 0
     }
     Write-Log ($msg.Timer.Started -f $headsetId, $totalSecs, $config.mode) -Level INFO
+    Send-TimerChanged
 }
 
 function Suspend-HeadsetTimer {
@@ -283,6 +310,7 @@ function Suspend-HeadsetTimer {
     $entry.elapsedBefore   = $totalElapsed   # total elapsed at pause; used as inc display offset on resume
     $script:activeTimers[$headsetId] = $entry
     Write-Log ($msg.Timer.Stopped -f $headsetId) -Level INFO
+    Send-TimerChanged
     return $true
 }
 
@@ -336,6 +364,7 @@ function Resume-HeadsetTimer {
         elapsedBefore   = $elapsedSoFar
     }
     Write-Log ($msg.Timer.Started -f $headsetId, $jobTotal, $mode) -Level INFO
+    Send-TimerChanged
     return $true
 }
 
@@ -349,6 +378,7 @@ function Stop-HeadsetTimer {
         Write-Log ($msg.Timer.Stopped -f $headsetId) -Level INFO
     }
     Clear-TimerFile -headsetId $headsetId
+    Send-TimerChanged
 }
 
 function Get-TimerStatus {
@@ -371,10 +401,9 @@ function Get-TimerStatus {
 
     $value = ''
     $filePath = Get-TimerFilePath -headsetId $headsetId
-    if (Test-Path -LiteralPath $filePath) {
-        $value = (Get-Content -LiteralPath $filePath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
-        if ($value) { $value = $value.Trim() }
-    }
+    # One .NET read (no Test-Path + Get-Content): this runs for every timer poll of every page.
+    try { $value = [System.IO.File]::ReadAllText($filePath, [System.Text.Encoding]::UTF8) } catch { $value = '' }
+    if ($value) { $value = $value.Trim() }
 
     $config = Get-TimerConfig -headsetId $headsetId
     return @{

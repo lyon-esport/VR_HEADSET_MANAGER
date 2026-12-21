@@ -45,8 +45,8 @@
 
   // ---- subscribers -------------------------------------------------------------------
   function callCoalesced(entry) {
-    var now = Date.now();
-    if (now - entry.last >= COALESCE_MS && !entry.timer) {
+    var now = Date.now(), gap = entry.gap || COALESCE_MS;
+    if (now - entry.last >= gap && !entry.timer) {
       entry.last = now;
       try { entry.fn(); } catch (e) { }
       return;
@@ -56,7 +56,7 @@
       entry.timer = null;
       entry.last = Date.now();
       try { entry.fn(); } catch (e) { }
-    }, Math.max(0, COALESCE_MS - (now - entry.last)));
+    }, Math.max(0, gap - (now - entry.last)));
   }
 
   function handleMap(map) {
@@ -154,9 +154,11 @@
 
   window.LiveEvents = {
     // fn runs when the named counter moves (coalesced, never more than ~3 times a second).
-    subscribe: function (counter, fn) {
+    // minMs (optional): at least this long between two calls (a trailing call catches up) - for a
+    // costly fetch on a busy counter such as app_kv, which moves several times a second.
+    subscribe: function (counter, fn, minMs) {
       if (typeof fn !== 'function') return;
-      (subs[counter] = subs[counter] || []).push({ fn: fn, last: 0, timer: null });
+      (subs[counter] = subs[counter] || []).push({ fn: fn, last: 0, timer: null, gap: Math.max(COALESCE_MS, minMs || 0) });
     },
     // True while updates are flowing (this tab leads an open stream, or the leader
     // signalled recently). Pages may use it to slow their fallback polling.

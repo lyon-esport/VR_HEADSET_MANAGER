@@ -1448,6 +1448,8 @@
           desc: 'In walkie-talkie mode the operator and the players hear each other while Hold to talk is held. This keeps hearing the players that long after the release, once they went quiet. 0 = only while held.' },
         { path: 'PTT.headset_mic_source', label: 'Headset microphone source', type: 'select', options: ['auto','companion','scrcpy'],
           desc: 'How the player voice reaches the PC. auto: the VRHM Companion app sends it (shorter delay), and scrcpy takes over when the app is missing, too old or gets no sound. companion or scrcpy: only that one.' },
+        { path: 'PTT.listen_codec', label: 'Headset microphone codec (Listen)', type: 'select', options: ['g722','opus'],
+          desc: 'How the headset app sends the player voice for a Listen. g722: no codec delay, the shortest delay (64 kbit/s). opus: smaller (24 kbit/s), a few ms more delay. Both in 20 ms packets.' },
         { path: 'PTT.latch_mode', label: 'Start in phone call mode', type: 'boolean',
           desc: 'Mode of a browser where nobody chose one yet. Off: walkie-talkie, hold to talk. On: phone call, press once, both sides hear each other until you hang up. The switch on the Talk page and on the capture pages changes it for that browser.' },
         { path: 'PTT.hotkey', label: 'Talk hotkey', type: 'hotkey',

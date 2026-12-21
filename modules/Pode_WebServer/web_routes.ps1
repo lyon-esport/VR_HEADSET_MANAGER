@@ -665,6 +665,27 @@ function Set-WebRouteConfigWritten {
 # stopped reading) freezes every page. 1000 ms is far above a normal request (a few ms).
 $script:SlowRequestWarnMs = 1000
 
+# Request counters of GET /api/debug/webserver (WebServer.debug_report on): per lane and "METHOD path"
+# (static files folded into two keys), count and total / max milliseconds since the server started.
+# One per runspace (loop and slow-lane worker each count their own). Never throws.
+# Example: Add-WebRequestStat -Context $ctx -Lane 'loop' -Ms 12.5
+function Add-WebRequestStat {
+    param($Context, [string]$Lane = 'loop', [double]$Ms = 0)
+    try {
+        if (-not $script:WebRequestStats) { $script:WebRequestStats = @{}; $script:WebRequestStatsSince = [datetime]::UtcNow }
+        $p = [string]$Context.Request.Url.LocalPath
+        if ($p -match '\.(js|css|png|gif|jpe?g|svg|ico|woff2?|ttf|mp3|wav)$') { $p = '(static asset)' }
+        elseif ($p -match '\.html?$' -or $p -eq '/') { $p = '(static page)' }
+        $key = $Lane + ' ' + [string]$Context.Request.HttpMethod + ' ' + $p
+        $s = $script:WebRequestStats[$key]
+        if (-not $s) {
+            if ($script:WebRequestStats.Count -ge 400) { return }
+            $s = @{ N = [int64]0; Ms = 0.0; Max = 0.0 }; $script:WebRequestStats[$key] = $s
+        }
+        $s.N++; $s.Ms += $Ms; if ($Ms -gt $s.Max) { $s.Max = $Ms }
+    } catch { }
+}
+
 function Invoke-HttpRouteGuarded {
     # Per-request guard (S1-1) for BOTH lanes: one failed request must never stop the listener
     # or the worker. A client abort (64/995/1229) is routine and logged at DEBUG.
@@ -702,6 +723,7 @@ function Invoke-HttpRouteGuarded {
         $reqWatch.Stop()
         Remove-RequestBodyEntry -Request $Context.Request
         $reqMs = $reqWatch.ElapsedMilliseconds
+        if ($global:WebServer_debug_report) { Add-WebRequestStat -Context $Context -Lane $Lane -Ms $reqWatch.Elapsed.TotalMilliseconds }
         # Fallback guards a runspace where the script variable is not visible: -ge $null
         # would be true for every request and flood the log.
         $warnMs = 1000
@@ -887,6 +909,7 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/firewall/blocks',                   'Invoke-RouteFirewallBlocksGet')
     ,@('POST',  '/api/firewall/blocks/remove',            'Invoke-RouteFirewallBlocksRemove')
     ,@('GET',   '/api/version',                           'Invoke-RouteVersion')
+    ,@('GET',   '/api/debug/webserver',                   'Invoke-RouteWebServerDebug')   # WebServer.debug_report only, this PC only
     ,@('GET',   '/api/appinfo',                           'Invoke-RouteAppinfo')
     ,@('GET',   '/api/appnames',                          'Invoke-RouteAppnames')
     ,@('POST',  '/api/appnames/save',                     'Invoke-RouteAppnamesSave')

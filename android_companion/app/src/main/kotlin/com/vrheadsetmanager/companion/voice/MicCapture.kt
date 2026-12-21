@@ -13,7 +13,9 @@ import android.util.Log
 import kotlin.math.log10
 
 /**
- * The headset microphone as 16 kHz mono 16-bit blocks of [BLOCK_MS] ms, on its own thread.
+ * The headset microphone as 16 kHz mono 16-bit blocks of [blockMs] ms (default [BLOCK_MS]; 10 ms for a Listen in
+ * G.722, which has no frame of its own: each block is one packet, so a shorter block is a shorter delay), on its
+ * own thread.
  *
  * Needs RECORD_AUDIO (granted over adb). Android hands out silence instead of sound to an app that is not
  * visible, unless a bound accessibility service lends it the right, which ApproveService does. [silenced]
@@ -22,8 +24,10 @@ import kotlin.math.log10
 class MicCapture(
     private val context: Context,
     private val source: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+    val blockMs: Int = BLOCK_MS,
     private val onBlock: (ShortArray, Long) -> Unit,
 ) {
+    private val blockSize = RATE * blockMs / 1000
     @Volatile private var running = false
     private var thread: Thread? = null
     private var record: AudioRecord? = null
@@ -69,23 +73,23 @@ class MicCapture(
             record = r
             check(r.state == AudioRecord.STATE_INITIALIZED) { "microphone refused" }
             r.startRecording()
-            val block = ShortArray(BLOCK)
+            val block = ShortArray(blockSize)
             val stamp = AudioTimestamp()
             var total = 0L
             while (running) {
                 var got = 0
-                while (running && got < BLOCK) {
-                    val n = r.read(block, got, BLOCK - got)
+                while (running && got < blockSize) {
+                    val n = r.read(block, got, blockSize - got)
                     check(n >= 0) { "microphone read failed ($n)" }
                     got += n
                 }
-                if (got < BLOCK) break
+                if (got < blockSize) break
                 var sum = 0.0
                 for (s in block) sum += s.toDouble() * s
-                levelDb = (10 * log10(sum / BLOCK / (32768.0 * 32768.0) + 1e-9)).toFloat()
-                total += BLOCK
+                levelDb = (10 * log10(sum / blockSize / (32768.0 * 32768.0) + 1e-9)).toFloat()
+                total += blockSize
                 if (total % RATE == 0L && r.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
-                    val firstSampleNs = stamp.nanoTime - (stamp.framePosition - (total - BLOCK)) * 1_000_000_000L / RATE
+                    val firstSampleNs = stamp.nanoTime - (stamp.framePosition - (total - blockSize)) * 1_000_000_000L / RATE
                     delayMs = ((System.nanoTime() - firstSampleNs) / 1_000_000L).toInt()
                 }
                 onBlock(block, SystemClock.elapsedRealtime())
@@ -106,5 +110,7 @@ class MicCapture(
         const val RATE = 16_000
         const val BLOCK_MS = 20
         const val BLOCK = RATE * BLOCK_MS / 1000
+        /** Block lengths a caller may ask for. */
+        val BLOCK_MS_ALLOWED = setOf(10, 20)
     }
 }

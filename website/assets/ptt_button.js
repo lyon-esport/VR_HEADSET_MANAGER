@@ -272,7 +272,8 @@
     var cover = !joined ? otherCover(b.id) : null, oth = (!joined && otherOn(b.id)) || !!cover, jn = oth ? other() : joined;
     var me = !!(joined && joined.id === b.id) || oth, on = talking(b), air = on && voice.onAir(), el = b.el, el2 = b.el2;
     el.classList.remove('hold');
-    el.hidden = !((b.ready && shown) || me);
+    // Talk buttons off (the toggle): nothing at all on the tiles, also for a call or a talk of another page.
+    el.hidden = !shown || !(b.ready || me);
     el.classList.toggle('join', !me && !b.pending);
     el.classList.toggle('leave', me);
     el.classList.toggle('wait', !!b.pending || (me && on && !air && voice.talk.source === 'call'));
@@ -294,8 +295,8 @@
     var aria = label + ' - ' + tip;
     if (b.aria !== aria) { b.aria = aria; el.setAttribute('aria-label', aria); }
     // second button: Mute (phone call) or Hold to talk (walkie-talkie)
-    el2.hidden = !me;
-    if (!me) return;
+    el2.hidden = !me || !shown;
+    if (!me || !shown) return;
     var ph = phone(), muted = ph && jn.muted;
     el2.classList.toggle('mute', ph); el2.classList.toggle('on', muted);
     el2.classList.toggle('hold', !ph); el2.classList.toggle('air', !ph && air);
@@ -310,7 +311,7 @@
   // Walkie-talkie: one Hold to talk button, red while on air; the player is heard while it is held.
   function renderHold(b) {
     var on = talking(b), air = (on && voice.onAir()) || otherTalking(b.id), el = b.el;
-    el.hidden = !(b.ready && shown) && !on;
+    el.hidden = !shown || (!b.ready && !on);
     b.el2.hidden = true;
     el.classList.remove('join', 'leave'); el.classList.add('hold');
     el.classList.toggle('air', air);

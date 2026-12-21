@@ -247,17 +247,19 @@ class HttpApiServer(port: Int, private val context: Context) : NanoHTTPD(port) {
         return jsonOk(mapOf("playing" to VoiceManager.reduce(path, db, hold)))
     }
 
-    /** Body: path (mic/<headset>), rtspPort, speechOnly (default true). 409 with the reason when it cannot start. */
+    /** Body: path (mic/<headset>), rtspPort, speechOnly (default true), codec (opus | g722, default opus), blockMs
+     *  (10 | 20, default 20; 10 only with g722). 409 with the reason when it cannot start. */
     private fun serveMicStart(session: IHTTPSession): Response {
-        val path: String?; val port: Int; val speechOnly: Boolean; val format: RtspPublisher.Format
+        val path: String?; val port: Int; val speechOnly: Boolean; val format: RtspPublisher.Format; val blockMs: Int
         try {
             val b = bodyObj(session)
             path = b.get("path")?.asString; port = b.get("rtspPort")?.asInt ?: VoicePlayRequest.DEFAULT_RTSP_PORT
             speechOnly = b.get("speechOnly")?.asBoolean ?: true
             format = RtspPublisher.Format.valueOf((b.get("codec")?.asString ?: "opus").uppercase())
+            blockMs = b.get("blockMs")?.asInt ?: com.vrheadsetmanager.companion.voice.MicCapture.BLOCK_MS
         } catch (e: Exception) { return jsonError(400, "bad body") }
         if (path == null || !VoicePaths.isValid(path) || port !in 1..65535) return jsonError(400, "valid path and rtspPort required")
-        MicPublisher.start(context, path, port, speechOnly, format)?.let { return jsonError(409, it) }
+        MicPublisher.start(context, path, port, speechOnly, format, blockMs)?.let { return jsonError(409, it) }
         return jsonOk(mapOf("mic" to MicPublisher.status(context)))
     }
 

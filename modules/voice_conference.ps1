@@ -180,7 +180,10 @@ function Get-VoiceConferenceNeed {
     $session = @($Status.sessions) | Where-Object { $_ -and [string]$_.path -eq $PlayPath } | Select-Object -First 1
     $play = (-not $session -or [string]$session.state -in @('ERROR', 'STOPPED'))
     $m = $Status.mic
-    $mic = (-not $m -or -not [bool]$m.active -or [string]$m.path -ne $MicPath -or [string]$m.codec -ne 'g722')
+    # A Listen may already send this microphone in G.722, but not speech only and in 10 ms packets: the mixer
+    # reads speech-only 20 ms packets, so that stream is replaced.
+    $mic = (-not $m -or -not [bool]$m.active -or [string]$m.path -ne $MicPath -or [string]$m.codec -ne 'g722' -or
+            ($m.PSObject.Properties['speechOnly'] -and -not [bool]$m.speechOnly) -or ($m.PSObject.Properties['blockMs'] -and [int]$m.blockMs -ne 20))
     $ok = (-not $play -and -not $mic -and [string]$session.state -eq 'PLAYING' -and [bool]$m.connected)
     $state = if ($ok) { 'ok' } else { 'joining' }
     if ($ok -and [bool]$m.silenced) { $state = 'error' }
