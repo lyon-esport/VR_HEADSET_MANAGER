@@ -75,16 +75,6 @@ function Add-Headset-ScanNetwork {
     }
 
 
-
-
-    <# Step 4: Display detected headsets
-    Write-Host "`nDetected headsets:"
-    $i = 1
-    foreach ($dev in $foundDevices) {
-        Write-Host "$i. [$($dev.hostname)]`t [$($dev.Model)]`t [$($dev.Serial)]"
-        $i++
-    }#>
-
     # Duplicate check
     $knownHeadsets = Get-KnownHeadsets
     $knownIPs = $knownHeadsets | ForEach-Object { $_.IPAddress }
@@ -160,7 +150,6 @@ function Add-Headset-ScanNetwork {
 
     Write-Host "`nAll selected headsets have been added!" -ForegroundColor Green
 }
-
 
 
 function Get-IpRange {
@@ -318,29 +307,6 @@ function Test-Port {
 }
 
 
-#Test-PortInternal -hostname "192.168.1.243"
-#$hostname = $ip =  "192.168.1.243"
-#$port = 5555
-#$timeout = 200
-function Test-PortInternal {
-    param($hostname, $port, $timeout)
-    try {
-        $tcp = New-Object System.Net.Sockets.TcpClient
-        $async = $tcp.BeginConnect($hostname, $port, $null, $null)
-        $wait = $async.AsyncWaitHandle.WaitOne($timeout, $false)
-        if (-not $wait) {
-            return @{ hostname = $hostname; open = $false }
-        }
-        $tcp.EndConnect($async)
-        return @{ hostname = $hostname; open = $true }
-    } catch {
-        return @{ hostname = $hostname; open = $false }
-    } finally {
-        if ($tcp) { $tcp.Close() }
-    }
-}
-
-
 # Function to get all IP addresses from a CIDR and test the port in PARALLEL
 <#
 $test = Test-PortForCidr -CIDR $selectedNetwork -port $port
@@ -474,7 +440,6 @@ function Test-PortForCidr {
 
     return $results.ToArray()
 }
-
 
 
 # Function to calculate the network IP

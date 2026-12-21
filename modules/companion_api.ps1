@@ -493,40 +493,6 @@ function Sync-CompanionBootMode {
 }
 
 
-function Invoke-CompanionForce {
-    <#
-    .SYNOPSIS
-    Asks the companion to enable wireless debugging and connect now (POST /adb/force), in 'CLASSIC'
-    (opens tcpip on the classic port) or 'TLS' mode. Returns $true on success.
-    #>
-    param(
-        [Parameter(Mandatory)][string]$IP,
-        [Parameter(Mandatory)][ValidateSet('TLS','CLASSIC')][string]$Mode,
-        [string]$Token = '',
-        [int]$CompanionPort = 8765
-    )
-    $r = Invoke-CompanionPost -IP $IP -Path '/adb/force' -Body @{ mode = $Mode } -Token $Token -CompanionPort $CompanionPort
-    return [bool]($r -and $r.ok)
-}
-
-
-function Set-CompanionAutoEnable {
-    <#
-    .SYNOPSIS
-    Turns the companion's "auto-enable ADB WiFi on boot" master switch on/off (POST /adb/boot).
-    Returns $true on success.
-    #>
-    param(
-        [Parameter(Mandatory)][string]$IP,
-        [Parameter(Mandatory)][bool]$Enabled,
-        [string]$Token = '',
-        [int]$CompanionPort = 8765
-    )
-    $r = Invoke-CompanionPost -IP $IP -Path '/adb/boot' -Body @{ enabled = $Enabled } -Token $Token -CompanionPort $CompanionPort
-    return [bool]($r -and $r.ok)
-}
-
-
 function Set-CompanionApprove {
     <#
     .SYNOPSIS
@@ -1809,19 +1775,6 @@ function Update-CompanionTelemetryRow {
     }
 }
 
-# Writes one companion telemetry push (proto 1 semantics: flat fields, -Full replaces, otherwise the
-# named fields MERGE onto what is stored). Kept for v1 callers; a thin wrapper over
-# Update-CompanionTelemetryRow. Returns $true when written. Never throws.
-# Example: Set-CompanionTelemetry -HeadsetId 3 -Full -Fields @{ battery = 87; charging = $true }
-function Set-CompanionTelemetry {
-    param(
-        [Parameter(Mandatory)][int]$HeadsetId,
-        [hashtable]$Fields = @{},
-        [switch]$Full
-    )
-    $r = Update-CompanionTelemetryRow -HeadsetId $HeadsetId -Push @{ Proto = 1; Full = [bool]$Full; Fields = $Fields }
-    return [bool]$r.Ok
-}
 
 # The last companion telemetry for one headset, or $null when the last push (of any kind, a keepalive
 # included) is older than the window: -MaxAgeSec when given, else max(Companion_telemetry_stale_sec,
@@ -1972,14 +1925,6 @@ function Get-CompanionTokenEpoch {
     return $v
 }
 
-# Bumps the token epoch by one (call after ANY rotation of the fleet token). Returns the new epoch.
-# Never throws. Example: Update-CompanionTokenEpoch
-function Update-CompanionTokenEpoch {
-    $n = (Get-CompanionTokenEpoch) + 1
-    try { Set-DbKeyValue -Key 'companion_token_epoch' -Value $n } catch { }
-    $script:CompanionEpochMemo = $null
-    return $n
-}
 
 # Records one rejected (401) push in app_kv companion_auth_fail_<id> = {count, firstAt, lastAt,
 # sentEpoch, foreign, healedAt}: count restarts when the first failure is older than 2 min. A sent

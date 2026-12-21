@@ -14,65 +14,6 @@
 #################
 
 
-function Get-DiscoveredHeadsetsPath {
-    <#
-    .SYNOPSIS
-    Path of data\discovered_headsets.json - devices seen on the LAN whose serial is not
-    in known_headsets.csv, waiting for an operator decision.
-    #>
-    return (Join-Path $global:ScriptPath "data\discovered_headsets.json")
-}
-
-
-function Get-HeadsetDiscoveryIgnorePath {
-    <#
-    .SYNOPSIS
-    Path of data\headset_discovery_ignore.json - a flat JSON array of SERIAL NUMBERS the
-    operator chose to forget.
-    .DESCRIPTION
-    Keyed on the serial and never on the IP: a forgotten device must stay forgotten when
-    DHCP moves it. Mirrors the kiosk denylist (Get-KioskAutoAddIgnorePath), and like it,
-    only gates the automatic proposal path - a manual add still works.
-    #>
-    return (Join-Path $global:ScriptPath "data\headset_discovery_ignore.json")
-}
-
-
-function Read-JsonArrayFile {
-    <#
-    .SYNOPSIS
-    Reads a JSON array file and returns it as a PowerShell array. Missing, empty or
-    unparsable file returns @() - callers treat all three as "nothing recorded".
-    .DESCRIPTION
-    -Encoding UTF8 is mandatory: these files are written without a BOM and the project
-    root contains an accented character (CLAUDE.md rule 5b).
-
-    Note the return idiom. ConvertFrom-Json emits a JSON array as ONE Object[] rather than
-    enumerating it, so the usual "@(ConvertFrom-Json $raw)" wraps that array in a SECOND
-    array and every element lookup then yields Object[] instead of a record. Assigning to a
-    variable first and returning that (normally, not with a leading comma) lets the pipeline
-    unroll it once, so callers get what they expect from @(Read-JsonArrayFile ...). The
-    @($parsed) also normalises a lone JSON object into a one-element array.
-    #>
-    param(
-        [Parameter(Mandatory)][string]$Path
-    )
-
-    if (-not (Test-Path -LiteralPath $Path)) { return @() }
-    try {
-        $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
-        if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
-        $parsed = ConvertFrom-Json $raw
-        if ($null -eq $parsed) { return @() }
-        $items = @($parsed)
-        return $items
-    } catch {
-        Write-Log ("Read-JsonArrayFile: could not parse " + $Path + " - " + $_.Exception.Message) -Level WARNING
-        return @()
-    }
-}
-
-
 function Test-HeadsetDiscoveryIgnored {
     <#
     .SYNOPSIS

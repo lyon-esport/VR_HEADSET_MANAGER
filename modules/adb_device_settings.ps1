@@ -267,31 +267,6 @@ function Invoke-HeadsetReboot {
 }
 
 
-function Invoke-HeadsetShutdown {
-    <#
-    .SYNOPSIS
-    Powers off a VR headset via ADB.
-    #>
-    param (
-        [Parameter(Mandatory=$true)]
-        [PSCustomObject]$Device,
-        [string]$adb = $global:adbPath
-    )
-    if (-not $Device) { Write-Log ($msg.AdbWifiConnectFailed -f 'unknown', 'no device') -Level ERROR; return $false }
-    $DeviceId = $Device.DeviceId
-
-    try {
-        Write-Log ($msg.HeadsetShuttingDown -f $DeviceId) -Level INFO
-        Invoke-AdbCmd -Device $Device -Command "reboot -p" -adb $adb | Out-Null
-        return $true
-    }
-    catch {
-        Write-Log ($msg.ErrorOccurred -f $_) -Level ERROR
-        return $false
-    }
-}
-
-
 function Get-HeadsetShutdownTarget {
     <#
     .SYNOPSIS

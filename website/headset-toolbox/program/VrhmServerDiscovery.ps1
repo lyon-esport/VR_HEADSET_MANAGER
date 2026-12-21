@@ -93,12 +93,6 @@ function Write-VrhmServerCache {
     } catch { }
 }
 
-function Clear-VrhmServerCache {
-    try {
-        $path = Get-VrhmServerCachePath
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
-    } catch { }
-}
 
 # ---------------------------------------------------------------------------
 # Identity check
@@ -137,14 +131,6 @@ function Get-VrhmServerInfo {
     return $result
 }
 
-function Test-VrhmServerAt {
-    param(
-        [Parameter(Mandatory = $true)][string]$IPAddress,
-        [Parameter(Mandatory = $true)][int]$Port,
-        [int]$TimeoutSec = 2
-    )
-    return (Get-VrhmServerInfo -IPAddress $IPAddress -Port $Port -TimeoutSec $TimeoutSec).Ok
-}
 
 # ---------------------------------------------------------------------------
 # LAN scan

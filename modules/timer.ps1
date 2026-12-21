@@ -53,9 +53,6 @@ function Get-TimerRunFilePath {
     return Join-Path $global:ScriptPath ("website\timer\" + (Get-TimerSafeName $headsetId) + "[timer].run")
 }
 
-function Get-TimerCsvPath {
-    return Join-Path $global:ScriptPath "data\timer.csv"
-}
 
 function Initialize-TimerFiles {
     $timerFolder = Join-Path $global:ScriptPath "website\timer"
