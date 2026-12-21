@@ -1635,6 +1635,7 @@ function Start-VRMonitor {
         # Invoke-VideoQualityRecommendation so it runs every Nth tick based on
         # the current load tier (1=every tick, 2=every 2nd, 5=every 5th).
         $vqrTickCounter  = 0
+        $lohCompactAt    = $null   # last large-object heap compaction (slow tick, every 10 min)
         $lastFingerprint = ""
         $lastKioskFingerprint = ""
         $kioskReachPrev       = @{}
@@ -2476,6 +2477,22 @@ function Start-VRMonitor {
                     # sent over the web server's single loop). Stops once a pass finds nothing.
                     if (-not $appIconPassDone -and (Get-Command Optimize-AppIconCache -ErrorAction SilentlyContinue)) {
                         try { if ((Optimize-AppIconCache -MaxFiles 5) -eq 0) { $appIconPassDone = $true } } catch { $appIconPassDone = $true }
+                    }
+
+                    # Large-object heap compaction every 10 minutes. .NET never compacts that heap
+                    # on its own, and this process left 160 MB of holes in it within 10 minutes of
+                    # a start (heap snapshot 2026-12-21). One blocking full GC, process-wide.
+                    if (-not $lohCompactAt -or ((Get-Date) - $lohCompactAt).TotalMinutes -ge 10) {
+                        $lohCompactAt = Get-Date
+                        try {
+                            $lohBefore = [System.GC]::GetTotalMemory($false)
+                            $lohSw = [System.Diagnostics.Stopwatch]::StartNew()
+                            [System.Runtime.GCSettings]::LargeObjectHeapCompactionMode = [System.Runtime.GCLargeObjectHeapCompactionMode]::CompactOnce
+                            [System.GC]::Collect()
+                            Write-Log ("VRMonitor heap compaction: {0} MB -> {1} MB in {2} ms" -f [int]($lohBefore / 1MB), [int]([System.GC]::GetTotalMemory($false) / 1MB), $lohSw.ElapsedMilliseconds) -Level DEBUG
+                        } catch {
+                            Write-Log ("VRMonitor heap compaction failed: " + $_.Exception.Message) -Level WARNING
+                        }
                     }
 
                     # VQA neither recommends from benchmark load nor rewrites config during a run.
