@@ -23,15 +23,35 @@
     (shows an interactive menu, only used when no -Action is given AND the host supports Read-Host)
 
 .NOTES
-    Must be run as Administrator.
+    Needs Administrator rights. Run it as a normal user (double-click or "Run with
+    PowerShell") and it asks for elevation (UAC) itself, passing -Action along.
 #>
-
-#Requires -RunAsAdministrator
 
 param(
     [ValidateSet("Enable", "Disable", "Status")]
-    [string]$Action
+    [string]$Action,
+    # Set by the self-elevation below; keeps the elevated window open at the end.
+    [switch]$Elevated
 )
+
+# ---------- Self-elevation ----------
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    if ($Elevated) {
+        Write-Host "Elevation did not give Administrator rights. Cannot continue." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "Administrator privileges required - requesting elevation (UAC prompt)..." -ForegroundColor Yellow
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$($MyInvocation.MyCommand.Path)`"", "-Elevated")
+    if ($Action) { $argList += @("-Action", $Action) }
+    try {
+        Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs
+    } catch {
+        Write-Host "Elevation was cancelled or failed. Cannot continue without admin rights." -ForegroundColor Red
+    }
+    exit
+}
 
 $RegPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU"
 
@@ -86,6 +106,7 @@ if ($Action) {
         "Enable"  { Enable-AutoUpdates; Show-CurrentStatus }
         "Status"  { } # already shown above
     }
+    if ($Elevated) { try { Read-Host "`nPress Enter to close this window" | Out-Null } catch { } }
     return
 }
 
@@ -114,3 +135,5 @@ catch {
     Write-Host "  .\Toggle-WindowsUpdateAuto.ps1 -Action Enable"
     Write-Host "  .\Toggle-WindowsUpdateAuto.ps1 -Action Status"
 }
+
+if ($Elevated) { try { Read-Host "`nPress Enter to close this window" | Out-Null } catch { } }
