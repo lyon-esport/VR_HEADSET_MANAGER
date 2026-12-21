@@ -29,11 +29,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $script:fails = 0
 $script:count = 0
-function Assert-Case([string]$Name, [bool]$Ok) {
-    $script:count++
-    if ($Ok) { Write-Host "[PASS] $Name" -ForegroundColor Green }
-    else { $script:fails++; Write-Host "[FAIL] $Name" -ForegroundColor Red }
-}
+. (Join-Path $PSScriptRoot 'TestHelpers.ps1')   # Assert-Case
 function Get-Text([string]$Rel) { return [System.IO.File]::ReadAllText((Join-Path $root $Rel), [System.Text.UTF8Encoding]::new($false)) }
 function Get-FunctionText([string]$Text, [string]$Name) {
     return [regex]::Match($Text, '(?ms)^function ' + [regex]::Escape($Name) + ' \{.*?^\}').Value

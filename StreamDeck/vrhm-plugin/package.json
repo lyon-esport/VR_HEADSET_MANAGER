@@ -6,7 +6,8 @@
   "description": "Stream Deck plugin for VR Headset Manager. Build with scripts/Build-StreamDeckPlugin.ps1 (builds outside the shared drive).",
   "scripts": {
     "build": "rollup -c",
-    "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.lyonesport.vrhm\""
+    "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.lyonesport.vrhm\"",
+    "test": "tsc -p tsconfig.test.json && node --test \"test-build/test/**/*.test.js\""
   },
   "devDependencies": {
     "@elgato/cli": "1.10.4",

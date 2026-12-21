@@ -33,11 +33,7 @@ $root = Split-Path -Parent $PSScriptRoot
 
 $script:fails = 0
 $script:count = 0
-function Assert-Case([string]$Name, [bool]$Condition, [string]$Detail = '') {
-    $script:count++
-    if ($Condition) { Write-Host ("[PASS] {0}" -f $Name) -ForegroundColor Green }
-    else { $script:fails++; Write-Host ("[FAIL] {0} {1}" -f $Name, $Detail) -ForegroundColor Red }
-}
+. (Join-Path $PSScriptRoot 'TestHelpers.ps1')   # Assert-Case
 
 # ------------------------------------------------------------------ fakes
 function Write-Log { param($Message, $Level) }
