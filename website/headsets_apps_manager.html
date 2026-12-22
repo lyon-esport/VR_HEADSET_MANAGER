@@ -1447,7 +1447,8 @@
                 if (p.bwMBs) doneMsg += ' at ' + p.bwMBs + ' MB/s';
               }
             }
-            setInstallStatus(doneMsg, 'ok');
+            if (p.warning) doneMsg += ' ' + p.warning;
+            setInstallStatus(doneMsg, p.warning ? 'err' : 'ok');
             loadApps(true);
             fetchStorage();
           } else if (step === 'error') {

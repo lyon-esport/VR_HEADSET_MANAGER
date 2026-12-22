@@ -339,12 +339,12 @@ function Invoke-InstallAdb {
 function Get-InstalledPackageVersion {
     <#
     .SYNOPSIS
-    @{ Installed; VersionName; VersionCode } of one package on the headset.
+    @{ Installed; VersionName; VersionCode; LastUpdate } of one package on the headset.
     .EXAMPLE
     Get-InstalledPackageVersion -Adb $global:adbPath -DeviceId $id -Package 'com.studio.game'
     #>
     param([Parameter(Mandatory)][string]$Adb, [Parameter(Mandatory)][string]$DeviceId, [Parameter(Mandatory)][string]$Package)
-    $res = @{ Installed = $false; VersionName = ''; VersionCode = [int64]0 }
+    $res = @{ Installed = $false; VersionName = ''; VersionCode = [int64]0; LastUpdate = '' }
     $r = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "shell pm path $Package"
     if ($r.Output -notmatch '(?m)^package:') {
         # "pm path" exits 1 with no text for an unknown package; any text is an adb failure.
@@ -355,7 +355,62 @@ function Get-InstalledPackageVersion {
     $d = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "shell dumpsys package $Package"
     if ($d.Output -match 'versionCode=(\d+)') { $res.VersionCode = [int64]$Matches[1] }
     if ($d.Output -match 'versionName=(\S+)') { $res.VersionName = $Matches[1] }
+    if ($d.Output -match 'lastUpdateTime=(\S+ \S+)') { $res.LastUpdate = $Matches[1] }
     return $res
+}
+
+
+function Find-InstallDevice {
+    <#
+    .SYNOPSIS
+    The adb id that reaches the headset again after its link dropped, or ''.
+    .DESCRIPTION
+    Plugging a USB cable in during a WiFi install cuts the WiFi link: the same headset then answers under
+    its USB id, or again under the WiFi one after a new "adb connect". The hardware serial identifies it,
+    so another headset is never taken.
+    .EXAMPLE
+    Find-InstallDevice -Adb $global:adbPath -DeviceId '10.0.0.5:5555' -Serial '2G0YC1ZF8B0123'
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Adb,
+        [Parameter(Mandatory)][string]$DeviceId,
+        [string]$Serial = '',
+        [int]$TimeoutSec = 30
+    )
+    if (-not $Serial) { return '' }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        if ($DeviceId -match '^[\d.]+:\d+$') { Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "connect $DeviceId" -TimeoutSec 10 | Out-Null }
+        $list = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments 'devices' -TimeoutSec 10
+        foreach ($m in [regex]::Matches([string]$list.Output, '(?m)^(\S+)[ \t]+device[ \t]*\r?$')) {
+            $id = $m.Groups[1].Value
+            $sn = Invoke-InstallAdb -Adb $Adb -DeviceId $id -Arguments 'shell getprop ro.serialno' -TimeoutSec 10
+            if ($sn.Ok -and $sn.Output -eq $Serial) { return $id }
+        }
+        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { return '' }
+        Start-Sleep -Seconds 2
+    }
+}
+
+
+function Start-InstalledCompanion {
+    <#
+    .SYNOPSIS
+    Starts the background service of the VRHM Companion after its APK was installed: $true when it runs.
+    .DESCRIPTION
+    Android stops the app to replace it and does not start its service again, so the headset stopped
+    reporting to VRHM. A broadcast starts it, without opening anything over the running game.
+    .EXAMPLE
+    Start-InstalledCompanion -Adb $global:adbPath -DeviceId $dev.DeviceId -Package 'com.vrheadsetmanager.companion'
+    #>
+    param([Parameter(Mandatory)][string]$Adb, [Parameter(Mandatory)][string]$DeviceId, [Parameter(Mandatory)][string]$Package)
+    # Names of their own: Wait-CompanionServiceStarted, which runs these blocks, has its own $adb and $pkg.
+    $coTarget = @{ Adb = $Adb; DeviceId = $DeviceId; TimeoutSec = 15 }
+    $coPkg = $Package
+    $start = { Invoke-InstallAdb @coTarget -Arguments "shell am broadcast -f 0x20 -a $coPkg.CMD -n $coPkg/.CmdReceiver --es cmd start" | Out-Null }
+    $probe = { (Invoke-InstallAdb @coTarget -Arguments "shell dumpsys activity services $coPkg/.CompanionService").Output -match 'ServiceRecord' }
+    & $start
+    return [bool](Wait-CompanionServiceStarted -Probe $probe -Start $start).Ok
 }
 
 
@@ -368,7 +423,10 @@ function Invoke-AppInstall {
       preparing | confirm | apk_installing | obb_push | done | error
     'confirm' (the app is already installed and -Overwrite is absent) ends the run with nothing changed:
     package, installedVersion, newVersion, older ($true = the headset has a newer build, which Android
-    never replaces). Returns the last hashtable. Never throws.
+    never replaces). 'done' may carry a warning. Returns the last hashtable. Never throws.
+    When the link drops (a USB cable plugged in during a WiFi install), the headset is looked for again and
+    the step goes on over the link that answers.
+    -CompanionPackage is the package of the VRHM Companion: its service is started again after its install.
     .EXAMPLE
     Invoke-AppInstall -Adb $global:adbPath -DeviceId $dev.DeviceId -Files (Get-LocalInstallFiles -Path 'D:\Apps\MyGame') -OnProgress { param($p) Write-Host $p.step }
     #>
@@ -377,6 +435,7 @@ function Invoke-AppInstall {
         [Parameter(Mandatory)][string]$DeviceId,
         [Parameter(Mandatory)][object[]]$Files,
         [switch]$Overwrite,
+        [string]$CompanionPackage = '',
         [scriptblock]$OnProgress = $null
     )
     $report = { param($h) if ($OnProgress) { & $OnProgress $h | Out-Null } }
@@ -398,6 +457,8 @@ function Invoke-AppInstall {
             return $last
         }
 
+        $serial = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments 'shell getprop ro.serialno'
+        $serial = if ($serial.Ok) { [string]$serial.Output } else { '' }
         $obb = @(Select-InstallObbFiles -Files $Files -Package $pkg)
         foreach ($o in $obb) { if (-not $o.File.Local) { Join-UploadedInstallFile -File $o.File } }
 
@@ -407,9 +468,17 @@ function Invoke-AppInstall {
         & $report $st
         $names = @($set.Files | ForEach-Object { '"' + $_.Local + '"' }) -join ' '
         $verb = if ($set.Files.Count -gt 1) { 'install-multiple' } else { 'install' }
-        $r = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "$verb -r $names" -TimeoutSec ([math]::Max(900, [int]($apkBytes / 1MB))) `
-             -OnStart { param($id) $st.adbPid = $id; & $report $st }
-        if (-not $r.Ok -or $r.Output -match 'Failure|INSTALL_\w*FAILED') { throw (ConvertTo-InstallErrorText -Output $r.Output) }
+        for ($try = 1; ; $try++) {
+            $r = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "$verb -r $names" -TimeoutSec ([math]::Max(900, [int]($apkBytes / 1MB))) `
+                 -OnStart { param($id) $st.adbPid = $id; & $report $st }
+            if ($r.Ok -and $r.Output -notmatch 'Failure|INSTALL_\w*FAILED') { break }
+            # A refusal by Android is final. Without one the link dropped: the app may even be installed.
+            $found = if ($try -eq 1 -and $r.Output -notmatch 'Failure|INSTALL_|did not answer within') { Find-InstallDevice -Adb $Adb -DeviceId $DeviceId -Serial $serial } else { '' }
+            if (-not $found) { throw (ConvertTo-InstallErrorText -Output $r.Output) }
+            $DeviceId = $found
+            $now = Get-InstalledPackageVersion -Adb $Adb -DeviceId $DeviceId -Package $pkg
+            if ($now.LastUpdate -and $now.LastUpdate -ne $cur.LastUpdate) { break }
+        }
 
         # 2. Game data, file by file to its exact path. Pushing the folder itself put it one level too
         #    deep (obb/<pkg>/<pkg>) as soon as obb/<pkg> existed, and the game did not find it.
@@ -429,22 +498,33 @@ function Invoke-AppInstall {
                 $remote = "$root/$($o.Target)"
                 $st = @{ step = 'obb_push'; package = $pkg; file = $o.Target; fileIndex = $n; fileCount = $obb.Count
                          obbMB = [math]::Round($obbBytes / 1MB, 1); pct = $(if ($obbBytes) { [int](100 * $sent / $obbBytes) } else { 0 }) }
-                $r = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "push `"$($o.File.Local)`" `"$remote`"" -TimeoutSec ([math]::Max(900, [int]($o.File.Size / 1MB))) `
-                     -OnStart { param($id) $st.adbPid = $id; & $report $st } `
-                     -OnWait {
-                         # adb prints no progress to a pipe: the size reached on the headset gives it.
-                         $sz = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "shell `"stat -c %s '$remote'`"" -TimeoutSec 5
-                         if ($sz.Ok -and $sz.Output -match '^\d+$' -and $obbBytes) {
-                             $st.pct = [math]::Min(99, [int](100 * ($sent + [math]::Min([int64]$sz.Output, $o.File.Size)) / $obbBytes))
-                             & $report $st
+                for ($try = 1; ; $try++) {
+                    $r = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "push `"$($o.File.Local)`" `"$remote`"" -TimeoutSec ([math]::Max(900, [int]($o.File.Size / 1MB))) `
+                         -OnStart { param($id) $st.adbPid = $id; & $report $st } `
+                         -OnWait {
+                             # adb prints no progress to a pipe: the size reached on the headset gives it.
+                             $sz = Invoke-InstallAdb -Adb $Adb -DeviceId $DeviceId -Arguments "shell `"stat -c %s '$remote'`"" -TimeoutSec 5
+                             if ($sz.Ok -and $sz.Output -match '^\d+$' -and $obbBytes) {
+                                 $st.pct = [math]::Min(99, [int](100 * ($sent + [math]::Min([int64]$sz.Output, $o.File.Size)) / $obbBytes))
+                                 & $report $st
+                             }
                          }
-                     }
+                    # Only a dropped link is worth a second copy (not a full storage), once per file.
+                    if ($r.Ok -or $try -gt 1 -or $r.Output -notmatch 'offline|not found|no devices|closed|reset|\bEOF\b|protocol fault|broken pipe|failed to read copy response') { break }
+                    $found = Find-InstallDevice -Adb $Adb -DeviceId $DeviceId -Serial $serial
+                    if (-not $found) { break }
+                    $DeviceId = $found
+                }
                 if (-not $r.Ok) { throw "The app is installed, but its game data was not copied ($($o.Target)): $($r.Output)" }
                 $sent += $o.File.Size
             }
             $obbSec = [math]::Round(([datetime]::UtcNow - $obbStart).TotalSeconds, 1)
         }
-        $last = @{ step = 'done'; pct = 100; package = $pkg; newVersion = $set.VersionName
+        $warning = ''
+        if ($pkg -eq $CompanionPackage -and -not (Start-InstalledCompanion -Adb $Adb -DeviceId $DeviceId -Package $pkg)) {
+            $warning = 'The Companion did not start again: open it once on the headset.'
+        }
+        $last = @{ step = 'done'; pct = 100; warning = $warning; package = $pkg; newVersion = $set.VersionName
                    obbMB = [math]::Round($obbBytes / 1MB, 1); obbSec = $obbSec
                    bwMBs = $(if ($obbSec -gt 0) { [math]::Round($obbBytes / 1MB / $obbSec, 1) } else { 0 })
                    totalSec = [math]::Round(([datetime]::UtcNow - $start).TotalSeconds, 1) }

@@ -191,7 +191,13 @@ function Invoke-RouteInstallProgress {
         if (-not $jobId) { throw "Missing jobId" }
         $pFile = Get-JobFilePath -Name "vrm_install_$jobId.json"
         if (Test-Path -LiteralPath $pFile) {
-            $raw = [System.IO.File]::ReadAllText($pFile)
+            # The install job may be writing the file right now: read again rather than answer an error.
+            $raw = ''
+            for ($try = 1; $try -le 5 -and -not $raw.EndsWith('}'); $try++) {
+                if ($try -gt 1) { Start-Sleep -Milliseconds 20 }
+                try { $raw = [System.IO.File]::ReadAllText($pFile) } catch { if ($try -eq 5) { throw } }
+            }
+            if (-not $raw.EndsWith('}')) { throw 'Progress not readable, try again' }
             Send-JsonResponse -Response $response -Raw $raw
         } else {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ error = "Job not found" }
@@ -537,7 +543,7 @@ function Invoke-RouteInstallapk {
         $jobId = [guid]::NewGuid().ToString('N')
         $pFile = Get-JobFilePath -Name "vrm_install_$jobId.json"
         [System.IO.File]::WriteAllText($pFile, '{"step":"queued","pct":0,"file":"","error":"","adbPid":0}')
-        $plan = ConvertTo-Json -Compress -InputObject @{ adb = $adbPath; deviceId = $device.DeviceId; uploadId = $uploadId; path = $srcPath; overwrite = [bool]$json.overwrite }
+        $plan = ConvertTo-Json -Compress -InputObject @{ adb = $adbPath; deviceId = $device.DeviceId; uploadId = $uploadId; path = $srcPath; overwrite = [bool]$json.overwrite; companionPackage = [string]$global:CompanionPackageName }
         $script:installJobs[$jobId] = Start-Job -ScriptBlock $installJobBlock -ArgumentList $ScriptPath, $plan, $pFile
         Send-JsonResponse -Response $response -Body @{ ok = $true; jobId = $jobId }
     } catch {

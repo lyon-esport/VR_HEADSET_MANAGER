@@ -332,7 +332,7 @@ $installJobBlock = {
         $plan = $PlanJson | ConvertFrom-Json
         if ($plan.uploadId) { $files = Get-UploadedInstallFiles -Dir (Get-AppInstallUploadPath -UploadId $plan.uploadId) }
         else                { $files = Get-LocalInstallFiles -Path $plan.path }
-        $end = Invoke-AppInstall -Adb $plan.adb -DeviceId $plan.deviceId -Files @($files) -Overwrite:([bool]$plan.overwrite) -OnProgress $writeProgress
+        $end = Invoke-AppInstall -Adb $plan.adb -DeviceId $plan.deviceId -Files @($files) -Overwrite:([bool]$plan.overwrite) -CompanionPackage ([string]$plan.companionPackage) -OnProgress $writeProgress
         # 'confirm' keeps the upload: the operator may answer "Overwrite".
         if ($plan.uploadId -and $end.step -ne 'confirm') { Remove-AppInstallUpload -UploadId $plan.uploadId }
     } catch {
