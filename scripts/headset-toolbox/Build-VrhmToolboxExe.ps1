@@ -2,7 +2,7 @@
     Build-VrhmToolboxExe.ps1
 
     One-time (re-runnable) dev tool. Compiles VrhmToolboxStub.cs into
-    website\headset-toolbox\VRHM-Headset-Toolbox.exe, with the five scripts of
+    website\headset-toolbox\VRHM-Headset-Toolbox.exe, with the scripts of
     website\headset-toolbox\program\ embedded as manifest resources - so the exe
     is a single, standalone download with no companion files at all. It
     self-extracts them into a VRHM-Toolbox\ subfolder next to itself on first
@@ -74,6 +74,7 @@ $embeddedScripts = @(
     "VrhmHeadsetOnboard.ps1",
     "VrhmKioskAgent.ps1",
     "VrhmStreamDeck.ps1",
+    "VrhmCertificate.ps1",
     "HOWTO.txt"
 )
 

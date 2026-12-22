@@ -90,7 +90,7 @@ The gear opens your settings: operator name (the dice picks a random one), micro
 
 ![First use on a phone](pics/talk_trust_phone.jpg)
 
-The microphone only works on a secure page. From another device the Talk button opens `https://<server>:8443`. The first time, the device must trust the VRHM certificate: the page explains the one-time step (Android, iOS).
+The microphone only works on a secure page. From another device the Talk button opens `https://<server>:8443`. The first time, the device must trust the VRHM certificate: the page explains the one-time step (Android, iOS). On a Windows PC, the [Headset Toolbox](connecting-headsets.md#the-headset-toolbox-onboarding-from-another-pc) does it for you.
 
 ## Troubleshooting
 

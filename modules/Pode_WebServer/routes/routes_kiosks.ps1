@@ -205,6 +205,7 @@ function Invoke-RouteKiosksPush {
         if ($null -eq $json.id) { throw "id is required" }
         $url = [string]$json.url
         if (-not $url) { throw "url is required" }
+        $url = ConvertTo-KioskPageUrl -Url $url -SiteHost ([string]$request.Url.Host)
         $confirmReplace = [bool]$json.confirmLocalhostReplacement
 
         $kiosk = $(@(Get-KnownKiosks).Where({ $_.ID -eq [int]$json.id }, 'First'))

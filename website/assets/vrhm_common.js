@@ -33,6 +33,10 @@
  *   VRHM.toDisplayName(n) headset name to its file/URL form (spaces become underscores),
  *                         as the [video].html / [monitoring].html names are built.
  *
+ *   VRHM.httpOrigin(port) plain HTTP origin of this site, for an address used OUTSIDE this page
+ *                         (OBS, kiosk agent): those do not trust the local certificate. port =
+ *                         webServerPort of GET /api/appinfo, needed when the page is on HTTPS.
+ *
  *   VRHM.loadTier         shared state of GET /api/load-tier (multiplier 1 idle, 2 mitigation,
  *                         5 max; base periods in seconds per poller).
  *     .refresh()          re-reads it; never rejects (a failure keeps the last value).
@@ -55,6 +59,11 @@
 
   function toDisplayName(name) {
     return String(name == null ? '' : name).replace(/ /g, '_');
+  }
+
+  function httpOrigin(webServerPort) {
+    if (location.protocol !== 'https:') return location.origin;
+    return 'http://' + location.hostname + ':' + (webServerPort || 8080);
   }
 
   // Tells offline_guard.js (when the page includes it) that a request failed, so it checks
@@ -190,6 +199,7 @@
     fetchJson: fetchJson,
     esc: esc,
     toDisplayName: toDisplayName,
+    httpOrigin: httpOrigin,
     loadTier: loadTier
   };
 })();
