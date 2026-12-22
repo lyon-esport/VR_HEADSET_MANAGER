@@ -749,7 +749,7 @@
           var whepUrl   = 'http://'  + host + ':' + webrtcPort + '/' + path;
           // OBS Browser Source timer overlay, served by this web server (Update-HeadsetTimerFile).
           // Brackets percent-encoded so OBS accepts the URL; the static route decodes them.
-          var timerUrl  = window.location.protocol + '//' + window.location.host + '/' +
+          var timerUrl  = VRHM.httpOrigin(_appInfo.webServerPort) + '/' +
                           encodeURIComponent(VRHM.toDisplayName(h.Name) + '[timer]') + '.html';
           // VLC icon: orange cone
           var VLC_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" style="display:inline;vertical-align:middle">' +

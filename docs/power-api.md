@@ -14,7 +14,7 @@ Every route on this page answers **403** unless the POST carries the header:
 X-VRHM-Action: power
 ```
 
-A web page of another site cannot send this header to VRHM (the browser would need a CORS permission these routes never give), so a page open in an operator's browser cannot reboot or power off anything. The VRHM pages, the Stream Deck plugin and the test harness send it. A request that comes from a browser must also come from the VRHM page itself (`Origin` = the VRHM address). These routes are on the local network only, with no password: keep the VRHM port closed to the internet.
+A web page of another site cannot send this header to VRHM (the browser would need a CORS permission these routes never give), so a page open in an operator's browser cannot reboot or power off anything. The VRHM pages, the Stream Deck plugin and the test harness send it. A request that comes from a browser must also come from the VRHM page itself (`Origin` = the VRHM address, over HTTP or HTTPS). These routes are on the local network only, with no password: keep the VRHM port closed to the internet.
 
 ### One call for everything: `POST /api/power`
 

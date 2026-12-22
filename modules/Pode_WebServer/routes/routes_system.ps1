@@ -787,9 +787,25 @@ function Get-FirewallBlocksResponseBody {
     return $body
 }
 
+# The address (host[:port]) the browser used to reach the site. Over HTTPS our own front rewrites Host
+# to the HTTP port, so Host no longer matches the browser's Origin: the front passes the original one in
+# X-Forwarded-Host (it drops a client-sent copy). That header is read only from the front itself: a
+# loopback caller with X-Forwarded-Proto https. Every same-site check must use this, never Host.
+# Example: Get-RequestSiteHost -Request $Context.Request   # -> 192.168.1.37:8443
+function Get-RequestSiteHost {
+    param([Parameter(Mandatory = $true)] $Request)
+    $siteHost = [string]$Request.Headers['X-Forwarded-Host']
+    if ($siteHost -and ([string]$Request.Headers['X-Forwarded-Proto'] -eq 'https')) {
+        $loopback = $false
+        try { $loopback = [System.Net.IPAddress]::IsLoopback($Request.RemoteEndPoint.Address) } catch { }
+        if ($loopback) { return $siteHost }
+    }
+    return [string]$Request.Headers['Host']
+}
+
 # CSRF guard of the routes that act on the site (a page of another site must not be able to make
 # the operator's browser delete firewall rules or power devices off). Pure: -Headers is the
-# request's header collection, -HostHeader the Host the request was addressed to, -Action the value
+# request's header collection, -HostHeader the address the browser used (Get-RequestSiteHost), -Action the value
 # the X-VRHM-Action header must carry ('firewall-remove', 'power'). Allowed only when ALL of:
 #   - header X-VRHM-Action is exactly -Action (a custom header cannot be sent cross-site
 #     without a CORS preflight, which these routes never grant);
@@ -797,7 +813,7 @@ function Get-FirewallBlocksResponseBody {
 #   - Origin, when present, is this server's own origin (http://<Host> or https://<Host>).
 # A script or the Stream Deck plugin sends neither Sec-Fetch-Site nor Origin: the header is enough.
 # Returns @{ Allowed; Reason }.
-# Example: Test-VrhmActionRequestAllowed -Headers $req.Headers -HostHeader $req.Headers['Host'] -Action power
+# Example: Test-VrhmActionRequestAllowed -Headers $req.Headers -HostHeader (Get-RequestSiteHost -Request $req) -Action power
 function Test-VrhmActionRequestAllowed {
     param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '', [Parameter(Mandatory = $true)][string]$Action)
     if ([string]$Headers['X-VRHM-Action'] -cne $Action) { return @{ Allowed = $false; Reason = 'missing action header' } }
@@ -818,7 +834,7 @@ function Test-VrhmActionRequestAllowed {
 # cross-site: Sec-Fetch-Site 'cross-site', or an Origin whose host name is not the one the request
 # was addressed to (any port and scheme of that host is accepted: the HTTPS Talk front on 8443 and
 # the HTTP site on 8080 are the same server). Pure. Returns @{ Allowed; Reason }.
-# Example: Test-VoiceRequestAllowed -Headers $req.Headers -HostHeader $req.Headers['Host']
+# Example: Test-VoiceRequestAllowed -Headers $req.Headers -HostHeader (Get-RequestSiteHost -Request $req)
 function Test-VoiceRequestAllowed {
     param([Parameter(Mandatory = $true)] $Headers, [string]$HostHeader = '')
     $site = [string]$Headers['Sec-Fetch-Site']
@@ -878,7 +894,7 @@ function Invoke-RouteFirewallBlocksRemove {
     param([Parameter(Mandatory = $true)] $Context)
     $response = $Context.Response
     try {
-        $guard = Test-FirewallRemoveRequestAllowed -Headers $Context.Request.Headers -HostHeader ([string]$Context.Request.Headers['Host'])
+        $guard = Test-FirewallRemoveRequestAllowed -Headers $Context.Request.Headers -HostHeader (Get-RequestSiteHost -Request $Context.Request)
         if (-not $guard.Allowed) {
             Send-JsonResponse -Response $response -StatusCode 403 -NoCors -Body @{ ok = $false; error = ('forbidden: ' + $guard.Reason) }
         } elseif (-not (Test-IsElevatedAdmin)) {

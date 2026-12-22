@@ -13,7 +13,7 @@
 #
 # - A TcpListener + SslStream, not an http.sys binding: no machine certificate store, no netsh
 #   sslcert, so no administrator prompt at each certificate renewal. Only the firewall rule needs one.
-# - A proxied request reaches the web server from 127.0.0.1 with X-Forwarded-For / -Proto set by this
+# - A proxied request reaches the web server from 127.0.0.1 with X-Forwarded-For / -Proto / -Host set by this
 #   front (a client's own copies are dropped). No route may trust a loopback caller without checking
 #   X-Forwarded-Proto: every page and route of the HTTP site is reachable here (ADR-0057).
 # - Certificates: a small local CA (20 years: the one a device trusts, once) plus a server certificate
@@ -373,7 +373,7 @@ public sealed class VrhmTalkTlsProxy
     const int MaxHeadBytes = 16384;
     const int MaxBodyBytes = 1048576;
     const int HeadTimeoutMs = 10000;
-    const int UpstreamTimeoutMs = 120000;
+    const int UpstreamTimeoutMs = 300000;       // as long as a browser waits: a slow route must not fail only over HTTPS
     const int IdleTimeoutMs = 15000;            // a kept connection with no new request is closed after this
     const int MaxRequestsPerConnection = 1000;
 
@@ -552,7 +552,7 @@ public sealed class VrhmTalkTlsProxy
             case "connection": case "keep-alive": case "proxy-connection": case "upgrade": case "te":
             case "expect": case "forwarded": case "host": return true;
             // Set by this proxy only: a client-sent value must never reach the server.
-            case "x-forwarded-for": case "x-forwarded-proto": return true;
+            case "x-forwarded-for": case "x-forwarded-proto": case "x-forwarded-host": return true;
         }
         return name.StartsWith("x-forwarded-", StringComparison.OrdinalIgnoreCase);
     }
@@ -633,6 +633,16 @@ public sealed class VrhmTalkTlsProxy
         }
         string hostName = CleanHost(host);
         if (hostName == null) { Reply(ssl, "400 Bad Request", "", "bad host"); return false; }
+        // The address the browser used, with its port: the web server compares it with Origin (Get-RequestSiteHost).
+        string siteHost = hostName;
+        int pc = host.IndexOf(':');
+        if (pc >= 0 && pc < host.Length - 1)
+        {
+            int hp;
+            if (!int.TryParse(host.Substring(pc + 1), System.Globalization.NumberStyles.None, null, out hp) || hp < 1 || hp > 65535)
+            { Reply(ssl, "400 Bad Request", "", "bad host"); return false; }
+            siteHost += ":" + hp;
+        }
 
         string mapped = webrtcPort > 0 ? MapWebrtc(method, path) : null;
         bool rtc = mapped != null;
@@ -676,7 +686,7 @@ public sealed class VrhmTalkTlsProxy
         sb.Append(method).Append(' ').Append(rtc ? mapped : path).Append(query).Append(" HTTP/1.1\r\n");
         sb.Append("Host: ").Append(rtc ? "127.0.0.1:" + webrtcPort : hostName + ":" + httpPort).Append("\r\n");
         foreach (string h in headers) sb.Append(h).Append("\r\n");
-        sb.Append("X-Forwarded-Proto: https\r\nX-Forwarded-For: ").Append(((IPEndPoint)c.Client.RemoteEndPoint).Address).Append("\r\n");
+        sb.Append("X-Forwarded-Proto: https\r\nX-Forwarded-Host: ").Append(siteHost).Append("\r\nX-Forwarded-For: ").Append(((IPEndPoint)c.Client.RemoteEndPoint).Address).Append("\r\n");
         if (bodyLen > 0 || method == "POST" || method == "PATCH") sb.Append("Content-Length: ").Append(bodyLen).Append("\r\n");
         sb.Append(rtc ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n");
         string reqHead = sb.ToString();
