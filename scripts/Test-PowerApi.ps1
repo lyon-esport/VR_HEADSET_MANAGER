@@ -236,7 +236,8 @@ if ($BaseUrl) {
     $r = Invoke-Live '/api/power' -Body $dry -Headers @{ 'X-VRHM-Action' = 'power'; 'Origin' = $base }
     Assert-Case 'live: dryRun from the page of this address -> 200' ($r.Status -eq 200 -and $r.Json.ok -and $r.Json.dryRun)
     $r = Invoke-Live '/api/power' -Method 'OPTIONS'
-    Assert-Case 'live: preflight of /api/power grants no CORS' ($r.Status -eq 204 -and -not $r.Cors)
+    # 204 from the web server; the HTTPS front refuses OPTIONS itself (403).
+    Assert-Case 'live: preflight of /api/power grants no CORS' ($r.Status -eq $(if ($base -like 'https:*') { 403 } else { 204 }) -and -not $r.Cors)
 }
 
 Write-Host ''
