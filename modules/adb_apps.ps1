@@ -1079,22 +1079,29 @@ function Test-AppVersionNewer {
     Android versionName is free text, so only its numbers are compared, left to right ("1.0.10" is
     newer than "1.0.9", "1.2" equals "1.2.0"). What follows the first "_", "+", "-" or blank is a
     build tag: it decides only when both versions carry a numeric one and the main parts are equal.
+    Commit hashes ("0.950.2.03f010-beta") are ignored: they have no order. One letter right after
+    the numbers counts when both versions have one ("2.44l" is newer than "2.44h").
     A missing or unreadable version on either side answers $false: an update that cannot be shown to
     be newer is not offered.
     .EXAMPLE
     Test-AppVersionNewer -Candidate '1.0.46' -Installed '1.0.48'   # False
     #>
     param([string]$Candidate, [string]$Installed)
+    # A build number stands alone or follows a usual word; digits mixed with other letters are a hash.
+    $mainRx  = '(?i)^[^\d]*(\d+(?:\.(?!(?=\d*[a-f])[0-9a-f]{6,}(?![0-9a-z]))\d+)*)(.*)$'
+    $buildRx = '(?i)(?:^[a-z]|(?<![0-9a-z])(?:rc|alpha|beta|build|release|v|r)?)(\d+)(?![0-9a-z])'
     $parts = @()
     foreach ($v in @($Candidate, $Installed)) {
-        $m = [regex]::Match(([string]$v).Trim(), '^[^\d]*(\d[\d.]*)(.*)$')
+        $m = [regex]::Match(([string]$v).Trim(), $mainRx)
         if (-not $m.Success) { return $false }
         $parts += [PSCustomObject]@{
-            Main  = @([regex]::Matches($m.Groups[1].Value, '\d+') | ForEach-Object { [bigint]::Parse($_.Value) })
-            Build = @([regex]::Matches($m.Groups[2].Value, '\d+') | ForEach-Object { [bigint]::Parse($_.Value) })
+            Main   = @([regex]::Matches($m.Groups[1].Value, '\d+') | ForEach-Object { [bigint]::Parse($_.Value) })
+            Build  = @([regex]::Matches($m.Groups[2].Value, $buildRx) | ForEach-Object { [bigint]::Parse($_.Groups[1].Value) })
+            Letter = @([regex]::Matches($m.Groups[2].Value, '(?i)^[a-z](?![0-9a-z])') | ForEach-Object { [bigint][int][char]$_.Value.ToLowerInvariant() })
         }
     }
     $sets = @('Main')
+    if ($parts[0].Letter.Count -gt 0 -and $parts[1].Letter.Count -gt 0) { $sets += 'Letter' }
     if ($parts[0].Build.Count -gt 0 -and $parts[1].Build.Count -gt 0) { $sets += 'Build' }
     foreach ($set in $sets) {
         $a = @($parts[0].$set); $b = @($parts[1].$set)

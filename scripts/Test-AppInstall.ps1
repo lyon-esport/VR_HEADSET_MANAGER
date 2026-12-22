@@ -35,6 +35,11 @@ if (-not $ApkPath) { $ApkPath = Join-Path $root 'sources/VRHM Companion/VRHM-Com
 . ([scriptblock]::Create((Get-FunctionText (Get-Text 'modules/adb_apps.ps1') 'Test-AppVersionNewer')))
 $cases = @(
     @('1.0.46', '1.0.48', $false), @('1.0.48', '1.0.48', $false), @('1.0.49', '1.0.48', $true),
+    @('0.950.2.03f010-beta-perma-rooms-beta', '0.950.2.a276a2-beta-perma-rooms-beta', $false),
+    @('2.44l', '2.44h', $true),    @('2.44h', '2.44l', $false),   @('1.0.4d', '1.0.4', $false),
+    @('1.0f2', '1.0f1', $true),    @('1.0-rc2', '1.0-rc1', $true),
+    @('0.434.0_2026.7.29.4', '0.335.2_2024.8.6.20', $true),       @('1.86T', '1.77j', $true),
+    @('v1.22.6 (eb25835b4)', 'v1.22.6', $false),
     @('1.0.10', '1.0.9', $true),   @('1.2', '1.2.0', $false),     @('1.2.0.1', '1.2', $true),
     @('v2.1', '2.0', $true),       @('2.0', '10.0', $false),      @('1.35.0', '1.35.0_8016709773', $false),
     @('1.35.0_9', '1.35.0', $false), @('1.35.0_10', '1.35.0_9', $true), @('1.36.0', '1.35.0_8016709773', $true),
