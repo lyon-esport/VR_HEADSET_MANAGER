@@ -848,6 +848,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/update-app-versions-progress',      'Invoke-RouteUpdateAppVersionsProgress')
     ,@('POST',  '/api/refresh-headset-apps-cache',        'Invoke-RouteRefreshHeadsetAppsCache')
     ,@('POST',  '/api/installapk',                        'Invoke-RouteInstallapk')
+    ,@('POST',  '/api/install-upload',                    'Invoke-RouteInstallUpload')        # opens an upload (file list)
+    ,@('POST',  '/api/install-upload/chunk',              'Invoke-RouteInstallUploadChunk')   # one piece of one file
     ,@('GET',   '/api/foregroundapp',                     'Invoke-RouteForegroundapp')
     ,@('POST',  '/api/launchapp',                         'Invoke-RouteLaunchapp')
     ,@('POST',  '/api/stopapp',                           'Invoke-RouteStopapp')

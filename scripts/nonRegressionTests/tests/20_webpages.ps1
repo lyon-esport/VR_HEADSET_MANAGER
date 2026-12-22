@@ -614,7 +614,7 @@ $script:NrtCensusSkip = @(
     '/api/headsets/register-by-serial', '/api/headsets/push-wifi', '/api/headsets/discovered/forget',
     '/api/computer-monitoring/force-refresh', '/api/resolve-app-names',
     # Apps: install, uninstall, update, catalogue and favourite writes
-    '/api/installapk', '/api/installadbwifiapk', '/api/install-cancel', '/api/uninstallapp',
+    '/api/installapk', '/api/install-upload', '/api/install-upload/chunk', '/api/installadbwifiapk', '/api/install-cancel', '/api/uninstallapp',
     '/api/update-app', '/api/update-app-versions',
     '/api/appnames/save', '/api/appnames/clear', '/api/appnames/delete',
     '/api/favorites/reorder', '/api/defaultfavorites/reorder', '/api/defaultfavorites/toggle',

@@ -1071,6 +1071,43 @@ function Get-AppInfoFromKnownApps {
 }
 
 
+function Test-AppVersionNewer {
+    <#
+    .SYNOPSIS
+    $true only when -Candidate is a NEWER app version than -Installed.
+    .DESCRIPTION
+    Android versionName is free text, so only its numbers are compared, left to right ("1.0.10" is
+    newer than "1.0.9", "1.2" equals "1.2.0"). What follows the first "_", "+", "-" or blank is a
+    build tag: it decides only when both versions carry a numeric one and the main parts are equal.
+    A missing or unreadable version on either side answers $false: an update that cannot be shown to
+    be newer is not offered.
+    .EXAMPLE
+    Test-AppVersionNewer -Candidate '1.0.46' -Installed '1.0.48'   # False
+    #>
+    param([string]$Candidate, [string]$Installed)
+    $parts = @()
+    foreach ($v in @($Candidate, $Installed)) {
+        $m = [regex]::Match(([string]$v).Trim(), '^[^\d]*(\d[\d.]*)(.*)$')
+        if (-not $m.Success) { return $false }
+        $parts += [PSCustomObject]@{
+            Main  = @([regex]::Matches($m.Groups[1].Value, '\d+') | ForEach-Object { [bigint]::Parse($_.Value) })
+            Build = @([regex]::Matches($m.Groups[2].Value, '\d+') | ForEach-Object { [bigint]::Parse($_.Value) })
+        }
+    }
+    $sets = @('Main')
+    if ($parts[0].Build.Count -gt 0 -and $parts[1].Build.Count -gt 0) { $sets += 'Build' }
+    foreach ($set in $sets) {
+        $a = @($parts[0].$set); $b = @($parts[1].$set)
+        for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
+            $x = if ($i -lt $a.Count) { $a[$i] } else { [bigint]::Zero }
+            $y = if ($i -lt $b.Count) { $b[$i] } else { [bigint]::Zero }
+            if ($x -ne $y) { return [bool]($x -gt $y) }
+        }
+    }
+    return $false
+}
+
+
 function Update-InstalledAppsCache {
     param (
         [Parameter(Mandatory=$true)]
@@ -1224,7 +1261,7 @@ function Update-InstalledAppsCache {
             $pkg  = $_
             $ver  = if ($versions.ContainsKey($pkg))        { $versions[$pkg] }        else { '' }
             $pver = if ($pendingVersions.ContainsKey($pkg)) { $pendingVersions[$pkg] } else { '' }
-            $sver = if ($storeVersionMap.ContainsKey($pkg) -and $storeVersionMap[$pkg] -and $storeVersionMap[$pkg] -ne $ver) { $storeVersionMap[$pkg] } else { '' }
+            $sver = if ($storeVersionMap.ContainsKey($pkg) -and (Test-AppVersionNewer -Candidate $storeVersionMap[$pkg] -Installed $ver)) { $storeVersionMap[$pkg] } else { '' }
             $sz   = if ($storageSizes.ContainsKey($pkg))    { $storageSizes[$pkg] }    else { 0 }
             @{
                 headset_id      = $headsetId
@@ -1331,7 +1368,7 @@ function Update-InstalledAppsCacheFromList {
 
         $rows = @($norm | ForEach-Object {
             $ver  = [string]$_.Version
-            $sver = if ($storeVersionMap.ContainsKey($_.Pkg) -and $storeVersionMap[$_.Pkg] -and $storeVersionMap[$_.Pkg] -ne $ver) { $storeVersionMap[$_.Pkg] } else { '' }
+            $sver = if ($storeVersionMap.ContainsKey($_.Pkg) -and (Test-AppVersionNewer -Candidate $storeVersionMap[$_.Pkg] -Installed $ver)) { $storeVersionMap[$_.Pkg] } else { '' }
             $size = [int64]0
             $pend = ''
             $old  = $cached[$_.Pkg]

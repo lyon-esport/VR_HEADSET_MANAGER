@@ -813,7 +813,7 @@ function Get-ApkManifestInfo {
     Package, versionName and versionCode of a local .apk file, read from its binary
     AndroidManifest.xml (Android AXML: string pool + resource map + start elements). No Android SDK
     needed. Memoised per process on path + size + last write time. Returns
-    @{Package;VersionName;VersionCode} or $null when the file is missing or cannot be parsed. Never throws.
+    @{Package;VersionName;VersionCode;Split} (Split = '' for a base APK) or $null when the file is missing or cannot be parsed. Never throws.
     .EXAMPLE
     (Get-ApkManifestInfo -Path $global:CompanionAPK).VersionName
     #>
@@ -836,7 +836,7 @@ function Get-ApkManifestInfo {
         } finally { $zip.Dispose() }
 
         $strings = @(); $resIds = @()
-        $info = @{ Package = $null; VersionName = $null; VersionCode = $null }
+        $info = @{ Package = $null; VersionName = $null; VersionCode = $null; Split = '' }
         $none = [uint32]::MaxValue
         $pos = 8   # skip the XML file header chunk
         while ($pos + 8 -le $b.Length) {
@@ -889,6 +889,7 @@ function Get-ApkManifestInfo {
                         if ($name -eq 'versionName' -or $rid -eq 0x0101021c) { $info.VersionName = $(if ($null -ne $str) { [string]$str } else { [string]$data }) }
                         elseif ($name -eq 'versionCode' -or $rid -eq 0x0101021b) { $info.VersionCode = [int64]$data }
                         elseif ($name -eq 'package') { $info.Package = [string]$str }
+                        elseif ($name -eq 'split') { $info.Split = [string]$str }
                     }
                     break
                 }

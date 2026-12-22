@@ -54,6 +54,10 @@
       min-width: 200px; transition: border-color 0.12s;
     }
     .headset-bar select:focus { border-color: var(--accent); }
+    .headset-bar select option, .headset-bar select optgroup { background: var(--bg3); color: var(--text); }
+    .headset-bar select option.adb-on  { color: #4ade80; }
+    .headset-bar select option.adb-off { color: var(--text2); }
+    [data-theme="light"] .headset-bar select option.adb-on { color: #15803d; }
     .adb-conn-bar { display:none; align-items:center; gap:6px; margin-left:auto; }
     .adb-conn-label { font-size:11px; color:var(--text2); white-space:nowrap; }
     .adb-badge {
@@ -62,16 +66,6 @@
     }
     .adb-badge.unavailable { background:#3a3a3a; color:#888; border-color:#555; }
     .adb-badge.available   { background:#166534; color:#86efac; border-color:#15803d; }
-
-    /* -- Warning banner --------------------------------------------------- */
-    .warning-banner {
-      display: flex; align-items: center; gap: 8px;
-      padding: 8px 12px;
-      background: #451a03; border: 1px solid #92400e; border-left: 3px solid #d97706;
-      border-radius: 6px; color: #fef3c7; font-size: 12px; flex-shrink: 0;
-    }
-    .warning-banner svg { flex-shrink: 0; color: #d97706; }
-    [data-theme="light"] .warning-banner { background: #fffbeb; border-color: #fcd34d; border-left-color: #d97706; color: #78350f; }
 
     /* -- Install card ----------------------------------------------------- */
     .install-card {
@@ -85,12 +79,12 @@
     .install-spinner-overlay {
       display: none; position: absolute; inset: 0; z-index: 20;
       background: rgba(0,0,0,0.45); border-radius: 8px;
-      align-items: center; justify-content: center; flex-direction: column; gap: 10px;
+      align-items: center; justify-content: center; flex-direction: column; gap: 7px;
     }
     .install-spinner-overlay.visible { display: flex; }
     [data-theme="light"] .install-spinner-overlay { background: rgba(255,255,255,0.6); }
     .spinner-ring {
-      width: 44px; height: 44px;
+      width: 28px; height: 28px; flex-shrink: 0;
       border: 3px solid rgba(59,130,246,0.2);
       border-top-color: var(--accent);
       border-radius: 50%;
@@ -105,14 +99,6 @@
     .install-prog-fill {
       height: 100%; background: var(--accent); border-radius: 3px;
       transition: width 0.3s ease;
-    }
-    .install-prog-fill.indeterminate {
-      width: 40% !important;
-      animation: vrm-indeterminate 1.2s ease-in-out infinite;
-    }
-    @keyframes vrm-indeterminate {
-      0%   { transform: translateX(-100%); }
-      100% { transform: translateX(350%); }
     }
     .cancel-inst-btn {
       margin-top: 4px; padding: 5px 14px;
@@ -181,13 +167,9 @@
     .selected-file-row .clear-btn { background: none; border: none; color: var(--text2); cursor: pointer; padding: 0; line-height: 1; }
     .selected-file-row .clear-btn:hover { color: var(--danger); }
 
-    .or-row { text-align: center; color: var(--text2); font-size: 11px; position: relative; }
-    .or-row::before, .or-row::after {
-      content: ''; position: absolute; top: 50%; width: 42%; height: 1px; background: var(--border);
-    }
-    .or-row::before { left: 0; }
-    .or-row::after  { right: 0; }
-
+    .server-path summary { cursor: pointer; font-size: 11px; color: var(--text2); width: fit-content; }
+    .server-path summary:hover { color: var(--text); }
+    .server-path[open] summary { margin-bottom: 8px; }
     .folder-row { display: flex; gap: 6px; align-items: center; }
     .folder-row input[type="text"] {
       flex: 1; background: var(--bg3); border: 1px solid var(--border); color: var(--text);
@@ -239,6 +221,7 @@
     }
     .overwrite-box .ow-confirm-btn { background: var(--danger); color: #fff; border-color: var(--danger); }
     .overwrite-box .ow-confirm-btn:hover { background: #dc2626; border-color: #dc2626; opacity: 1; }
+    .overwrite-box .ow-confirm-btn.hidden { display: none; }
     .overwrite-box .ow-cancel-btn:hover  { background: var(--bg4); }
 
     /* -- Apps toolbar ----------------------------------------------------- */
@@ -361,7 +344,7 @@
     }
     .del-btn:hover { background: rgba(239,68,68,0.14); color: var(--danger); border-color: var(--danger); }
     .launch-row-btn:hover { background: rgba(59,130,246,0.14); color: var(--accent); border-color: var(--accent); }
-    .launch-row-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .launch-row-btn:disabled, .del-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
     /* -- Status bar ------------------------------------------------------- */
     .status-bar {
@@ -459,11 +442,6 @@
     <!-- Section 2: Install (hidden until headset selected) -->
     <div id="install-section" class="hidden">
 
-      <div class="warning-banner">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        <span>This functionality is only available on the computer running the VR Headset Manager application.</span>
-      </div>
-
       <div class="install-card">
         <div class="install-spinner-overlay" id="install-spinner">
           <div class="spinner-ring"></div>
@@ -476,14 +454,19 @@
         </div>
         <div class="install-card-title">Install Application</div>
 
-        <!-- APK drop / browse -->
+        <!-- APK / app folder: drop or browse, from the computer showing this page -->
         <div class="drop-zone" id="apk-drop-zone">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>Drop .apk file here or</span>
+          <span>Drop an .apk file or an app folder from this computer, or</span>
           <label class="browse-lbl">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            Browse
+            Choose APK
             <input type="file" id="apk-file-input" accept=".apk">
+          </label>
+          <label class="browse-lbl" title="Folder with the .apk and its game data (OBB)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            Choose folder
+            <input type="file" id="folder-file-input" webkitdirectory>
           </label>
         </div>
 
@@ -495,21 +478,22 @@
           </button>
           <button class="action-btn" id="install-apk-btn">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Install APK
+            Install
           </button>
         </div>
 
-        <div class="or-row">OR</div>
-
-        <!-- Folder path -->
+        <!-- Folder already on the server: no upload -->
+        <details class="server-path">
+        <summary>Install from a folder on the VRHM server</summary>
         <div class="folder-row">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:var(--text2)"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <input type="text" id="folder-path-input" placeholder="Local folder path containing .apk (and optional OBB data)...">
+          <input type="text" id="folder-path-input" placeholder="Path on the server, for example D:\Apps\MyGame">
           <button class="action-btn" id="install-folder-btn">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Install Folder
           </button>
         </div>
+        </details>
 
         <div class="install-status" id="install-status"></div>
 
@@ -614,9 +598,9 @@
   <div class="overwrite-box">
     <button class="modal-close-btn" id="ow-close-btn" title="Close">&#x2715;</button>
     <div class="ow-title">Application Already Installed</div>
-    <div class="ow-sub">This app is already installed on the headset. Do you want to overwrite it?</div>
+    <div class="ow-sub" id="ow-sub">This app is already installed on the headset. Do you want to overwrite it?</div>
     <div class="ow-pkg" id="ow-pkg"></div>
-    <div class="ow-ver">Installed version: <span id="ow-ver"></span></div>
+    <div class="ow-ver">Installed version: <span id="ow-ver"></span><br>Your file: <span id="ow-newver"></span></div>
     <div class="ow-btns">
       <button class="ow-cancel-btn"  id="ow-cancel-btn">Cancel</button>
       <button class="ow-confirm-btn" id="ow-confirm-btn">Overwrite</button>
@@ -661,9 +645,10 @@
   var sortDir = 'asc';
   var showSystem = false;
   var typeFilterVal = '';  // '', 'true' (3rd party), or 'false' (built-in)
-  var pendingOverwrite = null; // {type:'apk'|'folder', tempId, path, file}
-  var chosenTransport = 'auto';  // 'usb', 'wifi', or 'auto'
+  var pendingOverwrite = null; // the install source waiting for the Overwrite answer
   var activeJobId = null;
+  var activeUpload = null;       // { uploadId, xhr, cancelled } while files are being sent
+  var installBusy = false;
   var pollTimer = null;
   var pendingInstallFn = null;  // stored install callback while picker is shown
 
@@ -687,18 +672,42 @@
   }
 
   // -- Headset selector ------------------------------------------------------
-  fetch('/api/headsets')
-    .then(function (r) { return r.json(); })
-    .then(function (headsets) {
-      var sel = $id('headset-select');
-      headsets.forEach(function (h) {
+  // Reachable headsets first. The state comes from the monitor (USB or WiFi, any ADB mode), so
+  // this costs no ADB call. The list is rebuilt only when it changed: rebuilding closes an open list.
+  var headsetListSig = null;
+
+  function renderHeadsetList(headsets) {
+    var list = headsets.map(function (h) {
+      return {
+        value: (h.name || '').replace(/ /g, '_'), label: h.name || h.display_name || '',
+        on: !!h.adb, via: h.adb ? (h.adb_transport === 'USB' ? 'USB' : 'Wi-Fi') : ''
+      };
+    });
+    var sig = JSON.stringify(list);
+    if (sig === headsetListSig) return;
+    headsetListSig = sig;
+    var sel = $id('headset-select');
+    sel.querySelectorAll('optgroup').forEach(function (g) { g.remove(); });
+    [['Reachable over ADB', true], ['Not reachable', false]].forEach(function (def) {
+      var items = list.filter(function (h) { return h.on === def[1]; });
+      if (!items.length) return;
+      var grp = document.createElement('optgroup');
+      grp.label = def[0] + ' (' + items.length + ')';
+      items.forEach(function (h) {
         var opt = document.createElement('option');
-        opt.value = (h.Name || '').replace(/ /g, '_');
-        opt.textContent = h.Name || h.DisplayName || opt.value;
-        sel.appendChild(opt);
+        opt.value = h.value;
+        opt.className = h.on ? 'adb-on' : 'adb-off';
+        opt.textContent = (h.on ? '\u25CF ' : '\u25CB ') + h.label + (h.on ? ' - ' + h.via : '');
+        grp.appendChild(opt);
       });
-    })
-    .catch(function () {});
+      sel.appendChild(grp);
+    });
+    sel.value = selectedHeadset;
+  }
+
+  VRHM.poll(function () {
+    return VRHM.fetchJson('/api/headsets-status').then(renderHeadsetList);
+  }, { intervalMs: 5000, maxBackoffMs: 30000 });
 
   var adbConnTimer = null;
 
@@ -708,13 +717,21 @@
     usbBadge.className  = 'adb-badge ' + (usb  ? 'available' : 'unavailable');
     usbBadge.textContent = usb && usbSpeed ? usbSpeed : 'USB';
     $id('adb-wifi-badge').className = 'adb-badge ' + (wifi ? 'available' : 'unavailable');
-    refreshUpdateButtons();
+    refreshAdbButtons();
   }
 
-  function refreshUpdateButtons() {
-    $id('apps-body').querySelectorAll('.update-btn.has-update').forEach(function (btn) {
+  // Everything that talks to the headset is off while ADB cannot reach it.
+  function refreshAdbButtons() {
+    $id('apps-body').querySelectorAll('.update-btn.has-update, .launch-row-btn, .del-btn').forEach(function (btn) {
       btn.disabled = !adbAvailable;
     });
+    if (!installBusy) {
+      $id('install-apk-btn').disabled    = !adbAvailable;
+      $id('install-folder-btn').disabled = !adbAvailable;
+    }
+    var hint = adbAvailable ? '' : 'This headset is not reachable over ADB';
+    $id('install-apk-btn').title = hint;
+    $id('install-folder-btn').title = hint;
   }
 
   function pollAdbConnectivity() {
@@ -810,7 +827,7 @@
     if (showSystem)  url += '&includeSystem=1';
     if (refresh)     url += '&refresh=1';
     fetch(url)
-      .then(function (r) { return r.json(); })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (data) {
         allApps = data || [];
         renderTable();
@@ -925,6 +942,7 @@
         '</tr>';
     });
     $id('apps-body').innerHTML = html;
+    refreshAdbButtons();
 
     // Wire launch buttons
     $id('apps-body').querySelectorAll('.launch-row-btn').forEach(function (btn) {
@@ -942,11 +960,11 @@
         })
         .then(function (r) { return r.json(); })
         .then(function (j) {
-          self.disabled = false;
+          self.disabled = !adbAvailable;
           if (j.ok) { setStatus(dn + ' launched.', 'ok'); }
           else       { setStatus('Launch failed: ' + (j.error || 'unknown'), 'err'); }
         })
-        .catch(function () { self.disabled = false; setStatus('Server unreachable.', 'err'); });
+        .catch(function () { self.disabled = !adbAvailable; setStatus('Server unreachable.', 'err'); });
       });
     });
 
@@ -956,7 +974,7 @@
     });
 
     // Wire update buttons
-    $id('apps-body').querySelectorAll('.update-btn.has-update:not(:disabled)').forEach(function (btn) {
+    $id('apps-body').querySelectorAll('.update-btn.has-update').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var pkg = this.dataset.pkg;
         var ver = this.dataset.ver;
@@ -1239,8 +1257,79 @@
 
   // -- Toggle system apps ----------------------------------------------------
 
-  // -- APK drag & drop / file input ------------------------------------------
-  var selectedFile = null;
+  // -- Choosing an APK or an app folder of this computer -----------------------
+  // selection = { name, files: [{ file, path }], bytes }; path keeps the folders ("Game/com.x.y/main.obb").
+  var selection = null;
+
+  // What an install can use: APKs, OBB files, and whatever sits under a folder named like a
+  // package (com.studio.game) that holds no APK itself. The server decides for good once it has
+  // read the APK; this only avoids sending the rest of the folder.
+  function keepInstallFiles(files) {
+    var apkDirs = {};
+    files.forEach(function (f) { if (/\.apk$/i.test(f.path)) apkDirs[f.path.replace(/[^\/]*$/, '')] = true; });
+    return files.filter(function (f) {
+      if (/\.(apk|obb)$/i.test(f.path)) return true;
+      var segs = f.path.split('/'), dir = '';
+      for (var i = 0; i < segs.length - 1; i++) {
+        dir += segs[i] + '/';
+        if (/^[A-Za-z]\w*(\.\w+)+$/.test(segs[i]) && !apkDirs[dir]) return true;
+      }
+      return false;
+    });
+  }
+
+  function setSelection(files) {
+    var kept = keepInstallFiles(files);
+    var apks = kept.filter(function (f) { return /\.apk$/i.test(f.path); });
+    if (!apks.length) { setInstallStatus(files.length > 1 ? 'No .apk file found in this folder.' : 'Please choose an .apk file or a folder that contains one.', 'err'); return; }
+    var bytes = kept.reduce(function (n, f) { return n + f.file.size; }, 0);
+    var top = apks[0].path.split('/');
+    selection = { name: top.length > 1 ? top[0] : apks[0].path, files: kept, bytes: bytes };
+    $id('selected-file-name').textContent = selection.name + ' - ' +
+      (kept.length > 1 ? kept.length + ' files, ' : '') + fmtSize(bytes);
+    $id('selected-file-row').style.display = 'flex';
+    dropZone.style.display = 'none';
+    setInstallStatus('', '');
+  }
+
+  function clearSelection() {
+    selection = null;
+    $id('apk-file-input').value = '';
+    $id('folder-file-input').value = '';
+    $id('selected-file-row').style.display = 'none';
+    dropZone.style.display = 'flex';
+  }
+
+  // Dropped files and folders -> [{ file, path }]. A folder is only readable through its entry, and
+  // the entries must be taken before the drop event returns.
+  function readDropped(dataTransfer) {
+    var entries = Array.prototype.map.call(dataTransfer.items || [], function (it) {
+      return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+    }).filter(Boolean);
+    if (!entries.length) {
+      return Promise.resolve(Array.prototype.map.call(dataTransfer.files, function (f) { return { file: f, path: f.name }; }));
+    }
+    function walk(entry) {
+      if (entry.isFile) {
+        return new Promise(function (ok, ko) { entry.file(ok, ko); })
+          .then(function (f) { return [{ file: f, path: entry.fullPath.replace(/^\//, '') }]; });
+      }
+      var reader = entry.createReader(), all = [];
+      return new Promise(function (ok, ko) {
+        // readEntries gives at most 100 entries per call, then an empty list.
+        (function next() {
+          reader.readEntries(function (batch) {
+            if (!batch.length) { ok(all); return; }
+            all = all.concat(batch); next();
+          }, ko);
+        }());
+      }).then(walkAll);
+    }
+    function walkAll(list) {
+      return Promise.all(list.map(walk)).then(function (r) { return [].concat.apply([], r); });
+    }
+    return walkAll(entries);
+  }
 
   var dropZone = $id('apk-drop-zone');
   dropZone.addEventListener('dragover', function (e) { e.preventDefault(); dropZone.classList.add('drag-over'); });
@@ -1248,31 +1337,19 @@
   dropZone.addEventListener('drop', function (e) {
     e.preventDefault();
     dropZone.classList.remove('drag-over');
-    var file = e.dataTransfer.files[0];
-    if (file && file.name.toLowerCase().endsWith('.apk')) { selectApkFile(file); }
-    else { setInstallStatus('Please drop a valid .apk file.', 'err'); }
+    readDropped(e.dataTransfer).then(setSelection, function () { setInstallStatus('These files could not be read.', 'err'); });
   });
 
-  $id('apk-file-input').addEventListener('change', function () {
-    if (this.files[0]) selectApkFile(this.files[0]);
+  ['apk-file-input', 'folder-file-input'].forEach(function (id) {
+    $id(id).addEventListener('change', function () {
+      if (!this.files.length) return;
+      setSelection(Array.prototype.map.call(this.files, function (f) { return { file: f, path: f.webkitRelativePath || f.name }; }));
+    });
   });
-
-  function selectApkFile(file) {
-    selectedFile = file;
-    $id('selected-file-name').textContent = file.name;
-    $id('selected-file-row').style.display = 'flex';
-    dropZone.style.display = 'none';
-    setInstallStatus('', '');
-    hideOverwrite();
-  }
 
   $id('clear-apk-btn').addEventListener('click', function () {
-    selectedFile = null;
-    $id('apk-file-input').value = '';
-    $id('selected-file-row').style.display = 'none';
-    dropZone.style.display = 'flex';
+    clearSelection();
     setInstallStatus('', '');
-    hideOverwrite();
   });
 
   // -- Connection check + picker ---------------------------------------------
@@ -1285,12 +1362,13 @@
     })
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (j.usb && j.wifi) {
+        if (!j.usb && !j.wifi) {
+          setInstallStatus('This headset is not reachable over ADB. Wake it up or plug it in, then try again.', 'err');
+        } else if (j.usb && j.wifi) {
           pendingInstallFn = installFn;
           $id('conn-overlay').classList.add('open');
         } else {
-          chosenTransport = j.usb ? 'usb' : 'wifi';
-          installFn(chosenTransport);
+          installFn(j.usb ? 'usb' : 'wifi');
         }
       })
       .catch(function () { installFn('auto'); });
@@ -1298,12 +1376,10 @@
 
   $id('conn-usb-btn').addEventListener('click', function () {
     $id('conn-overlay').classList.remove('open');
-    chosenTransport = 'usb';
     if (pendingInstallFn) { pendingInstallFn('usb'); pendingInstallFn = null; }
   });
   $id('conn-wifi-btn').addEventListener('click', function () {
     $id('conn-overlay').classList.remove('open');
-    chosenTransport = 'wifi';
     if (pendingInstallFn) { pendingInstallFn('wifi'); pendingInstallFn = null; }
   });
   $id('conn-close-btn').addEventListener('click', function () {
@@ -1313,19 +1389,14 @@
   });
 
   // -- Progress polling ------------------------------------------------------
-  function showProgressOverlay(label, sublabel, showBar) {
+  // pct: 0-100, or null for no bar.
+  function showProgressOverlay(label, sublabel, pct) {
     $id('spinner-label').textContent = label || 'Installing...';
     $id('spinner-sublabel').textContent = sublabel || '';
-    var bar  = $id('install-prog-bar');
-    var fill = $id('install-prog-fill');
-    if (showBar) {
-      bar.style.display = 'block';
-      fill.classList.add('indeterminate');
-    } else {
-      bar.style.display = 'none';
-      fill.classList.remove('indeterminate');
-    }
-    $id('cancel-inst-btn').style.display = activeJobId ? 'block' : 'none';
+    var hasBar = typeof pct === 'number';
+    $id('install-prog-bar').style.display = hasBar ? 'block' : 'none';
+    if (hasBar) $id('install-prog-fill').style.width = Math.max(0, Math.min(100, pct)) + '%';
+    $id('cancel-inst-btn').style.display = (activeJobId || activeUpload) ? 'block' : 'none';
     $id('install-spinner').classList.add('visible');
   }
 
@@ -1341,37 +1412,44 @@
   function resetInstallUI() {
     stopPolling();
     activeJobId = null;
+    activeUpload = null;
+    installBusy = false;
     $id('install-spinner').classList.remove('visible');
-    $id('install-apk-btn').disabled = false;
-    $id('install-folder-btn').disabled = false;
+    refreshAdbButtons();
   }
 
-  function startPolling(jobId) {
+  // source = { uploadId, transport } or { path, transport }
+  function startPolling(jobId, source) {
     activeJobId = jobId;
-    showProgressOverlay('Preparing...', '', false);
+    showProgressOverlay('Preparing...', '', null);
     pollTimer = VRHM.poll(function () {
       return VRHM.fetchJson('/api/install-progress?jobId=' + jobId)
         .then(function (p) {
+          if (activeJobId !== jobId) return;
           var step = p.step || '';
-          if (step === 'queued' || step === 'apk_installing') {
-            showProgressOverlay('Installing APK...', '', false);
-          } else if (step === 'apk_done') {
-            showProgressOverlay('APK installed. Preparing OBB upload...', '', false);
+          if (step === 'queued' || step === 'preparing') {
+            showProgressOverlay('Reading the app...', '', null);
+          } else if (step === 'apk_installing') {
+            showProgressOverlay('Installing the APK on the headset...' + (p.sizeMB ? ' (' + p.sizeMB + ' MB)' : ''), p.package || '', null);
           } else if (step === 'obb_push') {
-            var sizeStr = p.obbMB ? ' (' + p.obbMB + ' MB)' : '';
-            showProgressOverlay('Uploading OBB data...' + sizeStr, '', false);
+            showProgressOverlay('Copying the game data to the headset... ' + (p.pct || 0) + '% of ' + p.obbMB + ' MB', p.file || '', p.pct || 0);
+          } else if (step === 'confirm') {
+            resetInstallUI();
+            showOverwrite(p, source);
           } else if (step === 'done') {
             resetInstallUI();
-            var doneMsg = 'Application installed successfully.';
+            clearSelection();
+            var doneMsg = (p.package || 'Application') + (p.newVersion ? ' ' + p.newVersion : '') + ' installed.';
             if (p.totalSec) {
               doneMsg += ' Total: ' + fmtSec(p.totalSec);
               if (p.obbSec) {
-                doneMsg += ' | OBB: ' + fmtSec(p.obbSec);
+                doneMsg += ' | Game data: ' + fmtSec(p.obbSec);
                 if (p.bwMBs) doneMsg += ' at ' + p.bwMBs + ' MB/s';
               }
             }
             setInstallStatus(doneMsg, 'ok');
             loadApps(true);
+            fetchStorage();
           } else if (step === 'error') {
             resetInstallUI();
             setInstallStatus('Install failed: ' + (p.error || 'unknown error'), 'err');
@@ -1384,10 +1462,15 @@
   }
 
   $id('cancel-inst-btn').addEventListener('click', function () {
-    if (!activeJobId) return;
-    var jobId = activeJobId;
+    if (!activeJobId && !activeUpload) return;
+    var ids = { jobId: activeJobId || '', uploadId: installUploadId };
+    if (activeUpload) {
+      activeUpload.cancelled = true;
+      if (activeUpload.xhr) activeUpload.xhr.abort();
+    }
     stopPolling();
     activeJobId = null;
+    installUploadId = '';
     // Show "Cancelling..." in the spinner overlay and keep buttons blocked
     $id('cancel-inst-btn').style.display = 'none';
     $id('spinner-label').textContent = 'Cancelling...';
@@ -1397,133 +1480,167 @@
     fetch('/api/install-cancel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jobId: jobId })
+      body: JSON.stringify(ids)
     })
       .then(function () { resetInstallUI(); setInstallStatus('Installation cancelled.', ''); })
       .catch(function () { resetInstallUI(); setInstallStatus('Installation cancelled.', ''); });
   });
 
-  // -- Install APK -----------------------------------------------------------
-  $id('install-apk-btn').addEventListener('click', function () {
-    if (!selectedFile || !selectedHeadset) return;
-    checkConnectionThenInstall(function (transport) {
-      doInstallApk(selectedFile, false, null, transport);
-    });
-  });
+  // -- Install ---------------------------------------------------------------
+  var installUploadId = '';      // files of the current install on the server, '' for a server folder
 
-  function doInstallApk(file, overwrite, tempId, transport) {
-    hideOverwrite();
-    $id('conn-overlay').classList.remove('open');
-    $id('install-apk-btn').disabled = true;
-    showProgressOverlay('Uploading APK...', '', false);
-
-    var headers = {
-      'Content-Type': 'application/octet-stream',
-      'X-Headset-Name': selectedHeadset,
-      'X-File-Name': file.name
-    };
-    if (transport && transport !== 'auto') headers['X-Transport'] = transport;
-
-    var body;
-    if (tempId) {
-      headers = { 'Content-Type': 'application/json' };
-      if (transport && transport !== 'auto') headers['X-Transport'] = transport;
-      body = JSON.stringify({ name: selectedHeadset, tempId: tempId, overwrite: true });
-    } else {
-      body = file;
-    }
-
-    fetch('/api/installapk', { method: 'POST', headers: headers, body: body })
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        if (j.alreadyInstalled) {
-          resetInstallUI();
-          showOverwrite(j.package, j.installedVersion, 'apk', j.tempId, file, null);
-        } else if (j.jobId) {
-          startPolling(j.jobId);
-        } else {
-          resetInstallUI();
-          setInstallStatus('Install failed: ' + (j.error || 'unknown error'), 'err');
-        }
-      })
-      .catch(function () {
-        resetInstallUI();
-        setInstallStatus('Server unreachable.', 'err');
-      });
+  function failInstall(msg) {
+    dropUpload();
+    resetInstallUI();
+    setInstallStatus(msg, 'err');
   }
 
-  // -- Install folder --------------------------------------------------------
-  $id('install-folder-btn').addEventListener('click', function () {
-    var path = $id('folder-path-input').value.trim();
-    if (!path || !selectedHeadset) return;
-    checkConnectionThenInstall(function (transport) {
-      doInstallFolder(path, false, transport);
+  // Deletes the uploaded files of an install that will not go on.
+  function dropUpload() {
+    if (!installUploadId) return;
+    var id = installUploadId;
+    installUploadId = '';
+    fetch('/api/install-cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uploadId: id }) }).catch(function () {});
+  }
+
+  // One piece of one file. Resolves when stored; onProgress(bytes sent of this piece).
+  function sendChunk(up, url, blob, onProgress) {
+    return new Promise(function (ok, ko) {
+      var xhr = new XMLHttpRequest();
+      up.xhr = xhr;
+      xhr.open('POST', url);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = function (e) { onProgress(e.loaded); };
+      xhr.onload = function () {
+        if (xhr.status === 200) { ok(); return; }
+        var msg = 'HTTP ' + xhr.status;
+        try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
+        ko(new Error(msg));
+      };
+      xhr.onerror = xhr.onabort = function () { ko(new Error('connection to the server lost')); };
+      xhr.send(blob);
     });
-  });
+  }
 
-  function doInstallFolder(path, overwrite, transport) {
-    hideOverwrite();
-    $id('conn-overlay').classList.remove('open');
-    $id('install-folder-btn').disabled = true;
-    showProgressOverlay('Connecting to headset...', '', false);
+  function wait(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
 
+  // Sends the files in small pieces, so neither the size of a game nor HTTPS is a limit.
+  // A piece that fails is sent again, twice.
+  async function uploadSelection(sel) {
+    var up = { cancelled: false, xhr: null };
+    activeUpload = up;
+    showProgressOverlay('Sending to the VRHM server... 0%', sel.name, 0);
+    var r = await fetch('/api/install-upload', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: sel.files.map(function (f) { return { path: f.path, size: f.file.size }; }) })
+    });
+    var j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    installUploadId = j.uploadId;
+    if (up.cancelled) { dropUpload(); return false; }
+    var sent = 0, t0 = Date.now();
+    var show = function (part) {
+      var n = sent + part, pct = sel.bytes ? Math.min(100, Math.floor(100 * n / sel.bytes)) : 100;
+      var sec = (Date.now() - t0) / 1000;
+      showProgressOverlay('Sending to the VRHM server... ' + pct + '% of ' + fmtSize(sel.bytes),
+        sec > 2 && n ? fmtSize(n / sec) + '/s, ' + fmtSec((sel.bytes - n) * sec / n) + ' left' : sel.name, pct);
+    };
+    for (var i = 0; i < sel.files.length; i++) {
+      var file = sel.files[i].file;
+      for (var c = 0, off = 0; off < file.size; c++, off += j.chunkBytes) {
+        var blob = file.slice(off, off + j.chunkBytes);
+        var url = '/api/install-upload/chunk?uploadId=' + j.uploadId + '&file=' + i + '&chunk=' + c;
+        for (var attempt = 1; ; attempt++) {
+          try { await sendChunk(up, url, blob, function (n) { if (!up.cancelled) show(n); }); break; }
+          catch (e) {
+            if (up.cancelled) return false;
+            if (attempt >= 3) throw e;
+            await wait(1500 * attempt);
+          }
+          if (up.cancelled) return false;
+        }
+        if (up.cancelled) return false;
+        sent += blob.size;
+      }
+    }
+    activeUpload = null;
+    return true;
+  }
+
+  // source = { uploadId } or { path }, plus transport.
+  function startInstall(source, overwrite) {
+    installBusy = true;
+    refreshAdbButtons();
+    showProgressOverlay('Connecting to headset...', '', null);
     var headers = { 'Content-Type': 'application/json' };
-    if (transport && transport !== 'auto') headers['X-Transport'] = transport;
-
+    if (source.transport && source.transport !== 'auto') headers['X-Transport'] = source.transport;
     fetch('/api/installapk', {
-      method: 'POST',
-      headers: headers,
-      body: JSON.stringify({ name: selectedHeadset, path: path, overwrite: overwrite })
+      method: 'POST', headers: headers,
+      body: JSON.stringify({ name: source.headset, uploadId: source.uploadId || '', path: source.path || '', overwrite: !!overwrite })
     })
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (j.alreadyInstalled) {
-          resetInstallUI();
-          showOverwrite(j.package, j.installedVersion, 'folder', null, null, path);
-        } else if (j.jobId) {
-          startPolling(j.jobId);
-        } else {
-          resetInstallUI();
-          setInstallStatus('Install failed: ' + (j.error || 'unknown error'), 'err');
-        }
+        if (j.jobId) startPolling(j.jobId, source);
+        else failInstall('Install failed: ' + (j.error || 'unknown error'));
       })
-      .catch(function () {
-        resetInstallUI();
-        setInstallStatus('Server unreachable.', 'err');
-      });
+      .catch(function () { failInstall('Server unreachable.'); });
   }
 
+  $id('install-apk-btn').addEventListener('click', function () {
+    if (!selection || !selectedHeadset || installBusy) return;
+    var sel = selection, headset = selectedHeadset;
+    checkConnectionThenInstall(function (transport) {
+      installBusy = true;
+      $id('install-apk-btn').disabled = true;
+      $id('install-folder-btn').disabled = true;
+      uploadSelection(sel).then(function (complete) {
+        if (complete) startInstall({ headset: headset, uploadId: installUploadId, transport: transport }, false);
+      }).catch(function (e) { failInstall('Upload failed: ' + e.message); });
+    });
+  });
+
+  $id('install-folder-btn').addEventListener('click', function () {
+    var path = $id('folder-path-input').value.trim(), headset = selectedHeadset;
+    if (!path || !headset || installBusy) return;
+    checkConnectionThenInstall(function (transport) {
+      installUploadId = '';
+      startInstall({ headset: headset, path: path, transport: transport }, false);
+    });
+  });
+
+  // Closing the page stops the upload: ask first.
+  window.addEventListener('beforeunload', function (e) { if (activeUpload) { e.preventDefault(); e.returnValue = ''; } });
+
   // -- Overwrite confirm -----------------------------------------------------
-  function showOverwrite(pkg, ver, type, tempId, file, path) {
-    pendingOverwrite = { type: type, tempId: tempId, file: file, path: path };
-    $id('ow-pkg').textContent = pkg;
-    $id('ow-ver').textContent = ver || '?';
+  // p = the 'confirm' progress: package, installedVersion, newVersion, older.
+  function showOverwrite(p, source) {
+    pendingOverwrite = source;
+    $id('ow-pkg').textContent = p.package;
+    $id('ow-ver').textContent = p.installedVersion || '?';
+    $id('ow-newver').textContent = p.newVersion || '?';
+    $id('ow-sub').textContent = p.older
+      ? 'The headset has a newer version than your file. Android does not install an older version over it: uninstall the app first if you want to go back.'
+      : 'This app is already installed on the headset. Do you want to overwrite it? Its saved data is kept.';
+    $id('ow-confirm-btn').classList.toggle('hidden', !!p.older);
     $id('overwrite-overlay').classList.add('open');
     setInstallStatus('', '');
   }
 
-  function hideOverwrite() {
+  function cancelOverwrite() {
     pendingOverwrite = null;
     $id('overwrite-overlay').classList.remove('open');
+    dropUpload();
+    setInstallStatus('Installation cancelled.', '');
   }
 
-  $id('ow-close-btn').addEventListener('click', function () {
-    hideOverwrite();
-    resetInstallUI();
-  });
-
-  $id('ow-cancel-btn').addEventListener('click', function () {
-    hideOverwrite();
-    setInstallStatus('Installation cancelled.', '');
-  });
-
+  $id('ow-close-btn').addEventListener('click', cancelOverwrite);
+  $id('ow-cancel-btn').addEventListener('click', cancelOverwrite);
   $id('ow-confirm-btn').addEventListener('click', function () {
-    if (!pendingOverwrite) return;
-    if (pendingOverwrite.type === 'apk') {
-      doInstallApk(pendingOverwrite.file, true, pendingOverwrite.tempId, chosenTransport);
-    } else {
-      doInstallFolder(pendingOverwrite.path, true, chosenTransport);
-    }
+    var source = pendingOverwrite;
+    if (!source) return;
+    pendingOverwrite = null;
+    $id('overwrite-overlay').classList.remove('open');
+    startInstall(source, true);
   });
 
   // -- Uninstall confirm overlay --------------------------------------------
