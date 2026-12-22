@@ -14,11 +14,12 @@ on the network and shows a menu:
   [2] Kiosk Agent      - turn this PC into a managed Chrome kiosk
   [3] Change server    - search again or type an address
   [4] Stream Deck      - install the VRHM Stream Deck plugin on this PC
+  [5] Certificate      - trust the server's HTTPS pages on this PC
   [0] Quit
 
 Of the files in this folder, only Start-VrhmToolbox.ps1 is a starting point.
-VrhmKioskAgent.ps1, VrhmHeadsetOnboard.ps1, VrhmStreamDeck.ps1 and
-VrhmServerDiscovery.ps1 are parts of it: run on their own, they print a
+VrhmKioskAgent.ps1, VrhmHeadsetOnboard.ps1, VrhmStreamDeck.ps1,
+VrhmCertificate.ps1 and VrhmServerDiscovery.ps1 are parts of it: run on their own, they print a
 notice and start Start-VrhmToolbox.ps1 for you.
 
 Option [4] needs only the Elgato Stream Deck app (7.1 or newer) on this PC.
@@ -29,6 +30,14 @@ window again, or C to go back to the menu. When this PC already has the same
 version, it offers R to reinstall it (keys and settings are kept). No admin
 rights needed. Run it again after a VRHM update to update the plugin, or to
 point the plugin at another server.
+
+At start, the toolbox installs the server's HTTPS certificate when this PC
+does not have it, so Chrome and Edge open https://<server>:8443 without a
+warning. The kiosk agent does it silently, for the whole PC. In normal mode
+Windows asks once: click Yes. After a No, option [5] asks again. The
+certificate only covers private network addresses. To remove it: Win + R,
+certlm.msc (whole PC) or certmgr.msc (this user), Trusted Root Certification
+Authorities, Certificates, delete "VRHM Talk CA".
 
 
 2. COMMAND LINE
