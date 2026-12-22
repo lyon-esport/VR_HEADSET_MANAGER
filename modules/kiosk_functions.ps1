@@ -587,6 +587,33 @@ function Get-KioskReachability {
 }
 
 
+function ConvertTo-KioskPageUrl {
+    <#
+    .SYNOPSIS
+    Turns an HTTPS address of this site into its HTTP one; any other URL comes back unchanged.
+    The operator may push from the site opened over HTTPS (PTT.https_port), but a kiosk browser does
+    not trust the local certificate and would show a warning page instead of the content.
+    -SiteHost is the host name the operator's own request used (no port).
+    .EXAMPLE
+    ConvertTo-KioskPageUrl -Url 'https://192.168.1.37:8443/?hidetopbar' -SiteHost '192.168.1.37'
+    # -> http://192.168.1.37:8080/?hidetopbar
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$Url,
+        [string]$SiteHost = '',
+        [int]$HttpsPort = (Get-TalkHttpsSetting).Port,
+        [int]$HttpPort  = $global:WebServer_port
+    )
+
+    try { $uri = [Uri]$Url } catch { return $Url }
+    if (-not $uri.IsAbsoluteUri -or $uri.Scheme -ne 'https' -or $uri.Port -ne $HttpsPort) { return $Url }
+    if ($uri.Host -notin @('localhost', '127.0.0.1', $SiteHost)) { return $Url }
+    # Only the origin is replaced, so "[video].html" and the query stay as typed.
+    return ($Url.Trim() -replace '^https://[^/?#]+', ('http://{0}:{1}' -f $uri.Host, $HttpPort))
+}
+
+
 function Resolve-LocalhostReplacement {
     <#
     .SYNOPSIS

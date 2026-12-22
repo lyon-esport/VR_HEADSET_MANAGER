@@ -2385,12 +2385,18 @@
 
     // Fill the launcher command lines with this server's own address, so the
     // operator never has to work out what to pass to -ServerUrl / --server-url.
-    (function initLauncherCommands() {
-      var origin = window.location.origin;
+    // The agents only speak HTTP: on the HTTPS page the web server's own port is asked for first.
+    if (window.location.protocol === 'https:') {
+      VRHM.fetchJson('/api/appinfo').catch(function() { return {}; })
+        .then(function(info) { initLauncherCommands(VRHM.httpOrigin(info && info.webServerPort)); });
+    } else {
+      initLauncherCommands(VRHM.httpOrigin());
+    }
+    function initLauncherCommands(origin) {
       // The toolbox takes the address split into -vrhm_ip / -vrhm_port, so the
       // host and port are pulled apart here rather than pasted as a URL.
       var host = window.location.hostname;
-      var port = window.location.port || '8080';
+      var port = new URL(origin).port || '80';
       var pairs = [
         { el: 'agent-cmd-win',   copy: 'agent-cmd-win-copy',
           text: '.\\VRHM-Headset-Toolbox.exe -kiosk -vrhm_ip ' + host + ' -vrhm_port ' + port },
@@ -2410,7 +2416,7 @@
           });
         });
       });
-    })();
+    }
 
     kioskPoller = VRHM.poll(fetchKiosks, { intervalMs: 4000, maxBackoffMs: 30000 });
     loadHeadsetsForCast();

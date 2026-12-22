@@ -29,7 +29,7 @@ class VrhmToolboxLauncher
             "VrhmServerDiscovery.ps1",
             "VrhmHeadsetOnboard.ps1",
             "VrhmKioskAgent.ps1",
-            "VrhmStreamDeck.ps1",
+            "VrhmStreamDeck.ps1", "VrhmCertificate.ps1",
             "HOWTO.txt"
         };
 

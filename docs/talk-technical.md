@@ -13,7 +13,7 @@ Operators talk to headsets from a browser and hear the players' microphones. Bac
 | Operator voice | browser -> headsets | WHIP publish to MediaMTX `ptt/op-<operator>`; the VRHM Companion app of each target plays it over RTSP (`POST /voice/play`, `/voice/stop` on port 8765, sent to all targets in parallel). An announcement is `exclusive`: the headset silences its other voices. |
 | Player voice | headset -> browser | Companion app microphone (G.722 or Opus, 20 ms packets) -> MediaMTX `mic/<headset>` -> WHEP in the page. scrcpy audio is the fallback (`PTT.headset_mic_source`). |
 | Conference | headsets <-> headsets | Mixer process `modules\voice\voice_mixer_host.ps1` + `voice_mixer.cs`: plays the loudest voices (`conference_max_speakers`) back to the players of the group. |
-| HTTPS | phone / tablet -> server | Allowlisted TLS front `VrhmTalkTlsProxy` on `PTT.https_port` (8443) inside the web server process, local CA in `data\https`. A request on a kept upstream connection that died is retried once, GET / HEAD only. |
+| HTTPS | phone / tablet -> server | Allowlisted TLS front `VrhmTalkTlsProxy` on `PTT.https_port` (8443) inside the web server process, local CA in `data\https`. A request on a kept upstream connection that died is retried once, GET / HEAD only. The whole web UI works on this port; `X-Forwarded-Host` carries the address the browser used, for the same-site checks (`Get-RequestSiteHost`). |
 | Stream Deck | key -> Talk page | `/api/voice/remote-ptt` lease queue, read by the Talk page of that operator; the voice is that page's microphone. |
 
 ## State
