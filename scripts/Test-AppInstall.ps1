@@ -207,15 +207,21 @@ Assert-Case 'page: folder picker present' ($page -match 'webkitdirectory')
 # ------------------------------------------------------------------ live
 if ($BaseUrl) {
     $post = { param($path, $obj) Invoke-RestMethod -Uri ($BaseUrl + $path) -Method Post -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $obj -Depth 4 -Compress) -TimeoutSec 60 }
-    $list = @(Invoke-RestMethod -Uri ($BaseUrl + '/api/headsets') -TimeoutSec 20)
+    # Through a variable: PowerShell 5.1 hands a JSON array over as ONE object, which @() alone does not open.
+    $json = Invoke-RestMethod -Uri ($BaseUrl + '/api/headsets') -TimeoutSec 20
+    $list = @($json | ForEach-Object { $_ })
+    $checked = 0
     Assert-Case 'live: headset list read' ($list.Count -gt 0)
     foreach ($h in $list) {
         # A headset that is off and has no stored app list answers 500: nothing to check for it.
-        try { $rows = @(Invoke-RestMethod -Uri ($BaseUrl + '/api/installedapps?name=' + ($h.Name -replace ' ', '_')) -TimeoutSec 60) }
+        try { $json = Invoke-RestMethod -Uri ($BaseUrl + '/api/installedapps?name=' + ($h.Name -replace ' ', '_')) -TimeoutSec 60 }
         catch { Write-Host ("[SKIP] live: {0}: no app list ({1})" -f $h.Name, $_.Exception.Message); continue }
+        $rows = @($json | ForEach-Object { $_ })
+        $checked++
         $wrong = @($rows | Where-Object { $_.storeVersion -and -not (Test-AppVersionNewer -Candidate $_.storeVersion -Installed $_.version) })
         Assert-Case ("live: {0}: no older update shown ({1} apps)" -f $h.Name, $rows.Count) ($wrong.Count -eq 0) (@($wrong | ForEach-Object { $_.package }) -join ',')
     }
+    Assert-Case 'live: app list of at least one headset read' ($checked -gt 0)
     $bytes = [System.IO.File]::ReadAllBytes($ApkPath)
     $up = & $post '/api/install-upload' @{ files = @(@{ path = 'My app (1).apk'; size = $bytes.Length }) }
     Assert-Case 'live: upload opened' ($up.ok -and $up.uploadId)
