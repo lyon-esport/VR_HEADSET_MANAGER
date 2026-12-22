@@ -3,7 +3,7 @@
 
 import { action } from "@elgato/streamdeck";
 import { get } from "../api";
-import { KeyCtx, VrhmAction } from "../common";
+import { EMPTY, KeyCtx, VrhmAction, isPageTarget } from "../common";
 import { C, face } from "../render";
 import { store, type TimerStatus } from "../store";
 
@@ -60,7 +60,7 @@ export class TimerAction extends VrhmAction<Settings> {
 	protected draw(k: KeyCtx<Settings>): Promise<void> {
 		if (!store.serverOnline) return this.paint(k, face({ bg: C.server, top: "TIMER", main: "OFFLINE", mainColor: C.dim }));
 		const h = store.resolveTarget(k.settings.target, this.fallbackSlot(k));
-		if (!h) return this.paint(k, face({ bg: C.server, main: "-", mainColor: C.dim }));
+		if (!h) return this.paint(k, isPageTarget(k.settings.target) ? EMPTY : face({ bg: C.server, main: "-", mainColor: C.dim }));
 		// Slot -> id can change when the registry order changes.
 		store.watchTimer(k.action.id, h.ID);
 		const t = store.timers.get(h.ID);
@@ -84,7 +84,7 @@ export class TimerAction extends VrhmAction<Settings> {
 
 	protected async press(k: KeyCtx<Settings>): Promise<void> {
 		const id = this.headsetId(k);
-		if (!id) return k.action.showAlert();
+		if (!id) return isPageTarget(k.settings.target) ? undefined : k.action.showAlert();
 		const t = store.timers.get(id);
 		const act = t && t.paused ? "resume" : !t || !t.active ? "start" : "pause";
 		const r = await get(`/api/timer?id=${id}&action=${act}`);
@@ -94,7 +94,7 @@ export class TimerAction extends VrhmAction<Settings> {
 
 	protected override async longPress(k: KeyCtx<Settings>): Promise<void> {
 		const id = this.headsetId(k);
-		if (!id) return k.action.showAlert();
+		if (!id) return isPageTarget(k.settings.target) ? undefined : k.action.showAlert();
 		const r = await get(`/api/timer?id=${id}&action=reset`);
 		await store.refreshTimer(id);
 		if (r.ok) await k.action.showOk();

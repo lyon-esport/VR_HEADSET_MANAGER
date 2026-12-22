@@ -260,7 +260,9 @@ export class PttAction extends VrhmAction<Settings> {
 		const id = k.action.id;
 		const c = this.cfg(k.settings);
 		if (!c) {
-			await k.action.showAlert();
+			if (!store.serverOnline) this.fail(k, "OFFLINE");
+			else if (!this.operator(k.settings)) this.fail(k, "NO TALK PAGE");
+			else this.fail(k, "NO TARGET");
 			return;
 		}
 		const l = this.loc(id);
@@ -289,8 +291,7 @@ export class PttAction extends VrhmAction<Settings> {
 			l.pending = false;
 			l.active = false;
 			if (mode === "latch") this.endHold(id, l);
-			void this.safeDraw(k);
-			await k.action.showAlert();
+			this.fail(k, "NO ANSWER", `remote down: ${r.error}`);
 			return;
 		}
 		this.startBeat(l);
@@ -315,8 +316,7 @@ export class PttAction extends VrhmAction<Settings> {
 			await sleep(ACK_EVERY_MS);
 		}
 		l.pending = false;
-		void this.safeDraw(k);
-		await k.action.showAlert();
+		this.fail(k, "NO ANSWER", "the Talk page did not start talking");
 		if (l.mode === "latch") this.endHold(k.action.id, l); // cancel the queued down so the page does not start late behind an alert
 	}
 	// ---- property inspector pickers -------------------------------------------------------

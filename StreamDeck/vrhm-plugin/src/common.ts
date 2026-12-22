@@ -12,6 +12,7 @@ import streamDeck, {
 	WillDisappearEvent,
 } from "@elgato/streamdeck";
 import type { JsonObject, JsonValue } from "@elgato/utils";
+import { C, ICONS, face } from "./render";
 import { store } from "./store";
 
 export const PROFILES = {
@@ -25,7 +26,25 @@ export const PROFILES = {
 	sound: "profiles/vrhm-sound",
 	groups: "profiles/vrhm-groups",
 	talk: "profiles/vrhm-talk",
+	config: "profiles/vrhm-config",
+	levels: "profiles/vrhm-levels",
 };
+
+/** A main page key (target "page:N"): its column follows the page shown. */
+export function isPageTarget(target: string | undefined): boolean {
+	return /^page:\d+$/.test((target ?? "").trim());
+}
+
+/** How long a failure face (NO ANSWER, NOT IN CALL...) stays on a key. */
+export const FAIL_MS = 3000;
+
+/** Black key: nothing there (a column without headset, a slot past the list). */
+export const EMPTY = face({ bg: "#000000" });
+
+/** Face of a failed press: says why, instead of the bare Stream Deck alert triangle. */
+export function failFace(text: string): string {
+	return face({ bg: C.danger, icon: ICONS.alert, main: text });
+}
 
 export const LONG_PRESS_MS = 700;
 
@@ -37,6 +56,8 @@ export abstract class VrhmAction<S extends JsonObject> extends SingletonAction<S
 	private lastTitle = new Map<string, string>();
 	private downAt = new Map<string, NodeJS.Timeout>();
 	private longFired = new Set<string>();
+	/** Failure face shown on a key until `until` (see fail()). */
+	private failed = new Map<string, { text: string; until: number }>();
 	private subscribed = false;
 
 	/** Draw one key from the store. */
@@ -66,10 +87,30 @@ export abstract class VrhmAction<S extends JsonObject> extends SingletonAction<S
 
 	protected async safeDraw(k: KeyCtx<S>): Promise<void> {
 		try {
+			const f = this.failed.get(k.action.id);
+			if (f && f.until > Date.now()) {
+				await this.paint(k, failFace(f.text));
+				return;
+			}
+			if (f) this.failed.delete(k.action.id);
 			await this.draw(k);
 		} catch (e) {
 			streamDeck.logger.error(`draw failed: ${e}`);
 		}
+	}
+
+	/**
+	 * Shows why a press did nothing (NO TALK PAGE, NOT IN CALL, OFFLINE, NO ANSWER, NO TARGET) for FAIL_MS,
+	 * then the normal face again. Also logs one warning line.
+	 */
+	protected fail(k: KeyCtx<S>, text: string, why = ""): void {
+		streamDeck.logger.warn(`key ${k.column},${k.row}: ${text}${why ? " (" + why + ")" : ""}`);
+		this.failed.set(k.action.id, { text, until: Date.now() + FAIL_MS });
+		void this.safeDraw(k);
+		setTimeout(() => {
+			const cur = this.keys.get(k.action.id);
+			if (cur) void this.safeDraw(cur);
+		}, FAIL_MS + 50);
 	}
 
 	/** setImage / setTitle only when the value changed (avoids flooding Stream Deck). */
@@ -104,6 +145,7 @@ export abstract class VrhmAction<S extends JsonObject> extends SingletonAction<S
 		if (t) clearTimeout(t);
 		this.downAt.delete(ev.action.id);
 		this.longFired.delete(ev.action.id);
+		this.failed.delete(ev.action.id);
 		this.keys.delete(ev.action.id);
 		this.lastImage.delete(ev.action.id);
 		this.lastTitle.delete(ev.action.id);
