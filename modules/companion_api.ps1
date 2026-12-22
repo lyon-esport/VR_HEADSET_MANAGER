@@ -2183,7 +2183,8 @@ function Invoke-CompanionRevive {
         $script = @(
             "pkg=$pkg",
             'svc=$pkg/$pkg.ApproveService',
-            'n=$(dumpsys activity services $pkg | grep -c ServiceRecord)',
+            # CompanionService only: ApproveService (accessibility) alone does not report to VRHM.
+            'n=$(dumpsys activity services $pkg/.CompanionService | grep -c ServiceRecord)',
             'if [ "$n" = 0 ]; then dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1; am broadcast -f 0x20 -n $pkg/.CmdReceiver -a $pkg.CMD --es cmd start >/dev/null 2>&1; echo REVIVE_START; fi',
             'cur=$(settings get secure enabled_accessibility_services)',
             'case ":$cur:" in *":$svc:"*) ;; *) if [ -z "$cur" ] || [ "$cur" = null ]; then new=$svc; else new="$cur:$svc"; fi; settings put secure enabled_accessibility_services "$new"; settings put secure accessibility_enabled 1; echo REVIVE_A11Y;; esac',

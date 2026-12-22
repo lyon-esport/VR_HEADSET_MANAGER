@@ -129,8 +129,12 @@ try {
         $adb = Join-Path $sandbox 'adb.cmd'
         [System.IO.File]::WriteAllText($adb, (@(
             '@echo off', 'echo %*>>"%VRHM_FAKE_ADB_LOG%"',
+            'echo %*| findstr /C:"getprop ro.serialno" >nul && (echo SERIAL1& exit /b 0)',
+            'echo %*| findstr /E /C:" devices" >nul && (echo List of devices attached& echo USB1    device& exit /b 0)',
+            'if defined VRHM_FAKE_DROP echo %*| findstr /C:"10.0.0.5:5555" | findstr /C:" %VRHM_FAKE_DROP% " >nul && (echo adb: failed to install x.apk:  device offline& exit /b 1)',
+            'echo %*| findstr /C:"CompanionService" >nul && (echo   * ServiceRecord{1 u0}& exit /b 0)',
             'echo %*| findstr /C:"pm path" >nul && (if defined VRHM_FAKE_CODE (echo package:/data/app/base.apk& exit /b 0) else exit /b 1)',
-            'echo %*| findstr /C:"dumpsys package" >nul && (echo     versionCode=%VRHM_FAKE_CODE% minSdk=29& echo     versionName=1.%VRHM_FAKE_CODE%& exit /b 0)',
+            'echo %*| findstr /C:"dumpsys package" >nul && (echo     versionCode=%VRHM_FAKE_CODE% minSdk=29& echo     versionName=1.%VRHM_FAKE_CODE%& (echo %*| findstr /C:"USB1" >nul && if defined VRHM_FAKE_DROPDONE echo     lastUpdateTime=2026-01-01 10:00:00)& exit /b 0)',
             'echo %*| findstr /C:" install" >nul && (if defined VRHM_FAKE_FAIL (echo Failure [%VRHM_FAKE_FAIL%]& exit /b 1) else (echo Success& exit /b 0))',
             'echo %*| findstr /C:" push " >nul && (if defined VRHM_FAKE_PUSHFAIL (echo adb: error: no space& exit /b 1))',
             'exit /b 0') -join "`r`n"), [System.Text.Encoding]::ASCII)
@@ -138,19 +142,24 @@ try {
         $adb = Join-Path $sandbox 'adb'
         [System.IO.File]::WriteAllText($adb, (@(
             '#!/bin/sh', 'echo "$*" >> "$VRHM_FAKE_ADB_LOG"', 'case "$*" in',
+            '*"getprop ro.serialno"*) echo SERIAL1; exit 0;;', '*" devices") echo "List of devices attached"; printf "USB1\tdevice\n"; exit 0;;',
+            '*"CompanionService"*) echo "  * ServiceRecord{1 u0}"; exit 0;;', 'esac',
+            'case "$*" in *"10.0.0.5:5555"*) [ -n "$VRHM_FAKE_DROP" ] && case "$*" in *" $VRHM_FAKE_DROP "*) echo "adb: failed to install x.apk:  device offline"; exit 1;; esac;; esac',
+            'case "$*" in',
             '*"pm path"*) [ -n "$VRHM_FAKE_CODE" ] && { echo package:/data/app/base.apk; exit 0; }; exit 1;;',
-            '*"dumpsys package"*) echo "    versionCode=$VRHM_FAKE_CODE minSdk=29"; echo "    versionName=1.$VRHM_FAKE_CODE";;',
+            '*"dumpsys package"*) echo "    versionCode=$VRHM_FAKE_CODE minSdk=29"; echo "    versionName=1.$VRHM_FAKE_CODE"; case "$*" in *USB1*) [ -n "$VRHM_FAKE_DROPDONE" ] && echo "    lastUpdateTime=2026-01-01 10:00:00";; esac;;',
             '*" install"*) [ -n "$VRHM_FAKE_FAIL" ] && { echo "Failure [$VRHM_FAKE_FAIL]"; exit 1; }; echo Success;;',
             '*" push "*) [ -n "$VRHM_FAKE_PUSHFAIL" ] && { echo "adb: error: no space"; exit 1; };;',
             'esac', 'exit 0') -join "`n"))
         & chmod +x $adb
     }
     function Invoke-Fake {
-        param([string]$Code = '', [string]$Fail = '', [string]$PushFail = '', [switch]$Overwrite)
+        param([string]$Code = '', [string]$Fail = '', [string]$PushFail = '', [string]$Drop = '', [string]$DropDone = '', [string]$Companion = '', [switch]$Overwrite)
         $env:VRHM_FAKE_CODE = $Code; $env:VRHM_FAKE_FAIL = $Fail; $env:VRHM_FAKE_PUSHFAIL = $PushFail
+        $env:VRHM_FAKE_DROP = $Drop; $env:VRHM_FAKE_DROPDONE = $DropDone
         [System.IO.File]::WriteAllText($log, '')
         $script:steps = @()
-        $r = Invoke-AppInstall -Adb $adb -DeviceId '10.0.0.5:5555' -Files @(Get-LocalInstallFiles -Path $game) -Overwrite:$Overwrite -OnProgress { param($h) $script:steps += $h.step }
+        $r = Invoke-AppInstall -Adb $adb -DeviceId '10.0.0.5:5555' -Files @(Get-LocalInstallFiles -Path $game) -Overwrite:$Overwrite -CompanionPackage $Companion -OnProgress { param($h) $script:steps += $h.step }
         $script:adbLog = [System.IO.File]::ReadAllText($log)
         return $r
     }
@@ -169,8 +178,19 @@ try {
     Assert-Case 'install: Android refusal explained' ($r.step -eq 'error' -and $r.error -match 'newer version' -and $script:adbLog -notmatch ' push ') $r.error
     $r = Invoke-Fake -PushFail '1'
     Assert-Case 'install: failed game data copy reported' ($r.step -eq 'error' -and $r.error -match 'game data was not copied') $r.error
+    # A USB cable plugged in during a WiFi install: the WiFi id goes away, the same headset answers as USB1.
+    $r = Invoke-Fake -Code '2' -Drop 'install' -Overwrite
+    Assert-Case 'link drop: install goes on over the other link' ($r.step -eq 'done' -and $script:adbLog -match '(?m)^-s "?USB1"? install -r' -and $script:adbLog -match '(?m)^-s "?USB1"? push ') ($r | ConvertTo-Json -Compress)
+    $r = Invoke-Fake -Code '2' -Drop 'install' -DropDone '1' -Overwrite
+    Assert-Case 'link drop: an app already installed is not an error' ($r.step -eq 'done' -and $script:adbLog -notmatch 'USB1"? install -r') ($r | ConvertTo-Json -Compress)
+    $r = Invoke-Fake -Drop 'push'
+    Assert-Case 'link drop: game data copied over the other link' ($r.step -eq 'done' -and ([regex]::Matches($script:adbLog, '(?m)^-s "?USB1"? push ')).Count -eq 2) ($r | ConvertTo-Json -Compress)
+    Assert-Case 'link drop: another headset is never used' ((Find-InstallDevice -Adb $adb -DeviceId '10.0.0.5:5555' -Serial 'OTHER' -TimeoutSec 1) -eq '')
+    Assert-Case 'companion: not started for another app' ($script:adbLog -notmatch 'am broadcast')
+    $r = Invoke-Fake -Code '2' -Companion 'com.a.b' -Overwrite
+    Assert-Case 'companion: service started again after its install' ($r.step -eq 'done' -and -not $r.warning -and $script:adbLog -match 'install -r[\s\S]*am broadcast -f 0x20 -a com\.a\.b\.CMD -n com\.a\.b/\.CmdReceiver --es cmd start') ($r | ConvertTo-Json -Compress)
 } finally {
-    foreach ($v in @('LOG', 'CODE', 'FAIL', 'PUSHFAIL')) { Remove-Item -LiteralPath ("Env:VRHM_FAKE_" + $(if ($v -eq 'LOG') { 'ADB_LOG' } else { $v })) -ErrorAction SilentlyContinue }
+    foreach ($v in @('LOG', 'CODE', 'FAIL', 'PUSHFAIL', 'DROP', 'DROPDONE')) { Remove-Item -LiteralPath ("Env:VRHM_FAKE_" + $(if ($v -eq 'LOG') { 'ADB_LOG' } else { $v })) -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 }
 
@@ -187,13 +207,21 @@ Assert-Case 'page: folder picker present' ($page -match 'webkitdirectory')
 # ------------------------------------------------------------------ live
 if ($BaseUrl) {
     $post = { param($path, $obj) Invoke-RestMethod -Uri ($BaseUrl + $path) -Method Post -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $obj -Depth 4 -Compress) -TimeoutSec 60 }
-    $list = @(Invoke-RestMethod -Uri ($BaseUrl + '/api/headsets') -TimeoutSec 20)
+    # Through a variable: PowerShell 5.1 hands a JSON array over as ONE object, which @() alone does not open.
+    $json = Invoke-RestMethod -Uri ($BaseUrl + '/api/headsets') -TimeoutSec 20
+    $list = @($json | ForEach-Object { $_ })
+    $checked = 0
     Assert-Case 'live: headset list read' ($list.Count -gt 0)
     foreach ($h in $list) {
-        $rows = @(Invoke-RestMethod -Uri ($BaseUrl + '/api/installedapps?name=' + ($h.Name -replace ' ', '_')) -TimeoutSec 60 -ErrorAction SilentlyContinue)
+        # A headset that is off and has no stored app list answers 500: nothing to check for it.
+        try { $json = Invoke-RestMethod -Uri ($BaseUrl + '/api/installedapps?name=' + ($h.Name -replace ' ', '_')) -TimeoutSec 60 }
+        catch { Write-Host ("[SKIP] live: {0}: no app list ({1})" -f $h.Name, $_.Exception.Message); continue }
+        $rows = @($json | ForEach-Object { $_ })
+        $checked++
         $wrong = @($rows | Where-Object { $_.storeVersion -and -not (Test-AppVersionNewer -Candidate $_.storeVersion -Installed $_.version) })
         Assert-Case ("live: {0}: no older update shown ({1} apps)" -f $h.Name, $rows.Count) ($wrong.Count -eq 0) (@($wrong | ForEach-Object { $_.package }) -join ',')
     }
+    Assert-Case 'live: app list of at least one headset read' ($checked -gt 0)
     $bytes = [System.IO.File]::ReadAllBytes($ApkPath)
     $up = & $post '/api/install-upload' @{ files = @(@{ path = 'My app (1).apk'; size = $bytes.Length }) }
     Assert-Case 'live: upload opened' ($up.ok -and $up.uploadId)
