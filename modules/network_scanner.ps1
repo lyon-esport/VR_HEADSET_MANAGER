@@ -39,7 +39,7 @@ function Add-Headset-ScanNetwork {
     # Step 2: ADB port to scan
 
     Write-Host "`nScanning network $selectedNetwork on port $port ..." -ForegroundColor Yellow
-    $foundDevices = Test-PortForCidr -CIDR $selectedNetwork -port $port
+    $foundDevices = Test-PortForCidr -CIDR $selectedNetwork -port $port -SkipLocal
 
     if (-not $foundDevices -or $foundDevices.Count -eq 0) {
         Write-Host "No headset detected on the network." -ForegroundColor Red
@@ -276,6 +276,24 @@ Test-port -hostname "192.168.1.243" -port 46801
 #$CIDR = "192.168.1.0/24"
 #$ip = "192.168.1.243"
 #>
+function Get-LocalIPv4Address {
+    <#
+    .SYNOPSIS
+    Returns every IPv4 address of this PC, cached 60 s (Get-NetIPAddress is a slow CIM query).
+
+    .EXAMPLE
+    $mine = @(Get-LocalIPv4Address)
+    #>
+    $now = [datetime]::UtcNow
+    if (-not $script:CompanionLocalIpCache -or ($now - $script:CompanionLocalIpCacheAt).TotalSeconds -gt 60) {
+        $script:CompanionLocalIpCache   = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty IPAddress)
+        $script:CompanionLocalIpCacheAt = $now
+    }
+    return $script:CompanionLocalIpCache
+}
+
+
 function Test-PortForCidr {
     <#
     .SYNOPSIS
@@ -298,6 +316,10 @@ function Test-PortForCidr {
     .PARAMETER AllowLarge
     Lifts the /22 size cap. Without it a network larger than /22 is refused (empty result).
 
+    .PARAMETER SkipLocal
+    Leaves this PC's own addresses out. Headset scans use it: a program of this PC listening on
+    the ADB port is not a headset. The kiosk scan does not: a kiosk may run on this PC.
+
     .EXAMPLE
     Test-PortForCidr -CIDR '192.168.1.0/24' -Port 5555 -Timeout 300
     #>
@@ -313,7 +335,9 @@ function Test-PortForCidr {
         [Alias('MaxThreads')]
         [int]$MaxConcurrency = 32,
 
-        [switch]$AllowLarge
+        [switch]$AllowLarge,
+
+        [switch]$SkipLocal
     )
 
     if ($Port -lt 1 -or $Port -gt 65535) { $Port = Get-ClassicAdbPort }
@@ -327,6 +351,10 @@ function Test-PortForCidr {
     }
 
     $ipRange = @(Get-IpRange $CIDR)
+    if ($SkipLocal) {
+        $local   = @(Get-LocalIPv4Address)
+        $ipRange = @($ipRange | Where-Object { $local -notcontains [string]$_ })
+    }
     $totalIPs = $ipRange.Count
     Write-Log ($msg.ScanStarting -f $totalIPs, $Port) -Level INFO
 
@@ -667,18 +695,11 @@ function Invoke-CompanionDiscovery {
     $udp        = $null
 
     try {
-        # Local addresses, cached 60 s: Get-NetIPAddress is a CIM query. $allLocal holds every
-        # address (our own broadcast loops back from one of them and must be ignored),
-        # $localIPs only the private ones (first one goes into the probe).
-        $now = [datetime]::UtcNow
-        if (-not $script:CompanionLocalIpCache -or ($now - $script:CompanionLocalIpCacheAt).TotalSeconds -gt 60) {
-            $addrs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                Select-Object -ExpandProperty IPAddress)
-            $script:CompanionLocalIpCache   = $addrs
-            $script:CompanionLocalIpCacheAt = $now
-        }
-        $allLocal = @($script:CompanionLocalIpCache) + '127.0.0.1'
-        $localIPs = @($script:CompanionLocalIpCache | Where-Object { $_ -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' })
+        # $allLocal holds every local address (our own broadcast loops back from one of them and
+        # must be ignored), $localIPs only the private ones (first one goes into the probe).
+        $local    = @(Get-LocalIPv4Address)
+        $allLocal = $local + '127.0.0.1'
+        $localIPs = @($local | Where-Object { $_ -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' })
         $serverIp = if ($localIPs.Count -gt 0) { $localIPs[0] } else { "127.0.0.1" }
 
         $probe = [System.Text.Encoding]::UTF8.GetBytes(
