@@ -861,7 +861,7 @@
         '</div>' +
         '<div class="shutdown-all-modal__sub">This will power off every ADB-connected headset.</div>' +
         '<div id="vrhm-sd-list"></div>' +
-        '<label class="shutdown-all-modal__app-row shutdown-all-modal__kiosk-row is-disabled" id="vrhm-sd-kiosk-row">' +
+        '<label class="shutdown-all-modal__app-row shutdown-all-modal__kiosk-row is-disabled" id="vrhm-sd-kiosk-row" data-feature="kiosks">' +
           '<input type="checkbox" id="vrhm-sd-kiosk-chk" disabled>' +
           '<span id="vrhm-sd-kiosk-label">Also shutdown kiosk computers (checking...)</span>' +
         '</label>' +
