@@ -30,7 +30,7 @@ try {
     $s = Get-TalkHttpsSetting
     Assert-Case 'on by default, port 8443' ($s.Enabled -and $s.Port -eq 8443)
     $global:PTT_enabled = $false
-    Assert-Case 'off when push to talk is off' (-not (Get-TalkHttpsSetting).Enabled)
+    Assert-Case 'still on when Talk is off, with its firewall port' ((Get-TalkHttpsSetting).Enabled -and (Get-TalkHttpsFirewallPort) -eq 8443)
     $global:PTT_enabled = $true; $global:PTT_https_enabled = $false
     Assert-Case 'off with https_enabled = false, no firewall port' (-not (Get-TalkHttpsSetting).Enabled -and (Get-TalkHttpsFirewallPort) -eq 0)
     $global:PTT_https_enabled = $true
