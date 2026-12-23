@@ -139,16 +139,28 @@ try {
     $noJs = @(Get-ChildItem -LiteralPath (Join-Path $root 'website') -Filter '*.html' -File | Where-Object { $t = [System.IO.File]::ReadAllText($_.FullName); $t -match 'assets/topbar\.js"' -and $t -notmatch 'assets/features\.js"' } | ForEach-Object { $_.Name })
     Assert-Case 'every page with the top bar loads features.js' ($noJs.Count -eq 0) ($noJs -join ', ')
 
+    $closers = @(Get-ChildItem -LiteralPath (Join-Path $root 'modules\Pode_WebServer\routes') -Filter '*.ps1' | Where-Object { [System.IO.File]::ReadAllText($_.FullName) -match 'finally \{\s*try \{ \$response\.Close\(\)' } | ForEach-Object { $_.Name })
+    Assert-Case 'no route closes a response that may still be sending (Close-HttpResponse)' ($closers.Count -eq 0) ($closers -join ', ')
+
     # ------------------------------------------------------------------ live
     if ($BaseUrl) {
-        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }   # the HTTPS front uses its own CA
-        $live = Invoke-RestMethod -Uri ($BaseUrl.TrimEnd('/') + '/api/features') -TimeoutSec 15
+        function Get-Live([string]$Path) {
+            $req = [System.Net.HttpWebRequest]::Create($BaseUrl.TrimEnd('/') + $Path); $req.Timeout = 15000
+            # The HTTPS front uses its own CA. Set per request: PowerShell 5.1 cannot run the global callback.
+            if ($BaseUrl -like 'https:*') { $req.ServerCertificateValidationCallback = { $true } }
+            $resp = $req.GetResponse()
+            try {
+                $text = (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd()
+                return @{ Status = [int]$resp.StatusCode; Path = $resp.ResponseUri.AbsolutePath; Text = $text }
+            } finally { $resp.Close() }
+        }
+        $live = (Get-Live '/api/features').Text | ConvertFrom-Json
         Assert-Case 'live: /api/features gives the four states' ($live.ok -and @($names | Where-Object { $live.features.$_ -isnot [bool] }).Count -eq 0) ($live.features | ConvertTo-Json -Compress)
         $pages = @{ kiosks = '/kiosk_screens.html'; apps = '/headsets_apps_manager.html' }
         foreach ($n in $pages.Keys) {
-            $r = Invoke-WebRequest -Uri ($BaseUrl.TrimEnd('/') + $pages[$n]) -UseBasicParsing -TimeoutSec 15
-            $sentAway = $r.BaseResponse.ResponseUri.AbsolutePath -eq '/feature_disabled.html'
-            Assert-Case ("live: page of '{0}' matches its switch" -f $n) ($r.StatusCode -eq 200 -and $sentAway -eq (-not $live.features.$n))
+            $r = Get-Live $pages[$n]
+            $sentAway = $r.Path -eq '/feature_disabled.html'
+            Assert-Case ("live: page of '{0}' matches its switch" -f $n) ($r.Status -eq 200 -and $sentAway -eq (-not $live.features.$n))
         }
     }
 } finally {
