@@ -115,7 +115,7 @@ A capture running over USB whose cable is pulled restarts over WiFi immediately.
 
 ## Network discovery
 
-VRHM sweeps the PC's network every 60 seconds (`VRMonitor.networkDiscovery`) for headsets that answer ADB — classic port scan and TLS announcements. An unknown headset is never added by itself; it is **proposed**:
+VRHM sweeps the PC's network every 60 seconds (`VRMonitor.networkDiscovery`) for headsets that answer ADB — classic port scan and TLS announcements. The PC itself is skipped, so a program using port 5555 on it is not taken for a headset. An unknown headset is never added by itself; it is **proposed**:
 
 - **Headset Settings** shows a blinking **Discovered devices** button. Open it, then **Add** (give it a name) or **Forget**.
 - In the console, the **D** tile appears on the main screen when devices are waiting.
