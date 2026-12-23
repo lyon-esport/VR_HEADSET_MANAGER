@@ -31,13 +31,12 @@ $script:TalkHttpsCaYears         = 20      # what a tablet trusts once: more tha
 $script:TalkHttpsRetrySec        = 60      # wait after a failed start before trying again
 $script:TalkHttpsState           = @{ LastError = ''; RetryAt = [datetime]::MinValue; HostKey = '' }
 
-# The Talk HTTPS settings: @{ Enabled; Port }. Off when push to talk itself is off.
+# The HTTPS settings: @{ Enabled; Port }. PTT.enabled plays no part: the whole site is served here, not only Talk.
 # Example: (Get-TalkHttpsSetting).Port   # -> 8443
 function Get-TalkHttpsSetting {
     $enabled = if ($null -ne $global:PTT_https_enabled) { [bool]$global:PTT_https_enabled } else { $true }
-    $ptt     = if ($null -ne $global:PTT_enabled) { [bool]$global:PTT_enabled } else { $true }
     $port    = if ($global:PTT_https_port) { [int]$global:PTT_https_port } else { $script:TalkHttpsDefaultPort }
-    return @{ Enabled = ($enabled -and $ptt -and [bool]$global:WebServer_enabled); Port = $port }
+    return @{ Enabled = ($enabled -and [bool]$global:WebServer_enabled); Port = $port }
 }
 
 # Folder of the certificate files (data\https). Example: Get-TalkHttpsFolder
@@ -933,7 +932,7 @@ function Sync-TalkHttpsServer {
             $new = New-Object VrhmTalkTlsProxy([System.Net.IPAddress]::Any, $set.Port, $HttpPort, $webrtc, $c.Certificate, [string[]]$allow.Exact, [string[]]$allow.Prefix)
             $new.Start()
             [VrhmTalkTlsProxy]::Current = $new
-            Write-Log ((Get-VoiceText -Key 'HttpsListening' -Fallback 'Talk page also served over HTTPS on port {0}.') -f $set.Port) -Level SUCCESS
+            Write-Log ((Get-VoiceText -Key 'HttpsListening' -Fallback 'The web site is also served over HTTPS on port {0}.') -f $set.Port) -Level SUCCESS
         }
         $st.HostKey = $hostKey + '|' + $today
         $st.LastError = ''
@@ -941,7 +940,7 @@ function Sync-TalkHttpsServer {
     } catch {
         $err = [string]$_.Exception.GetBaseException().Message
         if ($st.LastError -ne $err) {
-            Write-Log ((Get-VoiceText -Key 'HttpsFailed' -Fallback 'The Talk page cannot be served over HTTPS on port {0}: {1}') -f $set.Port, $err) -Level WARNING
+            Write-Log ((Get-VoiceText -Key 'HttpsFailed' -Fallback 'The web site cannot be served over HTTPS on port {0}: {1}') -f $set.Port, $err) -Level WARNING
         }
         $st.LastError = $err
         $st.RetryAt = [datetime]::UtcNow.AddSeconds($script:TalkHttpsRetrySec)

@@ -55,7 +55,7 @@ Errors: 400 bad input, 403 not allowed, 404 unknown group, 409 Talk disabled.
 | `conference_start_sound`, `conference_stop_sound`, `conference_max_speakers` | rise, fall, 4 | Conference sounds and voices mixed at once. |
 | `headset_mic_source`, `listen_codec`, `listen_agc` | auto, g722, true | Who sends the player microphone, its codec, PC levelling of quiet microphones. |
 | `ready_player_mics`, `answer_tail_sec` | true, 0 | Keep player microphones ready (unheard); seconds players stay heard after a walkie release. |
-| `https_enabled`, `https_port` | true, 8443 | HTTPS Talk page for phones and tablets (a port change needs a restart). |
+| `https_enabled`, `https_port` | true, 8443 | HTTPS copy of the whole site, independent of `PTT.enabled` (a port change needs a restart). |
 
 Every key has a default in `modules\config_files_loader.ps1` (`$global:PTT_<key>`, read through `Get-VoiceSetting`) and is edited on the configuration page, section Talk.
 

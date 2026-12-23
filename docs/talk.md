@@ -84,7 +84,7 @@ The gear opens your settings: operator name (the dice picks a random one), micro
 | `PTT.latch_mode` | Default mode of a new browser: walkie-talkie (false) or phone call (true). |
 | `PTT.hotkey` | Hold-to-talk key (default Space). |
 | `PTT.announce_sound` / `announce_end_sound` | Announcement start and end sounds. |
-| `PTT.https_enabled` / `https_port` | HTTPS Talk page for tablets and phones (port 8443). |
+| `PTT.https_enabled` / `https_port` | HTTPS copy of the site, needed by the microphone of tablets and phones (port 8443). Stays on when Talk is off. |
 
 ## On a phone or a tablet
 

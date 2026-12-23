@@ -72,7 +72,7 @@ Turn off what you do not use. A disabled feature shows no menu, tab or button (w
 | Key | Default | Turns off |
 |---|---|---|
 | `Kiosks.enabled` | `true` | [Kiosk screens](kiosk-screens.md): page, cast buttons, power options, reachability checks and screenshots |
-| `PTT.enabled` | `true` | [Talk](talk.md): page, tab, buttons, every communication, and the HTTPS copy of the site (it exists for the microphone) |
+| `PTT.enabled` | `true` | [Talk](talk.md): page, tab, buttons and every communication. The HTTPS site stays on (`PTT.https_enabled` turns it off) |
 | `VideoQualityAutomation.enabled` | `true` | [Video Quality Automation](vqa.md): recommendations, auto-apply and their panel. The Monitoring page stays |
 | `Apps.enabled` | `true` | [Applications management](apps-manager.md): pages, launch buttons, installs and the periodic application scan. The running application stays shown |
 
