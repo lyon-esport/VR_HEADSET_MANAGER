@@ -116,6 +116,7 @@ try {
     # One raw request through TLS; returns the whole answer. The certificate is checked by thumbprint.
     function Invoke-TlsRequest([string]$Text) {
         $tcp = New-Object System.Net.Sockets.TcpClient('127.0.0.1', $tlsPort)
+        $tcp.ReceiveTimeout = 30000   # a connection left open fails the test instead of stalling it
         try {
             $cb = [System.Net.Security.RemoteCertificateValidationCallback] { param($o, $cert, $ch, $e) return ($cert.GetCertHashString() -eq $script:WantThumb) }
             $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, $cb)
@@ -131,6 +132,8 @@ try {
     $script:WantThumb = $c3.Certificate.Thumbprint
     $g = Invoke-TlsRequest "GET /api/voice/config?operator=a HTTP/1.1`r`nHost: localhost:$tlsPort`r`nX-Forwarded-Proto: evil`r`n`r`n"
     Assert-Case 'GET forwarded with the http host and one X-Forwarded-Proto' ($g -match '^HTTP/1\.1 200' -and $g -match [regex]::Escape("GET|/api/voice/config?operator=a|localhost:$webPort|https|")) $g
+    # The stub sends no length, so its answers are chunked and it keeps its side open for about 2 minutes.
+    Assert-Case 'a chunked answer ends the connection at its last chunk' ($g -match '(?im)^Transfer-Encoding: chunked' -and $g.EndsWith("0`r`n`r`n") -and $script:TotalMs -lt 5000) "$($script:TotalMs) ms"
     $g = Invoke-TlsRequest "GET /api/version HTTP/1.1`r`nHost: localhost:$tlsPort`r`nX-Forwarded-Host: evil.example`r`n`r`n"
     Assert-Case 'the address the browser used is passed on, a client copy dropped' ($g -match "\|site=localhost:$tlsPort(\r|$)" -and $g -notmatch 'evil') $g
     $g = Invoke-TlsRequest "GET /api/version HTTP/1.1`r`nHost: localhost:99999`r`n`r`n"

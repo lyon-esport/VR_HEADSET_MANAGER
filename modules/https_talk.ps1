@@ -777,15 +777,20 @@ public sealed class VrhmTalkTlsProxy
 
         if (!sized)
         {
-            // Length unknown (event stream, chunked reply): relay until the web server closes, then close.
-            if (first.Length > 0) { ssl.Write(first, 0, first.Length); ssl.Flush(); }
+            // Length unknown (event stream, chunked reply): relay until the last chunk or until the web server
+            // closes, then close. The web server keeps its side open about 2 minutes after a chunked reply:
+            // waiting for that would hold one of the MaxClients slots for nothing.
+            ChunkEnd end = chunked ? new ChunkEnd() : null;
+            bool ended = false;
+            if (first.Length > 0) { ssl.Write(first, 0, first.Length); ssl.Flush(); ended = end != null && end.Feed(first, first.Length); }
             byte[] sbuf = new byte[16384];
-            while (running)
+            while (running && !ended)
             {
                 int n = us.Read(sbuf, 0, sbuf.Length);
                 if (n <= 0) break;
                 ssl.Write(sbuf, 0, n);
                 ssl.Flush();
+                ended = end != null && end.Feed(sbuf, n);
             }
             try { up.Close(); } catch { }
             up = null; us = null;
@@ -811,6 +816,52 @@ public sealed class VrhmTalkTlsProxy
             if (sent < toCopy) return false;
         }
         return keep;
+    }
+
+    // Finds the end of a chunked body in the bytes as they pass (RFC 9112, 7.1): the "0" chunk, then its
+    // trailer lines up to an empty one. Malformed data never ends it: the relay then stops with the connection.
+    sealed class ChunkEnd
+    {
+        const int Size = 0, Data = 1, Trailer = 2, Broken = 3;
+        int state = Size, lineLen;
+        long left;             // chunk bytes still to come, with their CRLF
+        bool digits = true;    // still inside the size, before an extension
+        bool any;
+
+        // True once the whole body has passed.
+        public bool Feed(byte[] b, int n)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (state == Broken) return false;
+                if (state == Data)
+                {
+                    long take = Math.Min(left, n - i);
+                    left -= take;
+                    i += (int)take - 1;
+                    if (left == 0) { state = Size; digits = true; any = false; }
+                    continue;
+                }
+                int ch = b[i];
+                if (state == Trailer)
+                {
+                    if (ch == 10) { if (lineLen == 0) return true; lineLen = 0; }
+                    else if (ch != 13) lineLen++;
+                    continue;
+                }
+                if (ch == 10)
+                {
+                    if (!any) { state = Broken; continue; }
+                    if (left == 0) { state = Trailer; lineLen = 0; }
+                    else { left += 2; state = Data; }
+                    continue;
+                }
+                int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+                if (digits && v >= 0 && left < (1L << 50)) { left = left * 16 + v; any = true; }
+                else digits = false;
+            }
+            return false;
+        }
     }
 
     // Host header without its port; null when it is not a plain host name or IPv4 address.
