@@ -787,6 +787,12 @@
 
     // The on / off switch of each feature (see assets/features.js). The settings below a switch are hidden while it is off.
     var FEATURE_PATHS = ['Kiosks.enabled', 'PTT.enabled', 'VideoQualityAutomation.enabled', 'Apps.enabled'];
+    // Value of a field as the app applies it: a config.json older than a feature switch has no key for it and
+    // the feature runs. Same defaults as Get-FeatureSwitchValue (only VQA is off without its key).
+    function cfgShown(path) {
+      var v = cfgGet(_cfg, path);
+      return (v == null && FEATURE_PATHS.indexOf(path) !== -1) ? path !== 'VideoQualityAutomation.enabled' : v;
+    }
 
     // ── Auto-save ────────────────────────────────────────────────────────────
     function saveField(path, value, statusEl) {
@@ -997,7 +1003,7 @@
     // ── Field renderer ───────────────────────────────────────────────────────
     function renderFieldRow(f) {
       var path    = f.path;
-      var val     = cfgGet(_cfg, path);
+      var val     = cfgShown(path);
       var defVal  = _defaults ? cfgGet(_defaults, path) : undefined;
       var valStr  = (val != null) ? String(val) : '';
       var defStr  = (!f.noDefault && defVal != null) ? String(defVal) : null;
@@ -1093,7 +1099,7 @@
         } else {
           html += renderFieldRow(f);
           if (FEATURE_PATHS.indexOf(f.path) !== -1) {
-            html += '<div class="fld-master" data-master="' + f.path + '"' + (cfgGet(_cfg, f.path) ? '' : ' hidden') + '>';
+            html += '<div class="fld-master" data-master="' + f.path + '"' + (cfgShown(f.path) ? '' : ' hidden') + '>';
             inMaster = true;
           }
         }

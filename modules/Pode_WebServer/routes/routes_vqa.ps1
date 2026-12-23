@@ -187,9 +187,7 @@ function Invoke-RouteComputerMonitoring {
         }
     } catch {
         try { Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' } } catch {}
-    } finally {
-        try { $response.Close() } catch {}
-    }
+    } finally { Close-HttpResponse -Response $response }
     return
 }
 
@@ -212,9 +210,7 @@ function Invoke-RouteVqaRecommendation {
         }
     } catch {
         try { Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' } } catch {}
-    } finally {
-        try { $response.Close() } catch {}
-    }
+    } finally { Close-HttpResponse -Response $response }
     return
 }
 
