@@ -670,6 +670,9 @@ function Get-Config {
     # Kiosk screenshots: how often the kiosk runspace captures each screen (0 = off,
     # otherwise floor 15 s; a capture is a Chrome DevTools round trip to the kiosk).
     $kioskCfg = $configContent.Kiosks
+    # Kiosks.enabled / Apps.enabled: feature switches (see $script:FeatureSwitches). On when absent.
+    $global:Kiosks_enabled = Get-FeatureSwitchValue -Config $configContent -Name kiosks
+    $global:Apps_enabled   = Get-FeatureSwitchValue -Config $configContent -Name apps
     $global:Kiosks_screenshot_interval_sec = 60
     if ($kioskCfg -and $null -ne $kioskCfg.screenshot_interval_sec) {
         $kv = [int]$kioskCfg.screenshot_interval_sec
@@ -838,6 +841,7 @@ function Get-Config {
     # Memo for Test-ConfigChanged: the stat taken BEFORE the read, so a write landing during
     # the read leaves a different stamp and is picked up on the next check.
     if ($null -ne $statBeforeRead) { $script:ConfigStamp = $statBeforeRead }
+    $script:FeatureStamp = $null   # the switches are as fresh as the file just read
     return $true
 } # OK
 
@@ -855,6 +859,100 @@ function Test-ConfigChanged {
         $stamp = '{0}|{1}|{2}' -f $ConfigFilePath, $item.LastWriteTimeUtc.Ticks, $item.Length
     } catch { return $true }
     return ($stamp -ne $script:ConfigStamp)
+}
+
+# ---- feature switches -----------------------------------------------------------------------------------
+# The features an operator can turn off as a whole. A disabled feature runs no background job, answers no web
+# route and shows no menu or button; its stored data (kiosk list, favourites...) is kept. -Default is the value
+# of a config.json written before the switch existed.
+$script:FeatureSwitches = @{
+    kiosks = @{ Section = 'Kiosks';                 Global = 'Kiosks_enabled'; Default = $true }
+    talk   = @{ Section = 'PTT';                    Global = 'PTT_enabled';    Default = $true }
+    vqa    = @{ Section = 'VideoQualityAutomation'; Global = 'VQA_Enabled';    Default = $false }
+    apps   = @{ Section = 'Apps';                   Global = 'Apps_enabled';   Default = $true }
+}
+
+# Pure. The switch of one feature in a parsed config.json, or its default when the key is absent.
+# Example: Get-FeatureSwitchValue -Config $cfg -Name kiosks
+function Get-FeatureSwitchValue {
+    param($Config, [Parameter(Mandatory)][ValidateSet('kiosks', 'talk', 'vqa', 'apps')][string]$Name)
+    $def = $script:FeatureSwitches[$Name]
+    $section = if ($Config) { $Config.($def.Section) } else { $null }
+    if ($section -and $null -ne $section.enabled) { return [bool]$section.enabled }
+    return [bool]$def.Default
+}
+
+# The switches are changed from another process too (console, web page): every process follows config.json within a
+# second instead of at its next config reload. One file stat per second at most; the file is read only when its stamp
+# changed. Sets the $global: of each switch. Never throws. Example: Sync-FeatureSwitches
+function Sync-FeatureSwitches {
+    try {
+        $path = [string]$global:ConfigFilePath
+        if (-not $path) { return }
+        $now = [datetime]::UtcNow
+        if ($script:FeatureCheckAt -and ($now - $script:FeatureCheckAt).TotalMilliseconds -lt 1000) { return }
+        $script:FeatureCheckAt = $now
+        $fi = [System.IO.FileInfo]::new($path)
+        if (-not $fi.Exists) { return }
+        $stamp = '{0}|{1}|{2}' -f $path, $fi.LastWriteTimeUtc.Ticks, $fi.Length
+        $known = if ($script:FeatureStamp) { $script:FeatureStamp } else { $script:ConfigStamp }
+        if (-not $known) { $script:FeatureStamp = $stamp; return }   # nothing loaded here yet: the current values stand
+        if ($stamp -eq $known) { return }
+        $cfg = (Read-ConfigFileText -Path $path) | ConvertFrom-Json
+        if (-not $cfg) { return }
+        $script:FeatureStamp = $stamp
+        foreach ($name in @($script:FeatureSwitches.Keys)) {
+            $varName = $script:FeatureSwitches[$name].Global
+            $new = Get-FeatureSwitchValue -Config $cfg -Name $name
+            $old = Get-Variable -Name $varName -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+            if ($null -ne $old -and [bool]$old -eq $new) { continue }
+            Set-Variable -Name $varName -Scope Global -Value $new
+            Write-Log ("Feature '{0}' {1} in config.json, applied in this process" -f $name, $(if ($new) { 'enabled' } else { 'disabled' })) -Level INFO
+        }
+    } catch { }
+}
+
+# $true when the feature is on. Example: if (Test-FeatureEnabled -Name kiosks) { Sync-Kiosks }
+function Test-FeatureEnabled {
+    param([Parameter(Mandatory)][ValidateSet('kiosks', 'talk', 'vqa', 'apps')][string]$Name)
+    Sync-FeatureSwitches
+    $def = $script:FeatureSwitches[$Name]
+    $v = Get-Variable -Name $def.Global -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -eq $v) { return [bool]$def.Default }
+    return [bool]$v
+}
+
+# Every switch at once, in a fixed order. Example: (Get-FeatureStates).kiosks
+function Get-FeatureStates {
+    $states = [ordered]@{}
+    foreach ($name in 'kiosks', 'talk', 'vqa', 'apps') { $states[$name] = Test-FeatureEnabled -Name $name }
+    return $states
+}
+
+# Turns a feature on or off: writes config.json and applies it to this process, the others follow within a second.
+# Turning Talk off also ends every communication (Set-VoiceEnabled). Returns @{ Ok; Error }.
+# Example: Set-FeatureEnabled -Name kiosks -Enabled $false
+function Set-FeatureEnabled {
+    param(
+        [Parameter(Mandatory)][ValidateSet('kiosks', 'talk', 'vqa', 'apps')][string]$Name,
+        [Parameter(Mandatory)][bool]$Enabled
+    )
+    if ($Name -eq 'talk') { return (Set-VoiceEnabled -Enabled $Enabled) }
+    $def = $script:FeatureSwitches[$Name]
+    try {
+        $path = if ($global:ConfigFilePath) { $global:ConfigFilePath } else { Get-ConfigFilePath }
+        $lock = Enter-VqaLock -TimeoutMs 5000
+        try {
+            $cfg = Read-ConfigJson -ConfigFilePath $path -NonInteractive
+            if (-not $cfg) { throw 'config.json cannot be read' }
+            if (-not $cfg.PSObject.Properties[$def.Section]) { $cfg | Add-Member -NotePropertyName $def.Section -NotePropertyValue ([PSCustomObject]@{}) }
+            $cfg.($def.Section) | Add-Member -NotePropertyName enabled -NotePropertyValue $Enabled -Force
+            Write-ConfigJson -Object $cfg -Path $path -Depth 20
+        } finally { if ($lock) { Exit-VqaLock -Stream $lock } }
+        Get-Config -ConfigFilePath $path | Out-Null
+        Write-Log ("Feature '{0}' {1}" -f $Name, $(if ($Enabled) { 'enabled' } else { 'disabled' })) -Level INFO
+        return @{ Ok = $true; Error = '' }
+    } catch { return @{ Ok = $false; Error = [string]$_.Exception.Message } }
 }
 
 # RETIRED - the headset registry is a table now, validated by the schema and by

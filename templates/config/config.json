@@ -533,8 +533,12 @@
                                      ]
              },
     "Kiosks":  {
+                   "enabled":  true,
                    "screenshot_interval_sec":  60
                },
+    "Apps":  {
+                 "enabled":  true
+             },
     "Recordings":  {
                        "rescan_interval_min":  10,
                        "playback":  {

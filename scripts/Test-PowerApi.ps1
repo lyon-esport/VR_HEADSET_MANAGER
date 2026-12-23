@@ -46,6 +46,8 @@ function Get-KnownHeadsets { return @(
 function Get-KnownKiosks { return @(
     [PSCustomObject]@{ ID = 1; Name = 'Entrance'; IPAddress = '10.0.0.21'; Port = 9222 },
     [PSCustomObject]@{ ID = 3; Name = 'Bar'; IPAddress = '10.0.0.23'; Port = 9222 }) }
+$script:kiosksOn = $true
+function Test-FeatureEnabled { param($Name) return $script:kiosksOn }
 $script:batchCalls = @(); $script:kioskCalls = @(); $script:waited = $false
 function Invoke-HeadsetShutdownBatch {
     param($Headsets, $adb, $AdbPort, $TimeoutSec, $Action = 'shutdown')
@@ -100,6 +102,10 @@ Assert-Case 'targets: all = every registered headset and kiosk' (@($t.Headsets).
 $t = Get-PowerTargetList -Headsets @('Q3_RED', 'Q3 BLUE', '7', '1', 'NOPE') -Kiosks @(3, 9)
 Assert-Case 'targets: names in both forms and IDs, duplicates once' ((@($t.Headsets | ForEach-Object { $_.ID }) -join ',') -eq '1,2,7')
 Assert-Case 'targets: unknown entries reported' ((@($t.UnknownHeadsets) -join ',') -eq 'NOPE' -and (@($t.UnknownKiosks) -join ',') -eq '9' -and (@($t.Kiosks | ForEach-Object { $_.ID }) -join ',') -eq '3')
+$script:kiosksOn = $false
+$t = Get-PowerTargetList -Headsets 'all' -Kiosks 'all'
+Assert-Case "targets: no kiosk while the kiosk feature is off, headsets unchanged" ($t.Headsets.Count -eq 3 -and @($t.Kiosks).Count -eq 0)
+$script:kiosksOn = $true
 $t = Get-PowerTargetList -Headsets @() -Kiosks @()
 Assert-Case 'targets: empty lists select none' (@($t.Headsets).Count -eq 0 -and @($t.Kiosks).Count -eq 0)
 

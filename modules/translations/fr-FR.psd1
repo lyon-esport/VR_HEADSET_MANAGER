@@ -928,6 +928,20 @@
         FolderCreated    = "Dossier minuterie cree : {0}"
     }
 
+    Features = @{
+        Menu      = "Fonctionnalites (activer / desactiver)"
+        Title     = "FONCTIONNALITES"
+        kiosks    = "Ecrans kiosques"
+        talk      = "Talk (voix de l'operateur)"
+        vqa       = "Automatisation de la qualite video"
+        apps      = "Gestion des applications"
+        On        = "active"
+        Off       = "desactive"
+        TurnedOn  = "{0} : active."
+        TurnedOff = "{0} : desactive. Ses menus, boutons et taches de fond disparaissent, ses donnees sont conservees."
+        Failed    = "Non enregistre : {0}"
+        Hint      = "Touches 1 a 4 pour activer ou desactiver une fonctionnalite. Aucun redemarrage necessaire."
+    }
     Shortcuts = @{
         Title        = "RACCOURCIS"
         Desktop      = "Raccourci sur le Bureau"
@@ -1900,6 +1914,9 @@
         ShutdownEverything   = 'Tout eteindre : casques, kiosques, cette application et ce PC'
         Confirm              = '{0} ? (O/N)'
         ConfirmEverything    = 'Tapez YES pour eteindre tous les casques, tous les ecrans kiosque, l''application et ce PC'
+        CountsNoKiosk             = 'Casques : {0}'
+        ShutdownEverythingNoKiosk = 'Tout eteindre : casques, cette application et ce PC'
+        ConfirmEverythingNoKiosk  = "Tapez YES pour eteindre tous les casques, l'application et ce PC"
         ResultOk             = 'ordre envoye'
         ResultFailed         = 'ECHEC : {0}'
         NothingToDo          = 'Aucun appareil enregistre pour cet ordre.'

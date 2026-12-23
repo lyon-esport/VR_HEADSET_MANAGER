@@ -166,6 +166,20 @@ function Invoke-RouteConfigDefaults {
     return
 }
 
+# API: GET /api/features  - which features are on; every page hides what belongs to the others (assets\features.js)
+function Invoke-RouteFeatures {
+    # GET /api/features
+    param([Parameter(Mandatory = $true)] $Context)
+    $response = $Context.Response
+
+    try {
+        Send-JsonResponse -Response $response -Body @{ ok = $true; features = (Get-FeatureStates) }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
 # API: GET /api/server-info  - returns server local IPs so the client can detect local access
 function Invoke-RouteServerInfo {
     # GET /api/server-info
@@ -291,9 +305,10 @@ function Invoke-RouteConfigSave {
             try { [void](Stop-VoiceAll); Write-Log 'Talk disabled for the whole application: every communication stopped' -Level INFO } catch { Write-Log ("Talk disabled, stop of the communications failed: " + $_.Exception.Message) -Level WARNING }
         }
 
-        if ($oldAdbSig -ne $newAdbSig) {
-            # The ADB section (WiFi ADB modes, classic port) changed: this lane's resolver follows
-            # at once. VRMonitor notices on its next slow tick (Update-AdbWifiModeState).
+        $switched = @('kiosks', 'vqa', 'apps' | Where-Object { $oldCfgObj -and (Get-FeatureSwitchValue -Config $oldCfgObj -Name $_) -ne (Get-FeatureSwitchValue -Config $newCfg -Name $_) })
+        if ($oldAdbSig -ne $newAdbSig -or $switched.Count -gt 0) {
+            # The ADB section (WiFi ADB modes, classic port) or a feature switch changed: this lane
+            # follows at once. VRMonitor notices on its next slow tick.
             try { $null = Get-Config -ConfigFilePath $cfgFile } catch { }
         }
 

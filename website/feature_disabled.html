@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VR Headset Manager - Feature turned off</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="assets/topbar.css">
+  <script src="assets/topbar.js"></script>
+  <script src="assets/features.js"></script>
+  <script src="assets/offline_guard.js"></script>
+  <style>
+    :root { --bg:#111; --text:#ccc; --head:#e5e7eb; --accent:#3b82f6; }
+    [data-theme=light] { --bg:#f3f4f6; --text:#1f2937; --head:#111827; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    html,body { background:var(--bg); color:var(--text); min-height:100vh; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+    .off { max-width:560px; margin:14vh auto 0; padding:0 24px; text-align:center; }
+    .off h1 { font-size:22px; color:var(--head); margin-bottom:10px; }
+    .off p { font-size:15px; line-height:1.5; margin-bottom:22px; }
+    .off a { display:inline-block; padding:10px 18px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; font-size:14px; }
+  </style>
+</head>
+<body>
+  <!-- The server sends the pages of a disabled feature here (web_routes.ps1, $script:FeatureGates). -->
+  <header class="topbar">
+    <script>document.write(TopBar.brandHTML)</script>
+    <div class="v-sep"></div>
+    <div class="topbar-right">
+      <script>document.write(TopBar.navHTML)</script>
+    </div>
+  </header>
+  <main class="off">
+    <h1 id="off-title">This feature is turned off</h1>
+    <p>Its pages, buttons and background work are off. Nothing was deleted: turn it on again and everything is back.</p>
+    <a id="off-link" href="vrhm_config.html">Open the configuration</a>
+  </main>
+  <script>
+    (function () {
+      var F = {
+        kiosks: { label: 'Kiosk screens',           acc: 'kiosks', page: 'kiosk_screens.html' },
+        talk:   { label: 'Talk',                    acc: 'ptt',    page: 'vrhm_talk.html' },
+        apps:   { label: 'Applications management', acc: 'apps',   page: 'headsets_apps_manager.html' }
+      };
+      var name = new URLSearchParams(location.search).get('feature');
+      var f = Object.prototype.hasOwnProperty.call(F, name) ? F[name] : null;
+      if (!f) return;
+      document.getElementById('off-title').textContent = f.label + (/s$/.test(f.label) ? ' are' : ' is') + ' turned off';
+      document.getElementById('off-link').href = 'vrhm_config.html#' + f.acc;
+      // Turned on again meanwhile (or an old bookmark of this page): go to the feature.
+      VRHMFeatures.refresh().then(function (states) { if (states && states[name]) location.replace(f.page); });
+      window.addEventListener('vrhm-features', function () { if (VRHMFeatures.on(name)) location.replace(f.page); });
+    })();
+  </script>
+</body>
+</html>
