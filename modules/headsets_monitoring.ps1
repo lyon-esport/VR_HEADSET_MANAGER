@@ -477,7 +477,8 @@ function Sync-KioskRunspaces {
     .SYNOPSIS
     Diffs $runspaceRegistry against Get-KnownKiosks.
     Stops runspaces for removed kiosks (signal + wait up to 5s + dispose).
-    Starts runspaces for new kiosks. Uses "_stop_kiosk_$ip" as the stop-signal key
+    Starts runspaces for new kiosks. With the kiosk feature off (Kiosks.enabled) every kiosk
+    runspace is stopped and none is started. Uses "_stop_kiosk_$ip" as the stop-signal key
     (distinct from headset runspaces' "_stop_$ip") to avoid any possible IPC collision.
     #>
     param(
@@ -489,16 +490,17 @@ function Sync-KioskRunspaces {
     )
 
     $knownKiosks = @()
-    if (Get-Command Get-KnownKiosks -ErrorAction SilentlyContinue) {
+    if ((Test-FeatureEnabled -Name kiosks) -and (Get-Command Get-KnownKiosks -ErrorAction SilentlyContinue)) {
         # A kiosk whose address was taken by another PC holds a 127.0.0.N
         # placeholder (Set-KioskIdentity, ADR-0048): nothing to poll there.
         $knownKiosks = @(Get-KnownKiosks | Where-Object { $_ -and -not (Test-UnknownIp $_.IPAddress) })
     }
     $currentIPs = @($knownKiosks | ForEach-Object { $_.IPAddress })
 
+    # Every stop flag first, so turning the feature off waits once and not once per kiosk.
+    foreach ($ip in @($runspaceRegistry.Value.Keys)) { if ($ip -notin $currentIPs) { $sharedState["_stop_kiosk_$ip"] = $true } }
     foreach ($ip in @($runspaceRegistry.Value.Keys)) {
         if ($ip -notin $currentIPs) {
-            $sharedState["_stop_kiosk_$ip"] = $true
             $deadline = (Get-Date).AddSeconds(5)
             while (-not $runspaceRegistry.Value[$ip].Handle.IsCompleted -and (Get-Date) -lt $deadline) {
                 Start-Sleep -Milliseconds 200
@@ -1153,12 +1155,12 @@ function Start-VRMonitor {
                                 if (-not $companionActive) {
                                     $s3 = Get-HeadsetInfoStage3App -knownHeadset $headset -Device $device -PollData $pollData
                                     foreach ($k in $s3.Keys) { $workingInfo.$k = $s3[$k] }
-                                    if ($appsCacheCounter % $appsCacheEvery -eq 0) {
+                                    if ($appsCacheCounter % $appsCacheEvery -eq 0 -and (Test-FeatureEnabled -Name apps)) {
                                         Update-InstalledAppsCache -Device $device -headsetName $headset.Name -HeadsetId ([int]$headset.ID)
                                     }
                                     $appsCacheCounter++
                                 }
-                                elseif ($gapApps) {
+                                elseif ($gapApps -and (Test-FeatureEnabled -Name apps)) {
                                     # Companion-fed but no push ever carried the apps list: ADB refresh
                                     # (same cadence as the pure ADB path) as the safety net.
                                     if ($appsCacheCounter % $appsCacheEvery -eq 0) {
@@ -2432,7 +2434,14 @@ function Start-VRMonitor {
                         if ($null -ne $pidMap) { $sharedState['_scrcpy_pids'] = $pidMap }
                     } catch { Write-Log ("VRMonitor: scrcpy PID map failed: " + $_.Exception.Message) -Level DEBUG }
                     try { Start-WebServer }        catch { Write-Log ("VRMonitor: web server watchdog failed: " + $_.Exception.Message) -Level WARNING }
-                    Start-VoiceConferenceHost      # only when a conference is on and its mixer is gone
+                    # Talk turned off by a hand edit of config.json: end what is still running, as the console and
+                    # the web page do (Set-VoiceEnabled). A repeat after them finds nothing left to stop.
+                    $talkOn = Test-FeatureEnabled -Name talk
+                    if ($talkWasOn -and -not $talkOn) {
+                        try { [void](Stop-VoiceAll) } catch { Write-Log ("VRMonitor: stop of the communications failed: " + $_.Exception.Message) -Level WARNING }
+                    }
+                    $talkWasOn = $talkOn
+                    if ($talkOn) { Start-VoiceConferenceHost }     # only when a conference is on and its mixer is gone
                     # Voice clean-up on a timer too (it otherwise runs only when an operator acts): ready
                     # links nobody renews, dead listens and ended sounds are closed even when the pages are gone.
                     try { [void](Invoke-VoiceStateMaintenanceTick) } catch { Write-Log ("VRMonitor: voice maintenance failed: " + $_.Exception.Message) -Level DEBUG }
@@ -2475,7 +2484,7 @@ function Start-VRMonitor {
                     if (Get-Command Update-RecordingRepair -ErrorAction SilentlyContinue) { try { [void](Update-RecordingRepair) } catch {} }
                     # App icon cache: shrink icons over 512 px a few per tick (2-3 MB store PNGs were
                     # sent over the web server's single loop). Stops once a pass finds nothing.
-                    if (-not $appIconPassDone -and (Get-Command Optimize-AppIconCache -ErrorAction SilentlyContinue)) {
+                    if (-not $appIconPassDone -and (Test-FeatureEnabled -Name apps) -and (Get-Command Optimize-AppIconCache -ErrorAction SilentlyContinue)) {
                         try { if ((Optimize-AppIconCache -MaxFiles 5) -eq 0) { $appIconPassDone = $true } } catch { $appIconPassDone = $true }
                     }
 

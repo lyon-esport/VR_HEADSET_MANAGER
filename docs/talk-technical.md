@@ -26,7 +26,7 @@ Operators talk to headsets from a browser and hear the players' microphones. Bac
 
 - **Periodic clean-up:** the VRMonitor slow tick runs `Invoke-VoiceStateMaintenanceTick` every 30 s: ready links nobody renews, dead listens and ended sounds are closed, and `Stop-VoiceUnheardListens` stops a listen whose `mic/<headset>` path had no reader on two checks (not recorded, not in a conference).
 - **STOP ALL** raises the stop epoch; a talk, a listen or a ready link set up meanwhile is undone (`Set-VoiceReady` is fenced too). Headsets that are not connected do not make it report a failure.
-- **Talk on / off** (`PTT.enabled`) is followed by every process within a second (`Update-VoiceEnabledFromConfig` watches config.json).
+- **Talk on / off** (`PTT.enabled`) is followed by every process within a second (`Sync-FeatureSwitches` watches config.json, as for the other [feature switches](configuration.md#feature-switches)).
 - **Cross-site guard:** a POST to `/api/voice/*` whose `Origin` is another host, or marked `Sec-Fetch-Site: cross-site`, is refused with 403 (`Test-VoiceRequestAllowed`). No header is required, so the Stream Deck plugin and scripts are unaffected.
 
 ## Web API (`/api/voice/...`)

@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="assets/topbar.css">
   <script src="assets/topbar.js"></script>
+  <script src="assets/features.js"></script>
   <script src="assets/offline_guard.js" data-no-reload></script>
   <script src="assets/hotkey.js"></script>
   <style>
@@ -457,6 +458,16 @@
       <div class="acc-body" id="acc-kiosks-body"></div>
     </div>
 
+    <!-- Applications management -->
+    <div class="acc" id="acc-apps">
+      <button class="acc-hdr" onclick="accToggle('acc-apps')">
+        <svg class="acc-hdr-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        Applications
+        <span class="acc-chevron">&#9654;</span>
+      </button>
+      <div class="acc-body" id="acc-apps-body"></div>
+    </div>
+
     <!-- Services & Network -->
     <div class="acc" id="acc-services">
       <button class="acc-hdr" onclick="accToggle('acc-services')">
@@ -776,6 +787,9 @@
       });
     }
 
+    // The on / off switch of each feature (see assets/features.js). The settings below a switch are hidden while it is off.
+    var FEATURE_PATHS = ['Kiosks.enabled', 'PTT.enabled', 'VideoQualityAutomation.enabled', 'Apps.enabled'];
+
     // ── Auto-save ────────────────────────────────────────────────────────────
     function saveField(path, value, statusEl) {
       if (!_cfg) return;
@@ -794,6 +808,7 @@
           setTimeout(function() { statusEl.textContent = ''; statusEl.className = 'fld-status'; }, 2000);
         }
         if (j.ok) {
+          if (FEATURE_PATHS.indexOf(path) !== -1) VRHMFeatures.refresh();   // the menus of the page follow at once
           var r = j.restarted || {};
           if (r.requested) {
             // The restart runs in the monitor process a moment after this answer.
@@ -822,6 +837,7 @@
         var curStr = String(el.checked);
         defEl.style.display = (curStr === defVal) ? 'none' : '';
       }
+      document.querySelectorAll('.fld-master[data-master="' + path + '"]').forEach(function(box) { box.hidden = !el.checked; });
       saveField(path, el.checked, st);
     }
 
@@ -1065,8 +1081,9 @@
 
     function renderSection(fields, targetId) {
       if (!fields || !_cfg) return;
-      var html = '';
+      var html = '', inMaster = false;
       fields.forEach(function(f) {
+        if (f.always && inMaster) { html += '</div>'; inMaster = false; }   // still useful while the feature is off
         if (f.type === 'subgroup') {
           html += '<div class="fld-subgroup">' + esc(f.label) + '</div>';
         } else if (f.type === 'opnames') {
@@ -1077,8 +1094,13 @@
           setTimeout(function () { if (_sounds) renderSounds(); loadSounds(); }, 0);
         } else {
           html += renderFieldRow(f);
+          if (FEATURE_PATHS.indexOf(f.path) !== -1) {
+            html += '<div class="fld-master" data-master="' + f.path + '"' + (cfgGet(_cfg, f.path) ? '' : ' hidden') + '>';
+            inMaster = true;
+          }
         }
       });
+      if (inMaster) html += '</div>';
       var el = document.getElementById(targetId);
       if (el) el.innerHTML = html;
     }
@@ -1421,7 +1443,7 @@
       ],
       'acc-ptt-body': [
         { path: 'PTT.enabled', label: 'Enabled', type: 'boolean',
-          desc: 'Allow the operator to talk to players and to listen to their headset microphone. When off, talk requests are refused. Takes effect on the next request, no restart.' },
+          desc: 'Allow the operator to talk to players and to listen to their headset microphone. When off, every communication ends and the Talk page, tab and buttons disappear, with the HTTPS copy of the site (it exists for the microphone). No restart.' },
         { path: 'PTT.chime', label: 'Chime', type: 'boolean',
           desc: 'The headset plays a short tone when an operator starts talking.' },
         { type: 'subgroup', label: 'Sounds' },
@@ -1488,14 +1510,20 @@
         { path: 'Recordings.playback.idle_timeout_sec', label: 'Idle Timeout', type: 'number', min: 10, max: 3600, unit: 'seconds',
           desc: 'A preview whose browser tab stopped responding is stopped after this delay.' }
       ],
+      'acc-apps-body': [
+        { path: 'Apps.enabled', label: 'Enabled', type: 'boolean',
+          desc: 'Install, update, launch and favourite applications. When off, the Applications pages, the launch buttons and the periodic application scan of the headsets are off. The running application stays shown, and favourites are kept. No restart.' }
+      ],
       'acc-kiosks-body': [
+        { path: 'Kiosks.enabled', label: 'Enabled', type: 'boolean',
+          desc: 'Manage kiosk screens. When off, the Kiosk Screens page and every kiosk button are hidden and VRHM no longer checks, captures or commands the kiosks. The kiosk list is kept. No restart.' },
         { type: 'subgroup', label: 'Screen preview' },
         { path: 'Kiosks.screenshot_interval_sec', label: 'Screenshot Interval', type: 'number', min: 0, max: 3600, unit: 'seconds',
           desc: 'How often each kiosk screen is captured for the thumbnail on the Kiosk Screens page (0 = off, minimum 15). Needs the kiosk Chrome debug port reachable from this PC. Pushing a URL always captures 5 s and 10 s after the push.' }
       ],
       'acc-vqa-body': [
         { path: 'VideoQualityAutomation.enabled', label: 'Enable VQA', type: 'boolean',
-          desc: 'Master switch. When disabled, the entire feature is skipped. Requires restart.' },
+          desc: 'Master switch. When off, no recommendation is computed or applied, and the VQA panel and buttons are hidden. The Monitoring page stays. Settings it had changed go back to yours when the application closes. No restart.' },
         { path: 'Performance.Adaptive_Monitoring.enabled', label: 'Adaptive Monitoring', type: 'boolean',
           desc: 'Adjust monitoring frequency based on system load.' },
         { type: 'subgroup', label: 'Auto-Apply' },
@@ -1532,7 +1560,7 @@
           desc: 'Consecutive VQR cycles that must agree before VQO auto-applies the recommendation.' },
         { path: 'VideoQualityAutomation.cooldown_cycles', label: 'Cooldown Cycles', type: 'number', min: 0, max: 60,
           desc: 'After any apply or flag toggle, suppress auto-apply for N new VQR cycles to let workload settle.' },
-        { type: 'subgroup', label: 'Computer Monitoring' },
+        { type: 'subgroup', label: 'Computer Monitoring', always: true },
         { path: 'ComputerMonitoring.refresh_timer_sec', label: 'Refresh Interval', type: 'number', min: 10, max: 3600, unit: 'seconds',
           desc: 'How often the CPU/RAM/GPU snapshot is refreshed. This data feeds VQA recommendations.' }
       ],

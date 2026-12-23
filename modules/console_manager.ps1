@@ -671,26 +671,26 @@ function Get-CockpitKeymap {
     THE shortcut table of the main screen: @(@{ Key; Aliases; Group; Label; Badge; Hidden;
     Action }). Both the tiles / dispatcher (Show-MainMenu) and the help screen
     (Show-ConsoleHelp) read it, so they cannot drift. Built per call because labels come from
-    $msg and some entries depend on live state (pending discovered devices, VQA enabled).
+    $msg and some entries depend on live state (pending discovered devices, VQA enabled). An
+    entry with a Feature is left out while that feature is disabled (Test-FeatureEnabled).
     #>
     $c = $msg.Console
     $pending = 0
     if (Get-Command Get-PendingDiscoveredHeadsets -ErrorAction SilentlyContinue) {
         try { $pending = @(Get-PendingDiscoveredHeadsets).Count } catch { $pending = 0 }
     }
-    $vqa = [bool]($global:VQA_Enabled -and (Get-Command Show-SubMenu-Monitoring -ErrorAction SilentlyContinue))
-    return @(
+    $keymap = @(
         @{ Key = 'H'; Group = 'Headsets'; Label = $c.TileHeadsets;   Action = { Show-SubMenu-AddHeadset } },
         @{ Key = 'D'; Group = 'Headsets'; Label = $c.TileDiscovered; Badge = $(if ($pending -gt 0) { [string]$pending } else { '' }); Hidden = ($pending -eq 0); Action = {
             if (@(Get-PendingDiscoveredHeadsets).Count -gt 0) { Show-SubMenu-DiscoveredHeadsets }
             else { Set-CockpitNotice -Text $msg.Console.HsDiscoveredNone -Kind info }
         } },
-        @{ Key = 'A'; Group = 'Headsets'; Label = $c.TileApps;       Action = { Show-SubMenu-LaunchApp } },
+        @{ Key = 'A'; Group = 'Headsets'; Label = $c.TileApps;       Feature = 'apps'; Action = { Show-SubMenu-LaunchApp } },
         @{ Key = 'S'; Group = 'Streams';  Label = $c.TileAutoCast;   Action = { Show-SubMenu-scrcpyTracking } },
         @{ Key = 'P'; Group = 'Streams';  Label = $c.TileProfiles;   Aliases = @('M'); Action = { Show-SubMenu-ScrcpyOptions } },
         @{ Key = 'R'; Group = 'Streams';  Label = $c.TileRecording;  Action = { Show-SubMenu-Recording } },
-        @{ Key = 'T'; Group = 'Streams';  Label = (Get-VoiceText -Key 'CliTile' -Fallback 'Talk'); Badge = $(if (Get-VoiceSetting -Name 'enabled') { '' } else { $c.Off }); Action = { Show-SubMenu-Voice } },
-        @{ Key = 'K'; Group = 'Site';     Label = $c.TileKiosks;     Action = { Show-SubMenu-KioskScreens } },
+        @{ Key = 'T'; Group = 'Streams';  Label = (Get-VoiceText -Key 'CliTile' -Fallback 'Talk'); Feature = 'talk'; Action = { Show-SubMenu-Voice } },
+        @{ Key = 'K'; Group = 'Site';     Label = $c.TileKiosks;     Feature = 'kiosks'; Action = { Show-SubMenu-KioskScreens } },
         @{ Key = 'W'; Group = 'Site';     Label = $c.TileWeb;        Aliases = @('B'); Badge = $(if ($global:WebServer_enabled) { '' } else { $c.Off }); Action = {
             if ($global:WebServer_enabled) {
                 Start-Process ("http://localhost:{0}/" -f $global:WebServer_port)
@@ -706,10 +706,9 @@ function Get-CockpitKeymap {
         @{ Key = 'F'; Group = 'System';   Label = $c.TileFiles;      Action = { Show-SubMenu-FilesAndFolders } },
         @{ Key = 'X'; Group = 'System';   Label = $msg.Power.Tile;   Action = { Show-SubMenu-Power } },
         @{ Key = 'L'; Group = 'System';   Label = $c.FilesLogPick; Hidden = $true; Action = { Show-SubMenu-LogFiles } },
-        @{ Key = 'Q'; Group = 'System';   Label = $c.TileQuality;    Hidden = (-not $vqa); InHelp = $vqa; Action = {
-            if ($global:VQA_Enabled -and (Get-Command Show-SubMenu-Monitoring -ErrorAction SilentlyContinue)) { Show-SubMenu-Monitoring }
-        } }
+        @{ Key = 'Q'; Group = 'System';   Label = $c.TileQuality;    Feature = 'vqa'; Action = { Show-SubMenu-Monitoring } }
     )
+    return @($keymap | Where-Object { -not $_.Feature -or (Test-FeatureEnabled -Name $_.Feature) })
 }
 
 function Get-CockpitTileGroups {
@@ -741,6 +740,7 @@ function Write-CockpitScreen {
     $State.Width = $w
     $State.Top   = 0
     try { $State.Top = [Console]::CursorTop } catch { }
+    $State.Features = @((Get-FeatureStates).Values) -join ','
     $State.DbDown = [bool]$script:CockpitDbDown   # before drawing: a change while drawing redraws too
     $State.Lines = Write-CockpitDynamic -Width $w
     [void](Write-UiTiles -Groups (Get-CockpitTileGroups -Keymap $Keymap) -Width $w -MaxTileWidth 22)
@@ -805,6 +805,8 @@ function Read-CockpitInput {
                     }
                 }
                 $nextIdle = $now.AddMilliseconds(1000)
+                # A feature turned on or off (web page): its tile appears or goes away.
+                if ($State.Features -and $buf.Length -eq 0 -and (@((Get-FeatureStates).Values) -join ',') -ne $State.Features) { return @{ Kind = 'Redraw'; Value = $null } }
             }
             if ($buf.Length -eq 0 -and $now -ge $nextRefresh) {
                 $ok = $false
@@ -922,7 +924,7 @@ function Get-HeadsetPanelKeymap {
     # The single-key actions of Show-HeadsetPanel: @(@{ Key; Group; Label }). Read by the
     # panel itself and by the help screen.
     $c = $msg.Console
-    return @(
+    $keymap = @(
         @{ Key = '1'; Group = 'Capture'; Label = $c.PanelAutoCast },
         @{ Key = '2'; Group = 'Capture'; Label = $c.PanelStart },
         @{ Key = '3'; Group = 'Capture'; Label = $c.PanelKill },
@@ -932,7 +934,7 @@ function Get-HeadsetPanelKeymap {
         @{ Key = '8'; Group = 'Setup';   Label = $c.PanelRefreshRate },
         @{ Key = '9'; Group = 'Setup';   Label = $c.PanelPushWifi },
         @{ Key = 'S'; Group = 'Setup';   Label = $c.PanelSession },
-        @{ Key = '7'; Group = 'Device';  Label = $c.PanelLaunchApp },
+        @{ Key = '7'; Group = 'Device';  Label = $c.PanelLaunchApp; Feature = 'apps' },
         @{ Key = 'G'; Group = 'Device';  Label = $c.PanelFrame },
         @{ Key = 'P'; Group = 'Device';  Label = $c.PanelSnapshot },
         @{ Key = 'E'; Group = 'Device';  Label = $c.PanelEdit },
@@ -944,6 +946,7 @@ function Get-HeadsetPanelKeymap {
         @{ Key = 'R'; Group = 'Device';  Label = $c.PanelReboot },
         @{ Key = 'X'; Group = 'Device';  Label = $c.PanelRemove }
     )
+    return @($keymap | Where-Object { -not $_.Feature -or (Test-FeatureEnabled -Name $_.Feature) })
 }
 
 function Write-HeadsetPanelCard {
@@ -1118,7 +1121,7 @@ function Show-HeadsetPanel {
             '4' { Invoke-CockpitHeadsetCommand -Headset $row -Action 'r' }
             '5' { Show-SubMenu-ScrcpyOptions -HeadsetID $id }
             '6' { Show-SubMenu-EyeMerge -Headset $row }
-            '7' { Show-SubMenu-LaunchApp -Headset $row }
+            '7' { if (Test-FeatureEnabled -Name apps) { Show-SubMenu-LaunchApp -Headset $row } }
             '8' { Show-SubMenu-HeadsetRefreshRate -Headset $row }
             '9' { Show-SubMenu-PushHeadsetWifi -Headset $row }
             'S' { Show-SubMenu-HeadsetSessionSettings -Headset $row }
@@ -1400,7 +1403,7 @@ function Show-MainMenu {
         while ($true) {
             if ($redraw) { Write-CockpitScreen -State $state -Keymap $keymap; $redraw = $false }
             $in = Read-CockpitInput -State $state
-            if ($in.Kind -eq 'Redraw') { $redraw = $true; continue }
+            if ($in.Kind -eq 'Redraw') { $keymap = @(Get-CockpitKeymap); $redraw = $true; continue }
             if ($in.Kind -eq 'Key') {
                 if ($in.Value -eq 'F1') { Show-ConsoleHelp; $redraw = $true; continue }
                 if ($in.Value -eq 'F5') { $reload = $true; break }
@@ -1509,12 +1512,12 @@ function Show-SubMenu-AddHeadset {
             @{ Key = '2'; Label = $c.HsAddManual },
             @{ Key = '3'; Label = $c.HsEdit },
             @{ Key = '4'; Label = $c.HsRemove },
-            @{ Key = '5'; Label = $c.HsLaunchApp },
+            $(if (Test-FeatureEnabled -Name apps) { @{ Key = '5'; Label = $c.HsLaunchApp } }),
             @{ Separator = $true; Label = 'USB' },
             @{ Key = '6'; Label = $c.HsWifiAdb },
             @{ Key = '7'; Label = $c.HsSerial },
             @{ Key = 'C'; Label = $c.HsCompanion }
-        )
+        ) | Where-Object { $_ }
         # ADB Auto Enable is replaced by the Companion (ADR-0054): listed only when offered in the config.
         if ($global:ADBAutoEnableOffered) { $items += @{ Key = '9'; Label = $c.HsAutoEnable } }
         if ($pendingDiscovered.Count -gt 0) {
@@ -1527,6 +1530,7 @@ function Show-SubMenu-AddHeadset {
         if ($userInput -in @('0', 'ESC')) { return }
         if ($userInput -notin @('1', '2', '3', '4', '5', '6', '7', '8', '9', 'C')) { continue }
         if ($userInput -eq '9' -and -not $global:ADBAutoEnableOffered) { continue }
+        if ($userInput -eq '5' -and -not (Test-FeatureEnabled -Name apps)) { continue }
         Write-Host ''
         Invoke-HeadsetsMenuChoice -Choice $userInput
         if ($userInput -in @('1', '6', '7', '9', 'C')) { Wait-UiKey }
@@ -3101,21 +3105,29 @@ function Show-SubMenu-Power {
     $p = $msg.Power
     do {
         $hsCount = @(Get-KnownHeadsets).Count
-        $kCount  = @(Get-KnownKiosks).Count
+        $kioskOn = Test-FeatureEnabled -Name kiosks
+        $kCount  = @(if ($kioskOn) { Get-KnownKiosks }).Count
         $items = @(
-            @{ Separator = $true; Label = ($p.Counts -f $hsCount, $kCount) },
+            @{ Separator = $true; Label = $(if ($kioskOn) { $p.Counts -f $hsCount, $kCount } else { $p.CountsNoKiosk -f $hsCount }) },
             @{ Key = '1'; Label = $p.RestartHeadsets },
-            @{ Key = '2'; Label = $p.ShutdownHeadsets },
-            @{ Key = '3'; Label = $p.RestartKiosks },
-            @{ Key = '4'; Label = $p.ShutdownKiosks },
-            @{ Key = '5'; Label = $p.RestartDevices },
-            @{ Key = '6'; Label = $p.ShutdownDevices },
+            @{ Key = '2'; Label = $p.ShutdownHeadsets }
+        )
+        if ($kioskOn) {
+            $items += @(
+                @{ Key = '3'; Label = $p.RestartKiosks },
+                @{ Key = '4'; Label = $p.ShutdownKiosks },
+                @{ Key = '5'; Label = $p.RestartDevices },
+                @{ Key = '6'; Label = $p.ShutdownDevices }
+            )
+        }
+        $items += @(
             @{ Separator = $true },
-            @{ Key = '7'; Label = $p.ShutdownEverything; Color = 'Red' }
+            @{ Key = '7'; Label = $(if ($kioskOn) { $p.ShutdownEverything } else { $p.ShutdownEverythingNoKiosk }); Color = 'Red' }
         )
         Write-UiMenu -Title $p.Title -Subtitle 'VRHM > Power' -Items $items -Footer $msg.Console.Back -Bg 'DarkRed'
         $choice = Read-UiKey
         if ($choice -eq 'ESC') { $choice = '0' }
+        if (-not $kioskOn -and $choice -in @('3', '4', '5', '6')) { continue }
         $plan = switch ($choice) {
             '1' { @{ Action = 'restart';  Headsets = 'all'; Kiosks = @() } }
             '2' { @{ Action = 'shutdown'; Headsets = 'all'; Kiosks = @() } }
@@ -3131,7 +3143,7 @@ function Show-SubMenu-Power {
         Write-Host ''
         if ($plan.Host) {
             Write-Host $msg.HostShutdownConfirm -ForegroundColor Red
-            if (([string](Read-Host $p.ConfirmEverything)).Trim().ToUpper() -ne 'YES') { continue }
+            if (([string](Read-Host $(if ($kioskOn) { $p.ConfirmEverything } else { $p.ConfirmEverythingNoKiosk }))).Trim().ToUpper() -ne 'YES') { continue }
         } else {
             $ans = ([string](Read-Host ($p.Confirm -f $label))).Trim().ToUpper()
             if ($ans -ne 'Y' -and $ans -ne 'O') { continue }
@@ -3975,9 +3987,10 @@ function Show-SubMenu-Config {
             @{ Key = 'A'; Label = $c.CfgAdbWifi;   Value = $adbPref },
             @{ Key = 'U'; Label = $msg.Update.MenuOption },
             @{ Key = 'V'; Label = $c.CfgCapture;   Value = (Get-CaptureModeLabel) },
-            @{ Key = 'S'; Label = $c.CfgShortcuts }
+            @{ Key = 'S'; Label = $c.CfgShortcuts },
+            @{ Key = 'F'; Label = $msg.Features.Menu }
         )
-        if ($global:VQA_Enabled) { $items += @{ Key = 'Q'; Label = $c.CfgQuality } }
+        if (Test-FeatureEnabled -Name vqa) { $items += @{ Key = 'Q'; Label = $c.CfgQuality } }
         Write-UiMenu -Title $c.ConfigTitle -Subtitle 'VRHM > Config' -Items $items -Footer $c.Back -Bg 'DarkBlue'
         $choice = Read-UiKey
         if ($choice -eq 'ESC') { $choice = '0' }
@@ -3987,13 +4000,43 @@ function Show-SubMenu-Config {
             'A' { Show-SubMenu-AdbWifiModes }
             'U' { Show-SubMenu-AppUpdate }
             'S' { Show-SubMenu-Shortcuts }
+            'F' { Show-SubMenu-Features }
             'Q' {
-                if ($global:VQA_Enabled -and (Get-Command Show-SubMenu-Monitoring -ErrorAction SilentlyContinue)) {
-                    Show-SubMenu-Monitoring
-                }
+                if (Test-FeatureEnabled -Name vqa) { Show-SubMenu-Monitoring }
             }
             '0' { return }
         }
+    } while ($true)
+}
+
+
+function Show-SubMenu-Features {
+    <#
+    .SYNOPSIS
+    Turns whole features on or off (kiosk screens, Talk, video quality automation, applications):
+    the console twin of the "Enabled" switches of vrhm_config.html. Applied without a restart.
+    .EXAMPLE
+    Show-SubMenu-Features
+    #>
+    $f = $msg.Features
+    $note = $null
+    $names = [ordered]@{ '1' = 'kiosks'; '2' = 'talk'; '3' = 'vqa'; '4' = 'apps' }
+    do {
+        $items = @(foreach ($k in $names.Keys) {
+            $on = Test-FeatureEnabled -Name $names[$k]
+            @{ Key = $k; Label = $f[$names[$k]]; Value = $(if ($on) { $f.On } else { $f.Off }); ValueColor = $(if ($on) { 'Green' } else { 'DarkGray' }) }
+        })
+        Write-UiMenu -Title $f.Title -Subtitle 'VRHM > Config > Features' -Items $items -Footer $msg.Console.Back -Bg 'DarkBlue'
+        Write-Host ''
+        Write-Host ('  ' + $f.Hint) -ForegroundColor DarkGray
+        if ($note) { Write-Host ''; Write-UiMessage -Text $note.Text -Kind $note.Kind; $note = $null }
+        $choice = Read-UiKey
+        if ($choice -in @('0', 'ESC')) { return }
+        if (-not $names.Contains([string]$choice)) { continue }
+        $name = $names[[string]$choice]
+        $on = Test-FeatureEnabled -Name $name
+        $r = Set-FeatureEnabled -Name $name -Enabled (-not $on)
+        $note = if ($r.Ok) { @{ Text = ($(if ($on) { $f.TurnedOff } else { $f.TurnedOn }) -f $f[$name]); Kind = 'ok' } } else { @{ Text = ($f.Failed -f $r.Error); Kind = 'err' } }
     } while ($true)
 }
 
@@ -5434,10 +5477,7 @@ function Open-File {
 }
 
 
-# [Q] Quality Monitoring sub-menu. Gated by $global:VQA_Enabled in Show-MainMenu;
-# the VQA-specific commands it calls (Set-VqaAutoApply, Invoke-VqaApply, etc.)
-# only exist when modules/video_quality_automation.ps1 is loaded, which itself
-# only happens when VQA is enabled.
+# [Q] Quality Monitoring sub-menu. Gated by $global:VQA_Enabled in Show-MainMenu.
 function Show-SubMenu-Monitoring {
     do {
         Clear-Host

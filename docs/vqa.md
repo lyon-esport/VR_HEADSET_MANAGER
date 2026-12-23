@@ -47,7 +47,7 @@ Section `VideoQualityAutomation` of [config.json](configuration.md):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Master switch (also controls the panel on the Monitoring page) |
+| `enabled` | `true` | Master switch (also controls the panel on the Monitoring page), applied without a restart |
 | `auto_apply_profiles` / `auto_apply_headsets` / `auto_apply_mediamtx` | `false` | Per-section automatic apply |
 | `cpu_max_threshold_percent` / `gpu_max_threshold_percent` | `80` | Load at which a "down" recommendation is produced |
 | `cpu_mitigation_threshold_percent` / `gpu_mitigation_threshold_percent` | `60` | Load under which restoring ("up") becomes possible |

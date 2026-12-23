@@ -150,35 +150,11 @@ function Get-VoiceTalkTexts {
 # Example: Get-VoiceSetting -Name 'companion_timeout_ms'   # -> 1500
 function Get-VoiceSetting {
     param([Parameter(Mandatory)][string]$Name)
-    if ($Name -eq 'enabled') { Update-VoiceEnabledFromConfig }
+    # Talk on / off may have been switched by another process.
+    if ($Name -eq 'enabled' -and (Get-Command Sync-FeatureSwitches -ErrorAction SilentlyContinue)) { Sync-FeatureSwitches }
     $g = Get-Variable -Name ("PTT_{0}" -f $Name) -Scope Global -ErrorAction SilentlyContinue
     if ($g -and $null -ne $g.Value) { return $g.Value }
     return $script:VoiceSettingDefaults[$Name]
-}
-
-# Talk on / off is switched from another process too (console Voice menu E, the web page): every process follows
-# config.json within a second instead of at its next config reload. One file stat per second at most; the file is
-# read only when its write time changed. Sets $global:PTT_enabled. Never throws. Example: Update-VoiceEnabledFromConfig
-function Update-VoiceEnabledFromConfig {
-    try {
-        $path = [string]$global:ConfigFilePath
-        if (-not $path) { return }
-        $now = [datetime]::UtcNow
-        if ($script:VoiceEnabledCheckAt -and ($now - $script:VoiceEnabledCheckAt).TotalMilliseconds -lt 1000) { return }
-        $script:VoiceEnabledCheckAt = $now
-        $fi = [System.IO.FileInfo]::new($path)
-        if (-not $fi.Exists) { return }
-        $stamp = $fi.LastWriteTimeUtc.Ticks
-        if (-not $script:VoiceEnabledStamp) { $script:VoiceEnabledStamp = $stamp; return }   # first call: the loaded value is current
-        if ($stamp -eq $script:VoiceEnabledStamp) { return }
-        $script:VoiceEnabledStamp = $stamp
-        $cfg = (Read-ConfigFileText -Path $path) | ConvertFrom-Json
-        if ($cfg.PTT -and $null -ne $cfg.PTT.enabled) {
-            $v = [bool]$cfg.PTT.enabled
-            if ($v -ne [bool]$global:PTT_enabled) { Write-Log ("Voice: Talk {0} in config.json, applied in this process" -f $(if ($v) { 'enabled' } else { 'disabled' })) -Level INFO }
-            $global:PTT_enabled = $v
-        }
-    } catch { }
 }
 
 # The PTT settings as one object (for the web config route and the Talk page).
