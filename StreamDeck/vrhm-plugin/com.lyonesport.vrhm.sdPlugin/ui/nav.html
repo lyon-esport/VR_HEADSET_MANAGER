@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+	<head lang="en">
+		<meta charset="utf-8" />
+		<title>VRHM</title>
+		<script src="sdpi-components.js"></script>
+	</head>
+	<body>
+		<sdpi-item label="Key">
+			<sdpi-select setting="key" default="blank">
+				<option value="config">Config page (gear)</option>
+				<option value="page">Next main page (hold = previous)</option>
+				<option value="back">Back (page below)</option>
+				<option value="server">VRHM server state (press = check)</option>
+				<option value="talk">Talk groups page</option>
+				<option value="plugin">Plugin version (press = reload)</option>
+				<option value="blank">Black, unassigned</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Back to">
+			<sdpi-select setting="to" default="main">
+				<option value="main">Main page</option>
+				<option value="config">Config page</option>
+				<option value="groups">Talk groups page</option>
+				<option value="talk">Call page</option>
+				<option value="headset">Headset page</option>
+				<option value="levels">Page the levels were opened from</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="VRHM server">
+			<sdpi-textfield setting="serverUrl" global placeholder="http://localhost:8080"></sdpi-textfield>
+		</sdpi-item>
+	</body>
+</html>

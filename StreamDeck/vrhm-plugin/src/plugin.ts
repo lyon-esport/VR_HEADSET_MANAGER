@@ -7,6 +7,7 @@
 import streamDeck from "@elgato/streamdeck";
 import { getServerUrl, setServerUrl } from "./api";
 import { CommandAction } from "./actions/command";
+import { NavAction } from "./actions/nav";
 import { HeadsetStatusAction } from "./actions/headset-status";
 import { PttAction } from "./actions/ptt";
 import { SoundAction } from "./actions/sound";
@@ -16,7 +17,8 @@ import { TimerAction } from "./actions/timer";
 import { ViewSlotAction } from "./actions/views";
 import { store } from "./store";
 
-type GlobalSettings = { serverUrl?: string };
+/** mainPage / selectedId: the deck opens where it was left (saved by store.onNavChange). */
+type GlobalSettings = { serverUrl?: string; mainPage?: number; selectedId?: number };
 
 streamDeck.logger.setLevel("info");
 
@@ -29,6 +31,7 @@ streamDeck.actions.registerAction(new ViewSlotAction());
 streamDeck.actions.registerAction(new SettingAction());
 streamDeck.actions.registerAction(new PttAction());
 streamDeck.actions.registerAction(new SoundAction());
+streamDeck.actions.registerAction(new NavAction());
 
 streamDeck.settings.onDidReceiveGlobalSettings<GlobalSettings>((ev) => {
 	setServerUrl(ev.settings.serverUrl);
@@ -66,7 +69,25 @@ streamDeck.system.onDidReceiveDeepLink(async (ev) => {
 	streamDeck.logger.info(`VRHM server set by deep link: ${getServerUrl()}`);
 });
 
+// Page and selected headset saved a moment after they change, merged with the other global settings
+// (serverUrl): a write must never drop the server address.
+let navSave: NodeJS.Timeout | undefined;
+store.onNavChange = () => {
+	if (navSave) clearTimeout(navSave);
+	navSave = setTimeout(async () => {
+		try {
+			const cur = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
+			if (cur.mainPage === store.mainPage && cur.selectedId === store.selectedId) return;
+			await streamDeck.settings.setGlobalSettings<GlobalSettings>({ ...cur, mainPage: store.mainPage, selectedId: store.selectedId });
+		} catch (e) {
+			streamDeck.logger.warn(`page save failed: ${e}`);
+		}
+	}, 1000);
+};
+
 await streamDeck.connect();
 const g = await streamDeck.settings.getGlobalSettings<GlobalSettings>();
 setServerUrl(g.serverUrl);
+if (Number.isFinite(Number(g.mainPage))) store.mainPage = Math.max(0, Math.floor(Number(g.mainPage)));
+if (Number.isFinite(Number(g.selectedId))) store.selectedId = Math.max(0, Math.floor(Number(g.selectedId)));
 store.start();

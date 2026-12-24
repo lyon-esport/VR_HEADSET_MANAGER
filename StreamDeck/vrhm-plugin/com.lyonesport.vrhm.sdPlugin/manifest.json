@@ -1,6 +1,6 @@
 {
 	"Name": "VR Headset Manager",
-	"Version": "1.1.4.6",
+	"Version": "1.2.0.0",
 	"Author": "Lyon e-Sport",
 	"Actions": [
 		{
@@ -79,10 +79,19 @@
 			"Name": "Sound manager",
 			"UUID": "com.lyonesport.vrhm.sound",
 			"Icon": "imgs/actions/sound/icon",
-			"Tooltip": "Sound manager pages: groups, all, call, mute, walkie / phone, add to group, minimum voice volume, STOP ALL. Drives the Talk page of this computer.",
+			"Tooltip": "Talk pages: groups in their app colour, call page (join, mute, members), levels (voice, mic, sound). Drives the Talk page of this computer.",
 			"PropertyInspectorPath": "ui/sound.html",
 			"Controllers": ["Keypad"],
 			"States": [{ "Image": "imgs/actions/sound/key", "ShowTitle": false }]
+		},
+		{
+			"Name": "Navigation",
+			"UUID": "com.lyonesport.vrhm.nav",
+			"Icon": "imgs/actions/nav/icon",
+			"Tooltip": "Page keys: config gear, next / previous main page (hold = back), BACK, server state, Talk groups, plugin reload.",
+			"PropertyInspectorPath": "ui/nav.html",
+			"Controllers": ["Keypad"],
+			"States": [{ "Image": "imgs/actions/nav/key", "ShowTitle": false }]
 		}
 	],
 	"Profiles": [
@@ -95,7 +104,9 @@
 		{ "Name": "profiles/vrhm-sound", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
 		{ "Name": "profiles/vrhm-groups", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
 		{ "Name": "profiles/vrhm-talk", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
-		{ "Name": "profiles/vrhm-refresh", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true }
+		{ "Name": "profiles/vrhm-refresh", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
+		{ "Name": "profiles/vrhm-config", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true },
+		{ "Name": "profiles/vrhm-levels", "DeviceType": 0, "Readonly": true, "DontAutoSwitchWhenInstalled": true }
 	],
 	"Category": "VR Headset Manager",
 	"CategoryIcon": "imgs/plugin/category-icon",

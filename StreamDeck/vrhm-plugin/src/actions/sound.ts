@@ -1,46 +1,80 @@
-// Sound manager keys. Three small pages instead of one busy one:
-//   vrhm-sound  (opened by SOUND on the headset page): target = that headset.
-//   vrhm-groups : one key per voice group ("group" key, `slot` setting); press = talk page of it.
-//   vrhm-talk   : the talk page of a group or of all headsets (store.talkTarget).
-// One action, the `key` setting picks what it does:
-//   groups / all : open the groups page / the talk page of all headsets.
-//   group        : voice group number `slot` (1-based) on the groups page; empty when none.
-//   back         : back to the Sound page (target = the selected headset again).
-//   groupAdd     : talk page of a group only: adds / removes the selected headset in that group.
-//   voiceDown / voiceUp : Sound page: minimum voice volume of every headset
-//                  (config PTT.min_voice_volume_pct).
-//   mode / join / mute : walkie-talkie <-> phone, join / leave the call of the target, mute.
-//   stopAll      : emergency stop of every talk.
-// Talk / Announce are Push to talk keys (targetType "current"); the talk page also shows the headsets
-// of the target as Push to talk keys (targetType "member", latch: one press talks to that headset
-// only, another press stops).
-// mode / join / mute go through POST /api/voice/remote-ptt to the Talk page of THIS computer
-// (store.operator), which reports back what it does (store.talkPage). Faces stay short: one word,
-// the colour gives the state; a key with nothing to do is drawn empty.
+// Talk keys. Every key that acts is a command to the VRHM Talk page open on THIS computer
+// (POST /api/voice/remote-ptt, operator found by GET /api/voice/my-operator), so the deck does exactly
+// what the page's own buttons do, and shows the page's real state (GET /api/voice/remote-ptt).
+// Pages:
+//   vrhm-groups : one key per Talk group in the app's order and colour, then ALL; press = call page.
+//   vrhm-talk   : call page of a group or of all: target, its headsets (view only), JOIN, MUTE,
+//                 TALK and ANNOUNCE (Push to talk keys, hold), LEVELS.
+//   vrhm-sound  : the same for one headset (SOUND on the headset page), ADVANCED instead of LEVELS.
+//   vrhm-levels : voice (speaker), mic and sound (headset volume) of the group, all or the headset.
+// The `key` setting picks what a key does:
+//   group (slot)  : group number `slot` of the groups page; ALL right after the last group; black past it.
+//   target        : name of the call page target, in its colour, with how many headsets are online.
+//   member (slot) : headset number `slot` of the target, green online / grey offline (view only).
+//   levels        : opens the levels page of the target (LEVELS for a group or all, ADVANCED for a headset).
+//   join / mute   : join or leave the call of the target / mute or unmute the microphone.
+//   levelDown / levelValue / levelUp (kind voice | mic | sound): one row of the levels page.
+// A press that does nothing shows why for 3 s: NO TALK PAGE, NOT IN CALL, OFFLINE, NO ANSWER, NO TARGET.
+// Former keys (STOP ALL, walkie / phone, add to group, minimum voice) are drawn black and do nothing.
 
 import { randomUUID } from "node:crypto";
 import streamDeck, { action } from "@elgato/streamdeck";
-import { get, post } from "../api";
-import { KeyCtx, PROFILES, VrhmAction, switchTo } from "../common";
+import { displayName, post } from "../api";
+import { EMPTY, KeyCtx, PROFILES, VrhmAction, switchTo } from "../common";
+import { LEVEL_MAX, effectiveLevel, groupColor, groupSlot, parseLevels, stepLevel, textOn } from "../nav-math";
 import { C, ICONS, face } from "../render";
 import { store, type TalkTarget } from "../store";
 
-type Key = "groups" | "all" | "group" | "back" | "groupAdd" | "voiceDown" | "voiceUp" | "mode" | "join" | "mute" | "stopAll";
-type Settings = { key?: Key; slot?: number | string; step?: number | string };
+type Key = "group" | "target" | "member" | "levels" | "join" | "mute" | "levelDown" | "levelValue" | "levelUp";
+type Kind = "voice" | "mic" | "sound";
+type Settings = { key?: string; slot?: number | string; kind?: Kind; step?: number | string };
 
-const KEYS: Key[] = ["groups", "all", "group", "back", "groupAdd", "voiceDown", "voiceUp", "mode", "join", "mute", "stopAll"];
-const EMPTY = face({ bg: C.server });
+const KEYS: Key[] = ["group", "target", "member", "levels", "join", "mute", "levelDown", "levelValue", "levelUp"];
+/** Grey of the ALL key and of the all target. */
+const ALL_COLOR = "#5f6368";
+/** How long a join / leave / mute waits for the Talk page to report the change. */
+const CONFIRM_MS = 3500;
 
 function sameTarget(a: { type: string; id: number } | null | undefined, b: TalkTarget): boolean {
 	if (!a) return false;
 	return a.type === b.type && (b.type === "all" || Number(a.id) === b.id);
 }
 
+function sleep(ms: number): Promise<void> {
+	return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Colour of a talk target: the group's colour in the app, grey for all, green for a headset. */
+export function targetColor(t: TalkTarget): string {
+	if (t.type === "group") return groupColor(store.voiceGroups.find((g) => g.id === t.id)?.color, C.live);
+	if (t.type === "all") return ALL_COLOR;
+	return C.ok;
+}
+
+/** "n/m online" of a target ("n online" for all). */
+function onlineText(t: TalkTarget): string {
+	const ids = store.targetIds(t);
+	const n = ids.filter((id) => store.isOnline(id)).length;
+	if (t.type === "all") return `${n} online`;
+	if (t.type === "headset") return n > 0 ? "online" : "offline";
+	return `${n}/${ids.length} online`;
+}
+
 @action({ UUID: "com.lyonesport.vrhm.sound" })
 export class SoundAction extends VrhmAction<Settings> {
-	private key(k: KeyCtx<Settings>): Key {
-		const v = k.settings.key;
-		return v && KEYS.includes(v) ? v : "join";
+	private key(k: KeyCtx<Settings>): Key | undefined {
+		const v = k.settings.key as Key | undefined;
+		return v && KEYS.includes(v) ? v : undefined;
+	}
+
+	private slot(k: KeyCtx<Settings>): number {
+		const n = Math.round(Number(k.settings.slot));
+		return Number.isFinite(n) ? n : 0;
+	}
+
+	private kind(k: KeyCtx<Settings>): Kind {
+		const v = k.settings.kind;
+		return v === "mic" || v === "sound" ? v : "voice";
 	}
 
 	private step(k: KeyCtx<Settings>): number {
@@ -48,21 +82,14 @@ export class SoundAction extends VrhmAction<Settings> {
 		return Number.isFinite(s) && s > 0 && s <= 100 ? Math.round(s) : 10;
 	}
 
-	private slotGroup(k: KeyCtx<Settings>) {
-		const n = Math.round(Number(k.settings.slot));
-		return Number.isFinite(n) && n >= 1 ? store.voiceGroups[n - 1] : undefined;
-	}
-
-	private targetGroup() {
-		const t = store.currentTarget();
-		return t.type === "group" ? store.voiceGroups.find((g) => g.id === t.id) : undefined;
-	}
-
 	protected override appeared(k: KeyCtx<Settings>): void {
 		store.watchVoice(k.action.id);
 		void store.fetchVoiceGroups().then((c) => c && store.emit("change"));
 		const key = this.key(k);
-		if (key === "voiceDown" || key === "voiceUp") void store.fetchVoiceConfig().then((c) => c && store.emit("change"));
+		if (key === "levelValue") {
+			void store.fetchVoiceLevels().then((c) => c && store.emit("change"));
+			if (this.kind(k) === "sound") for (const h of this.soundHeadsets()) void store.loadLevels(h);
+		}
 	}
 
 	protected override disappeared(id: string): void {
@@ -72,58 +99,71 @@ export class SoundAction extends VrhmAction<Settings> {
 	// ---- drawing --------------------------------------------------------------------------
 	protected draw(k: KeyCtx<Settings>): Promise<void> {
 		const key = this.key(k);
-		const busy = store.busy.has(k.action.id);
-		const dots = busy ? "..." : undefined;
+		if (!key) return this.paint(k, EMPTY);
 		if (!store.serverOnline) return this.paint(k, face({ bg: C.server, main: "OFFLINE", mainColor: C.dim }));
+		const busy = store.busy.has(k.action.id);
 		const cur = store.currentTarget();
 		const page = store.talkPage;
 		const noPage = !store.operator || !page;
 		switch (key) {
-			case "groups":
-				return this.paint(k, face({ bg: C.live, icon: ICONS.users, main: "GROUPS" }));
-			case "all":
-				return this.paint(k, face({ bg: C.live, icon: ICONS.globe, main: "ALL" }));
-			case "back":
-				return this.paint(k, face({ bg: C.idle, icon: ICONS.sound, main: "BACK" }));
 			case "group": {
-				const g = this.slotGroup(k);
-				if (!g) return this.paint(k, EMPTY);
-				const inCall = sameTarget(page?.joined, { type: "group", id: g.id });
-				return this.paint(k, face({ bg: inCall ? C.ok : C.live, icon: ICONS.users, main: g.name }));
+				const s = groupSlot(store.voiceGroups, this.slot(k));
+				if (s.kind === "none") return this.paint(k, EMPTY);
+				const t: TalkTarget = s.kind === "all" ? { type: "all", id: 0 } : { type: "group", id: s.group.id };
+				const bg = targetColor(t);
+				const fg = textOn(bg);
+				const inCall = sameTarget(page?.joined, t);
+				return this.paint(
+					k,
+					face({ bg, main: s.kind === "all" ? "ALL" : s.group.name, mainColor: fg, bottom: onlineText(t), textColor: fg, border: inCall ? "#ffffff" : undefined }),
+				);
 			}
-			case "groupAdd": {
-				const g = this.targetGroup();
-				const h = store.headsetById(store.selectedId);
-				if (!g || !h) return this.paint(k, EMPTY);
-				const member = g.headsetIds.includes(h.ID);
-				return this.paint(k, face({ bg: member ? C.ok : C.idle, icon: member ? ICONS.userMinus : ICONS.userPlus, main: `${member ? "-" : "+"} ${h.Name}`, bottom: dots }));
+			case "target": {
+				if (cur.type !== "all" && cur.id <= 0) return this.paint(k, face({ bg: C.server, main: "NO TARGET", mainColor: C.dim }));
+				const bg = targetColor(cur);
+				const fg = textOn(bg);
+				return this.paint(k, face({ bg, main: store.targetName(cur), mainColor: fg, bottom: onlineText(cur), textColor: fg }));
 			}
-			case "voiceDown":
-			case "voiceUp": {
-				const up = key === "voiceUp";
-				const v = store.minVoicePct;
-				return this.paint(k, face({ bg: C.idle, top: v === undefined ? undefined : `${v}%`, icon: up ? ICONS.volUp : ICONS.volDown, main: up ? "VOICE +" : "VOICE -", bottom: dots }));
+			case "member": {
+				const id = store.targetIds(cur)[this.slot(k) - 1] ?? 0;
+				const h = id > 0 ? store.headsetById(id) : undefined;
+				if (!h) return this.paint(k, EMPTY);
+				const on = store.isOnline(id);
+				return this.paint(k, face({ bg: on ? C.ok : C.offline, main: h.Name, mainColor: on ? C.text : C.dim, bottom: on ? "online" : "offline", textColor: on ? C.text : C.dim }));
 			}
-			case "mode": {
-				if (noPage) return this.noPage(k);
-				const phone = page!.mode === "phone";
-				return this.paint(k, face({ bg: C.starting, icon: phone ? ICONS.phone : ICONS.walkie, main: phone ? "PHONE" : "WALKIE", bottom: dots }));
+			case "levels": {
+				if (cur.type === "headset") return this.paint(k, face({ bg: C.idle, icon: ICONS.sound, main: "ADVANCED", bottom: "sound >" }));
+				return this.paint(k, face({ bg: C.idle, icon: ICONS.sound, main: "LEVELS", bottom: "voice · mic · sound >" }));
 			}
 			case "join": {
 				if (noPage) return this.noPage(k);
-				if (sameTarget(page!.joined, cur)) return this.paint(k, face({ bg: C.ok, icon: ICONS.phone, main: "IN CALL", bottom: dots }));
+				if (sameTarget(page!.joined, cur)) return this.paint(k, face({ bg: C.ok, icon: ICONS.phone, main: busy ? "..." : "IN CALL", bottom: "press = leave" }));
 				// amber: already in another call, a press switches to this one
-				return this.paint(k, face({ bg: page!.joined ? C.warn : C.idle, icon: ICONS.phone, main: "CALL", bottom: dots }));
+				if (page!.joined) return this.paint(k, face({ bg: C.warn, icon: ICONS.phone, main: busy ? "..." : "JOIN", bottom: "switch call" }));
+				return this.paint(k, face({ bg: C.idle, icon: ICONS.phone, main: busy ? "..." : "JOIN", bottom: cur.type === "headset" ? "call" : "group call" }));
 			}
 			case "mute": {
 				if (noPage) return this.noPage(k);
-				if (!page!.joined) return this.paint(k, face({ bg: C.server, icon: ICONS.mic, main: "MUTE", mainColor: C.dim }));
-				if (page!.muted) return this.paint(k, face({ bg: C.warn, icon: ICONS.micOff, main: "MUTED", bottom: dots }));
-				return this.paint(k, face({ bg: C.idle, icon: ICONS.mic, main: "MUTE", bottom: dots }));
+				if (!page!.joined) return this.paint(k, face({ bg: C.server, icon: ICONS.mic, main: "MUTE", mainColor: C.dim, bottom: "no call", textColor: C.dim }));
+				if (page!.muted) return this.paint(k, face({ bg: C.rec, icon: ICONS.micOff, main: busy ? "..." : "MUTED", bottom: "press = unmute" }));
+				return this.paint(k, face({ bg: C.idle, icon: ICONS.mic, main: busy ? "..." : "MUTE", bottom: "mic on" }));
 			}
-			case "stopAll": {
-				const talking = (store.voice?.operators.length ?? 0) > 0;
-				return this.paint(k, face({ bg: C.danger, icon: ICONS.alert, main: "STOP ALL", border: talking ? "#ffffff" : undefined, bottom: dots }));
+			case "levelDown":
+			case "levelUp": {
+				const up = key === "levelUp";
+				const kind = this.kind(k);
+				const icon = kind === "mic" ? ICONS.mic : up ? ICONS.volUp : ICONS.volDown;
+				const word = kind === "voice" ? "VOICE" : kind === "mic" ? "MIC" : "SOUND";
+				return this.paint(k, face({ bg: C.idle, icon, main: `${word} ${up ? "+" : "-"}`, bottom: busy ? "..." : `${up ? "+" : "-"}${this.step(k)}` }));
+			}
+			case "levelValue": {
+				const t = store.levelsTarget;
+				const kind = this.kind(k);
+				const v = this.levelOf(t, kind);
+				const bg = targetColor(t);
+				const fg = textOn(bg);
+				const word = kind === "voice" ? "VOICE" : kind === "mic" ? "MIC" : "SOUND";
+				return this.paint(k, face({ bg, top: word, main: v === undefined ? "--" : `${v}%`, mainColor: fg, bottom: store.targetName(t), textColor: fg }));
 			}
 		}
 		return Promise.resolve();
@@ -133,101 +173,170 @@ export class SoundAction extends VrhmAction<Settings> {
 		return this.paint(k, face({ bg: C.server, icon: ICONS.alert, main: "NO TALK PAGE", mainColor: C.dim }));
 	}
 
+	// ---- levels ---------------------------------------------------------------------------
+	/** Headsets whose volume the SOUND row shows and changes. */
+	private soundHeadsets() {
+		return store
+			.targetIds(store.levelsTarget)
+			.map((id) => store.headsetById(id))
+			.filter((h): h is NonNullable<typeof h> => !!h);
+	}
+
+	/** Value shown on a levels row: voice / mic as the server applies it; sound = headset volume (average of a group). */
+	private levelOf(t: TalkTarget, kind: Kind): number | undefined {
+		if (kind !== "sound") {
+			const lv = store.voiceLevels;
+			if (!lv) return undefined;
+			return effectiveLevel(lv, kind === "voice" ? "speaker" : "mic", t, t.type === "headset" ? store.groupOf(t.id) : 0);
+		}
+		const vals = this.soundHeadsets()
+			.map((h) => store.levels.get(h.ID)?.soundLevel)
+			.filter((v): v is number => v !== undefined);
+		if (vals.length === 0) return undefined;
+		return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+	}
+
+	private async changeVoice(t: TalkTarget, kind: "speaker" | "mic", delta: number): Promise<string> {
+		if (!store.voiceLevels) await store.fetchVoiceLevels();
+		const lv = store.voiceLevels;
+		if (!lv) return "NO ANSWER";
+		const cur = effectiveLevel(lv, kind, t, t.type === "headset" ? store.groupOf(t.id) : 0);
+		const next = stepLevel(cur, delta, LEVEL_MAX[kind]);
+		if (next === cur) return "";
+		const body: any = { kind, value: next, headsetId: t.type === "headset" ? t.id : 0 };
+		if (t.type === "group") body.groupId = t.id;
+		const r = await post<any>("/api/voice/levels", body, 15000);
+		const parsed = parseLevels(r.data);
+		if (parsed) store.voiceLevels = parsed;
+		store.emit("change");
+		if (!r.ok) {
+			streamDeck.logger.warn(`${kind} level save failed: ${r.error}`);
+			return r.status === 403 ? "NOT ALLOWED" : "NO ANSWER";
+		}
+		return "";
+	}
+
+	private async changeSound(delta: number): Promise<string> {
+		const hs = this.soundHeadsets();
+		if (hs.length === 0) return "NO TARGET";
+		const results = await Promise.all(
+			hs.map(async (h) => {
+				const lv = await store.loadLevels(h);
+				const cur = lv?.soundLevel;
+				if (cur === undefined) return store.isOnline(h.ID) ? false : true; // an offline headset is skipped
+				const next = stepLevel(cur, delta, 100);
+				if (next === cur) return true;
+				const r = await post("/api/headset-settings/apply", { name: displayName(h.Name), settings: { soundLevel: next } }, 30000);
+				if (r.ok) {
+					const now = store.levels.get(h.ID) ?? { at: Date.now() };
+					now.soundLevel = next;
+					store.levels.set(h.ID, now);
+				} else streamDeck.logger.warn(`sound level of ${h.Name} failed: ${r.error}`);
+				return r.ok;
+			}),
+		);
+		store.emit("change");
+		return results.every(Boolean) ? "" : "NO ANSWER";
+	}
+
 	// ---- presses --------------------------------------------------------------------------
 	protected async press(k: KeyCtx<Settings>): Promise<void> {
 		const key = this.key(k);
+		if (!key || key === "member" || key === "levelValue") return;
+		if (!store.serverOnline) return this.fail(k, "OFFLINE");
 		const cur = store.currentTarget();
 		const page = store.talkPage;
 		switch (key) {
-			case "groups":
-				void store.fetchVoiceGroups().then((c) => c && store.emit("change"));
-				return switchTo(k.action, PROFILES.groups);
-			case "all":
-				store.talkTarget = { type: "all", id: 0 };
-				store.emit("change");
-				return switchTo(k.action, PROFILES.talk);
 			case "group": {
-				const g = this.slotGroup(k);
-				if (!g) return;
-				store.talkTarget = { type: "group", id: g.id };
+				const s = groupSlot(store.voiceGroups, this.slot(k));
+				if (s.kind === "none") return;
+				store.talkTarget = s.kind === "all" ? { type: "all", id: 0 } : { type: "group", id: s.group.id };
 				store.emit("change");
 				return switchTo(k.action, PROFILES.talk);
 			}
-			case "back":
-				store.talkTarget = { type: "headset", id: store.selectedId };
+			case "target":
+				void store.fetchVoiceGroups().then((c) => c && store.emit("change"));
+				store.refreshTalkSoon();
+				return;
+			case "levels":
+				if (cur.type !== "all" && cur.id <= 0) return this.fail(k, "NO TARGET");
+				store.levelsTarget = cur;
+				store.levelsReturn = cur.type === "headset" ? PROFILES.sound : PROFILES.talk;
 				store.emit("change");
-				return switchTo(k.action, PROFILES.sound);
-			case "groupAdd": {
-				const g = this.targetGroup();
-				const h = store.headsetById(store.selectedId);
-				if (!g || !h) return;
-				const member = g.headsetIds.includes(h.ID);
-				await this.busyRun(k, async () => {
-					const r = await post("/api/voice/groups/member", { groupId: g.id, headsetId: h.ID, action: member ? "remove" : "add" }, 8000);
-					if (!r.ok) streamDeck.logger.warn(`group member ${member ? "remove" : "add"} failed: ${r.error}`);
-					await store.fetchVoiceGroups();
-					return r.ok;
-				});
-				return;
-			}
-			case "voiceDown":
-			case "voiceUp":
-				await this.busyRun(k, () => this.setMinVoice(key === "voiceUp" ? this.step(k) : -this.step(k)));
-				return;
-			case "mode":
-				if (!store.operator || !page) return k.action.showAlert();
-				await this.busyRun(k, () => this.remote(page.mode === "phone" ? "walkie" : "phone"));
-				return;
+				void store.fetchVoiceLevels().then((c) => c && store.emit("change"));
+				return switchTo(k.action, PROFILES.levels);
 			case "join": {
-				if (!store.operator || !page) return k.action.showAlert();
-				if (cur.type !== "all" && cur.id <= 0) return k.action.showAlert();
+				if (!store.operator || !page) return this.fail(k, "NO TALK PAGE");
+				if (cur.type !== "all" && cur.id <= 0) return this.fail(k, "NO TARGET");
 				const leave = sameTarget(page.joined, cur);
-				await this.busyRun(k, () => (leave ? this.remote("leave") : this.remote("join", cur)));
+				await this.command(k, leave ? "leave" : "join", leave ? undefined : cur, () =>
+					leave ? !sameTarget(store.talkPage?.joined, cur) : sameTarget(store.talkPage?.joined, cur),
+				);
 				return;
 			}
-			case "mute":
-				if (!store.operator || !page || !page.joined) return k.action.showAlert();
-				await this.busyRun(k, () => this.remote(page.muted ? "unmute" : "mute"));
+			case "mute": {
+				if (!store.operator || !page) return this.fail(k, "NO TALK PAGE");
+				if (!page.joined) return this.fail(k, "NOT IN CALL");
+				const want = !page.muted;
+				await this.command(k, want ? "mute" : "unmute", undefined, () => store.talkPage?.muted === want);
 				return;
-			case "stopAll":
-				await this.busyRun(k, async () => {
-					const r = await post("/api/voice/stop-all", {}, 15000);
-					void store.fetchVoiceState().then(() => store.emit("change"));
-					return r.ok;
-				});
+			}
+			case "levelDown":
+			case "levelUp": {
+				if (store.busy.has(k.action.id)) return;
+				const delta = (key === "levelUp" ? 1 : -1) * this.step(k);
+				const kind = this.kind(k);
+				store.busy.add(k.action.id);
+				void this.safeDraw(k);
+				let err = "";
+				try {
+					err = kind === "sound" ? await this.changeSound(delta) : await this.changeVoice(store.levelsTarget, kind === "voice" ? "speaker" : "mic", delta);
+				} finally {
+					store.busy.delete(k.action.id);
+				}
+				if (err) this.fail(k, err);
+				else void this.safeDraw(k);
 				return;
+			}
 		}
-	}
-
-	/** One-shot command for the Talk page of this computer. */
-	private async remote(act: "join" | "leave" | "mute" | "unmute" | "phone" | "walkie", target?: TalkTarget): Promise<boolean> {
-		const body: any = { operator: store.operator, action: act, holdId: randomUUID() };
-		if (target) body.target = { type: target.type, id: target.type === "all" ? 0 : target.id };
-		const r = await post("/api/voice/remote-ptt", body, 4000);
-		if (!r.ok) streamDeck.logger.warn(`remote ${act} failed: ${r.error}`);
-		store.refreshTalkSoon();
-		return r.ok;
 	}
 
 	/**
-	 * Changes the headset speaker level of every headset (PTT.headset_speaker_pct, was min_voice_volume_pct)
-	 * through POST /api/voice/levels, which writes that one key only: a whole-config save could overwrite an edit
-	 * made meanwhile on the configuration page.
+	 * Sends one command to the Talk page of this computer, then waits until the page reports it done
+	 * (`done` true). NO ANSWER when the server refuses it or the page never confirms.
 	 */
-	private async setMinVoice(delta: number): Promise<boolean> {
-		const l = await get<any>("/api/voice/levels", 8000);
-		const cur = Number(l.ok && l.data && l.data.speaker !== undefined ? l.data.speaker : (store.minVoicePct ?? 50));
-		const base = Number.isFinite(cur) ? cur : 50;
-		const next = Math.max(0, Math.min(100, base + delta));
-		if (next === base) return true;
-		const r = await post("/api/voice/levels", { headsetId: 0, kind: "speaker", value: next }, 15000);
-		if (!r.ok) {
-			streamDeck.logger.warn(`speaker level save failed: ${r.error}`);
-			return false;
+	private async command(k: KeyCtx<Settings>, act: "join" | "leave" | "mute" | "unmute", target: TalkTarget | undefined, done: () => boolean): Promise<void> {
+		if (store.busy.has(k.action.id)) return;
+		store.busy.add(k.action.id);
+		void this.safeDraw(k);
+		let ok = false;
+		let why = "";
+		try {
+			const body: any = { operator: store.operator, action: act, holdId: randomUUID() };
+			if (target) body.target = { type: target.type, id: target.type === "all" ? 0 : target.id };
+			const r = await post("/api/voice/remote-ptt", body, 4000);
+			if (!r.ok) why = `remote ${act}: ${r.error}`;
+			else {
+				const started = Date.now();
+				await sleep(500);
+				for (;;) {
+					await store.fetchTalkPage();
+					if (done()) {
+						ok = true;
+						break;
+					}
+					if (Date.now() - started >= CONFIRM_MS) {
+						why = `Talk page did not confirm ${act}`;
+						break;
+					}
+					await sleep(500);
+				}
+			}
+		} finally {
+			store.busy.delete(k.action.id);
+			store.emit("change");
 		}
-		store.minVoicePct = next;
-		store.emit("change");
-		setTimeout(() => void store.fetchVoiceConfig().then((ch) => ch && store.emit("change")), 1500);
-		return true;
+		if (ok) await k.action.showOk();
+		else this.fail(k, "NO ANSWER", why);
 	}
 }

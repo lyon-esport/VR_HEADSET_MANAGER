@@ -4,7 +4,7 @@
 
 import { action } from "@elgato/streamdeck";
 import { get, peekDataUri } from "../api";
-import { KeyCtx, PROFILES, VrhmAction, switchTo } from "../common";
+import { EMPTY, KeyCtx, PROFILES, VrhmAction, isPageTarget, switchTo } from "../common";
 import { C, batteryText, face, headsetLook } from "../render";
 import { type HeadsetStatus, store } from "../store";
 
@@ -82,7 +82,7 @@ export class HeadsetStatusAction extends VrhmAction<Settings> {
 	protected draw(k: KeyCtx<Settings>): Promise<void> {
 		if (!store.serverOnline) return this.paint(k, face({ bg: C.server, top: "VRHM", main: "OFFLINE", mainColor: C.dim }));
 		const h = store.resolveTarget(k.settings.target, this.fallbackSlot(k));
-		if (!h) return this.paint(k, face({ bg: C.server, main: "-", mainColor: C.dim }));
+		if (!h) return this.paint(k, isPageTarget(k.settings.target) ? EMPTY : face({ bg: C.server, main: "-", mainColor: C.dim }));
 		const st = store.status.get(h.ID);
 		const look = headsetLook(st);
 		refreshLowLevel();
@@ -113,11 +113,10 @@ export class HeadsetStatusAction extends VrhmAction<Settings> {
 	protected async press(k: KeyCtx<Settings>): Promise<void> {
 		const h = store.resolveTarget(k.settings.target, this.fallbackSlot(k));
 		if (!h) {
-			await k.action.showAlert();
+			if (!isPageTarget(k.settings.target)) await k.action.showAlert();
 			return;
 		}
-		store.selectedId = h.ID;
-		store.emit("change");
+		store.select(h.ID);
 		if ((k.settings.onPress ?? "config") === "config") {
 			await switchTo(k.action, PROFILES.headset);
 		}

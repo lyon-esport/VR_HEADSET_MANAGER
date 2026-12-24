@@ -25,14 +25,20 @@ By hand:
 
 ## Main page (15-key Stream Deck)
 
-One column per headset. Column 1 = first headset of the VRHM list, column 2 = the second, and so
-on (the list order of the web pages).
+Four headset columns, then a navigation column. Column 1 = first headset of the VRHM list, column 2 =
+the second, and so on (the list order of the web pages). A column with no headset is black.
 
-| Row | Key | Press |
+| | Columns 1 to 4 (one headset each) | Column 5 |
 |---|---|---|
-| 1 | Headset status: name, state, battery | Opens the headset page |
-| 2 | Recording state (can be changed, see below) | **Press**: snapshot of the stream. **Hold**: recording on / off |
-| 3 | Timer of the headset | Start / pause / resume. **Hold**: stop and reset |
+| Row 1 | Headset status: name, state, battery. Press = headset page | **Config** (gear): opens the config page |
+| Row 2 | Recording state (can be changed, see below). **Press**: snapshot of the stream. **Hold**: recording on / off | Black, unassigned |
+| Row 3 | Timer of the headset. Start / pause / resume. **Hold**: stop and reset | **Page** `1/2`: press = next 4 headsets, **hold** = previous page (from page 1 to the last). Black with 4 headsets or fewer |
+
+The deck reopens on the page and headset it was left on (plugin global settings).
+
+**Config page** (gear): *Back* | *Server* (green ONLINE with the VRHM version, red OFFLINE; press =
+check again) | *Talk* (opens the Talk groups page) | black | *Plugin* (plugin version; press = reload:
+polls restarted, Talk page found again).
 
 Status colours: grey = off, amber = answers ping but no ADB, green = ready, blue = live (capture
 running), purple = capture starting. A red frame and dot = recording. While live, the key shows
@@ -108,48 +114,62 @@ Feedback: after a key down the plugin checks `GET /api/voice/state`; when this o
 Lease and safety: every key press is a *lease* with its own id. While the key is held the plugin sends a heartbeat every 1.5 s and the Talk page drops the talk about 5 s after the last one, so a lost key release, a plugin crash or an unplugged deck ends the talk within seconds (not after the 10 min maximum). The key release carries the id of its own press: another key, a settings change in the inspector or a key that leaves the screen cannot stop or hijack a different talk (a key that leaves the screen while held releases its talk). The release is retried in the background for up to 30 s. The Talk page also releases at the PTT maximum duration (10 min) or when it cannot reach the server for 7 s.
 
 Two Talk pages open with the same operator name: only the oldest answers the deck and the other shows a warning. The operator name field of the Talk page is locked while a talk is active.
-## Sound manager pages
+## Talk pages
 
-Action `com.lyonesport.vrhm.sound`, three small pages (profiles *VRHM Sound*, *VRHM Groups*, *VRHM Talk*).
-Keys show one word; the colour gives the state (green = in the call, amber = muted or in another
-call, dark = nothing to do). Calls, mute and mode drive the Talk page open on this PC. Talk, Announce,
-Call and Mute are on the bottom row so a finger slipping off a held key leaves the deck instead of
+Action `com.lyonesport.vrhm.sound` (profiles *VRHM Groups*, *VRHM Talk*, *VRHM Sound*, *VRHM Levels*).
+Every key that acts is a command to the **Talk page open on this PC** (`POST /api/voice/remote-ptt`:
+join / leave / mute / unmute, talk and announce leases), so the deck does exactly what the page's own
+buttons do, and the keys show what the page reports (`GET /api/voice/remote-ptt?operator=`). Join, Mute,
+Talk and Announce are on the bottom row so a finger slipping off a held key leaves the deck instead of
 pressing another key.
+
+**Groups** (config page > *Talk*): *Back*, then one key per Talk group in the app's order and **colour**
+(name and `n/m online`; white frame = in that call), then **ALL** (grey, `n online`). A press opens the
+call page of that group (or of all headsets).
+
+**Call page** (a group or all):
+
+| | | | | |
+|---|---|---|---|---|
+| Back | Target (name, colour, online) | | | Levels |
+| Headset 1 | Headset 2 | Headset 3 | Headset 4 | Headset 5 |
+| Join / In call | Mute | Talk (hold) | Announce (hold) | |
+
+- **Headset 1..5**: the headsets of the target, green online / grey offline (view only).
+- **Join**: grey *JOIN*; green *IN CALL* (press = leave); amber when in another call (press switches).
+- **Mute**: dark *no call* when not in a call; red *MUTED* (press = unmute).
+- **Talk** / **Announce**: Push to talk keys (*The Sound manager target*, hold).
 
 **Sound** (opened by *Sound* on the headset page, acts on that headset):
 
 | | | | | |
 |---|---|---|---|---|
-| Back | Volume - | Volume + | | STOP ALL |
-| Groups | All | Voice min - | Voice min + | |
-| Talk (hold) | Announce (hold) | Call | Mute | Walkie / phone |
+| Back | Headset name | | | Advanced |
+| | | | | |
+| Talk (hold) | Announce (hold) | Join / In call | Mute | |
 
-**Groups**: *Back*, then one key per voice group (up to 14, in the Talk page order). A press opens
-the Talk page of that group.
-
-**Talk** (a group or all headsets):
+**Levels** (*Levels* on a call page, *Advanced* on the Sound page): one row per level, `-` value `+`
+(step 10). The value key has the group colour.
 
 | | | | | |
 |---|---|---|---|---|
-| Back | Headset 1 | Headset 2 | Headset 3 | STOP ALL |
-| + / - headset * | Headset 4 | Headset 5 | Headset 6 | Headset 7 |
-| Talk (hold) | Announce (hold) | Call | Mute | Walkie / phone |
+| Back | Voice - | Voice % | Voice + | |
+| | Mic - | Mic % | Mic + | |
+| | Sound - | Sound % | Sound + | |
 
-- **Headset 1..7**: the headsets of the group (or the first 7 headsets for all). One press talks to that
-  headset only (red while talking), another press stops. Talk / Announce talk to the whole target.
-- \* a group only: adds the headset the Sound page was opened from to the group, or removes it
-  (`POST /api/voice/groups/member`).
-- **Voice min -/+** (Sound page): minimum voice volume of every headset (`PTT.min_voice_volume_pct`,
-  saved in the configuration like the configuration page). The app now stores it as `PTT.headset_speaker_pct`, the
-  global **Headset speaker** slider of the Talk page; a headset with its own level keeps it.
-- **Call** joins the call of the target (green *IN CALL*, press again to leave; amber when in another
-  call, press to switch). **Mute** mutes the microphone in a call. **Walkie / phone** switches the
-  Talk page mode. These go through `POST /api/voice/remote-ptt` (join / leave / mute / unmute / phone /
-  walkie); the keys show what the page reports (`GET /api/voice/remote-ptt?operator=`).
-- **Talk** / **Announce** are Push to talk keys (*The selected headset* on the Sound page, *The Sound
-  manager target* on the Talk page).
-- **STOP ALL** stops every talk at once (`POST /api/voice/stop-all`).
-- *NO TALK PAGE*: open the Talk page on this PC (menu Config > Talk) and enable the microphone.
+- **Voice** = the headset speaker level of the Talk page and **Mic** = the headset microphone level
+  (`POST /api/voice/levels`, the same values as the Talk page *Groups* sliders: a headset's own value,
+  else its group's, else the global one).
+- **Sound** = the headset volume (`POST /api/headset-settings/apply`, each headset of a group; the
+  value shown is their average).
+
+A press that does nothing shows why for 3 s instead of the bare alert: *NO TALK PAGE* (no Talk page
+open on this PC: menu Config > Talk, enable the microphone), *NOT IN CALL* (Mute outside a call),
+*OFFLINE* (server unreachable), *NO ANSWER* (the server refused or the page did not confirm in time),
+*NO TARGET*. Each also writes one warning line in the plugin log.
+
+STOP ALL, the walkie / phone key, add-to-group and the per-headset talk keys were removed from the deck
+in 1.2.0 (they stay on the Talk page). Keys of those kinds left on an old page draw black.
 
 ## Snapshot
 

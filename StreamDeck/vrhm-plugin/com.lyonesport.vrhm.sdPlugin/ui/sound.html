@@ -8,20 +8,25 @@
 	<body>
 		<sdpi-item label="Key">
 			<sdpi-select setting="key" default="join">
-				<option value="groups">Groups page</option>
-				<option value="all">Talk page of all headsets</option>
-				<option value="group">Voice group (number below), opens its talk page</option>
-				<option value="back">Back to the Sound page</option>
-				<option value="groupAdd">Add / remove the selected headset (group talk page)</option>
-				<option value="mode">Walkie-talkie / phone call</option>
+				<option value="group">Talk group (number below; ALL after the last group)</option>
+				<option value="target">Call page target (name, colour, online)</option>
+				<option value="member">Headset of the target (number below, view only)</option>
+				<option value="levels">Levels page of the target (LEVELS / ADVANCED)</option>
 				<option value="join">Join / leave the call</option>
 				<option value="mute">Mute / unmute the microphone</option>
-				<option value="stopAll">STOP ALL (emergency stop of every talk)</option>
-				<option value="voiceDown">Minimum voice volume - (talk page of all)</option>
-				<option value="voiceUp">Minimum voice volume + (talk page of all)</option>
+				<option value="levelDown">Level - (kind below)</option>
+				<option value="levelValue">Level value (kind below)</option>
+				<option value="levelUp">Level + (kind below)</option>
 			</sdpi-select>
 		</sdpi-item>
-		<sdpi-item label="Group number">
+		<sdpi-item label="Level">
+			<sdpi-select setting="kind" default="voice">
+				<option value="voice">Voice (speaker)</option>
+				<option value="mic">Microphone</option>
+				<option value="sound">Sound (headset volume)</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Number">
 			<sdpi-textfield setting="slot" placeholder="1" pattern="[0-9]*"></sdpi-textfield>
 		</sdpi-item>
 		<sdpi-item label="Step (%)">
@@ -30,6 +35,6 @@
 		<sdpi-item label="VRHM server">
 			<sdpi-textfield setting="serverUrl" global placeholder="http://localhost:8080"></sdpi-textfield>
 		</sdpi-item>
-		<p style="font-size:11px;opacity:.7;padding:0 8px">Calls, mute and mode drive the VRHM Talk page open on THIS computer (its operator name is found by the server). Talk and Announce are Push to talk keys set to "The Sound manager target".</p>
+		<p style="font-size:11px;opacity:.7;padding:0 8px">Join and mute drive the VRHM Talk page open on THIS computer (its operator name is found by the server). Talk and Announce are Push to talk keys set to "The Sound manager target", hold mode.</p>
 	</body>
 </html>

@@ -4,7 +4,7 @@
 
 import streamDeck, { action } from "@elgato/streamdeck";
 import { displayName, post } from "../api";
-import { KeyCtx, PROFILES, VrhmAction, flashTitle, switchTo } from "../common";
+import { EMPTY, KeyCtx, PROFILES, VrhmAction, flashTitle, isPageTarget, switchTo } from "../common";
 import { C, ICONS, KeyFace, batteryText, face, headsetLook } from "../render";
 import { type Headset, store } from "../store";
 
@@ -71,7 +71,7 @@ export class CommandAction extends VrhmAction<Settings> {
 
 		if (!store.serverOnline) return this.paint(k, face({ bg: C.server, top: "VRHM", main: "OFFLINE", mainColor: C.dim }));
 		const h = this.target(k);
-		if (!h) return this.paint(k, face({ bg: C.server, main: "NO HEADSET", mainColor: C.dim }));
+		if (!h) return this.paint(k, isPageTarget(k.settings.target) ? EMPTY : face({ bg: C.server, main: "NO HEADSET", mainColor: C.dim }));
 		const st = store.status.get(h.ID);
 		const lv = store.levels.get(h.ID);
 		const name = h.Name;
@@ -166,6 +166,7 @@ export class CommandAction extends VrhmAction<Settings> {
 			return;
 		}
 		const h = this.target(k);
+		if (!h && isPageTarget(k.settings.target)) return; // black key: no headset in this column
 		if (h && c === "record") {
 			// short press = one picture of the stream; the hold toggles recording (longPress)
 			await this.busyRun(k, () => this.execute(k, "snapshot", h), true);
@@ -209,6 +210,7 @@ export class CommandAction extends VrhmAction<Settings> {
 	protected override async longPress(k: KeyCtx<Settings>): Promise<void> {
 		const c = this.cmd(k);
 		const h = this.target(k);
+		if (!h && isPageTarget(k.settings.target)) return;
 		if (!h) {
 			await k.action.showAlert();
 			return;

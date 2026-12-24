@@ -7,6 +7,7 @@
 import streamDeck from "@elgato/streamdeck";
 import { EventEmitter } from "node:events";
 import { displayName, get } from "./api";
+import { effectivePage, pageCount, pageSlot, parseLevels, type VoiceLevels } from "./nav-math";
 
 export type Headset = {
 	ID: number;
@@ -51,7 +52,7 @@ export type VoiceOperator = {
 	elapsedSec: number;
 };
 export type VoiceState = { enabled: boolean; operators: VoiceOperator[]; maxTalkSec: number };
-export type VoiceGroup = { id: number; name: string; headsetIds: number[] };
+export type VoiceGroup = { id: number; name: string; color: string; headsetIds: number[] };
 /** A Talk page known to the server (GET /api/voice/state registry). */
 export type VoiceRegistryEntry = { device: string; name: string; path: string; connected: boolean; active: boolean };
 /** What the Talk page of this computer's operator does (GET /api/voice/remote-ptt state); null = no page reported in 30 s. */
@@ -75,6 +76,10 @@ class Store extends EventEmitter {
 	levels = new Map<number, HeadsetLevels>();
 	/** Headset the config pages act on (set by a status key press). */
 	selectedId = 0;
+	/** Page of the main page (0-based): 4 headsets per page. Saved in the plugin global settings. */
+	mainPage = 0;
+	/** Called after mainPage / selectedId changed (plugin.ts saves them in the global settings). */
+	onNavChange: (() => void) | undefined;
 	/** Busy flags so a key shows "..." while its request runs. */
 	busy = new Set<string>();
 
@@ -94,6 +99,59 @@ class Store extends EventEmitter {
 		void this.pollStatus();
 		void this.pollTimers();
 		setInterval(() => this.watchdog(), 5000);
+	}
+
+	/** Main page shown now, clamped to the headsets there are. */
+	page(): number {
+		return effectivePage(this.mainPage, this.headsets.length);
+	}
+	pages(): number {
+		return pageCount(this.headsets.length);
+	}
+	/** Shows main page `p` and saves it. */
+	setPage(p: number): void {
+		this.mainPage = effectivePage(p, this.headsets.length);
+		this.emit("change");
+		this.onNavChange?.();
+	}
+	/** Selects headset `id` (config pages) and saves it. */
+	select(id: number): void {
+		this.selectedId = id;
+		this.emit("change");
+		this.onNavChange?.();
+	}
+
+	/** True when the headset answers (ping or ADB). */
+	isOnline(id: number): boolean {
+		const st = this.status.get(id);
+		return !!st && (st.ping || st.adb);
+	}
+
+	/** Headset ids of a talk target: the group members, every headset for all, the headset itself. */
+	targetIds(t: TalkTarget): number[] {
+		if (t.type === "group") return this.voiceGroups.find((g) => g.id === t.id)?.headsetIds ?? [];
+		if (t.type === "all") return this.headsets.map((h) => h.ID);
+		return t.id > 0 ? [t.id] : [];
+	}
+
+	/** Group of a headset (0 when none: a headset is in one group at most). */
+	groupOf(headsetId: number): number {
+		return this.voiceGroups.find((g) => g.headsetIds.includes(headsetId))?.id ?? 0;
+	}
+
+	/** PLUGIN key: polls restarted, Talk page, groups, levels and the registry read again. */
+	async reload(): Promise<void> {
+		this.lastHeadsetsAt = 0;
+		this.voiceGroupsAt = 0;
+		this.voiceConfigAt = 0;
+		this.talkAt = 0;
+		this.myOperatorRoute = true;
+		this.lastPollAt = Date.now();
+		await this.pollStatus();
+		void this.pollTimers();
+		await Promise.all([this.fetchVoiceGroups(), this.fetchVoiceConfig(), this.fetchTalkPage(), this.fetchVoiceLevels(), this.fetchVoiceState()]);
+		if (this.voiceIds.size > 0 && !this.voiceTimer && !this.voicePolling) void this.pollVoice();
+		this.emit("change");
 	}
 
 	/** Forces an immediate refresh (after an action changed something). */
@@ -310,6 +368,7 @@ class Store extends EventEmitter {
 		const next: VoiceGroup[] = r.data.groups.map((g: any) => ({
 			id: Number(g.id),
 			name: String(g.name ?? ""),
+			color: String(g.color ?? ""),
 			headsetIds: Array.isArray(g.headsetIds) ? g.headsetIds.map(Number) : [],
 		}));
 		const changed = JSON.stringify(next) !== JSON.stringify(this.voiceGroups);
@@ -362,6 +421,24 @@ class Store extends EventEmitter {
 		return changed;
 	}
 
+	// ---- voice levels (LEVELS / ADVANCED pages) ------------------------------------------------
+	/** Last GET /api/voice/levels (undefined until read). */
+	voiceLevels: VoiceLevels | undefined;
+	/** Target of the levels page: a group, all or a headset. */
+	levelsTarget: TalkTarget = { type: "all", id: 0 };
+	/** Page the BACK key of the levels page returns to. */
+	levelsReturn = "";
+
+	/** Reads /api/voice/levels. Returns true when it changed. */
+	async fetchVoiceLevels(): Promise<boolean> {
+		const r = await get<any>("/api/voice/levels", 8000);
+		const lv = r.ok ? parseLevels(r.data) : null;
+		if (!lv) return false;
+		const before = JSON.stringify(this.voiceLevels ? [this.voiceLevels.speaker, this.voiceLevels.mic, [...this.voiceLevels.headsets], [...this.voiceLevels.groups]] : null);
+		this.voiceLevels = lv;
+		return before !== JSON.stringify([lv.speaker, lv.mic, [...lv.headsets], [...lv.groups]]);
+	}
+
 	/** Reads the Talk page state again a moment after a command (the page reports on its next poll). */
 	refreshTalkSoon(): void {
 		for (const ms of [700, 1600, 3000]) {
@@ -401,13 +478,16 @@ class Store extends EventEmitter {
 	}
 
 	/**
-	 * Target of a key: "selected" (config pages), "slot:N" (N-th headset in display order) or
-	 * "id:N" (a fixed headset). Empty = fallback slot (column of the key + 1).
+	 * Target of a key: "selected" (config pages), "page:N" (column N of the main page shown now),
+	 * "slot:N" (N-th headset in display order) or "id:N" (a fixed headset). Empty = fallback slot (column of the key + 1).
 	 */
 	resolveTarget(target: string | undefined, fallbackSlot: number): Headset | undefined {
 		const t = (target ?? "").trim();
 		if (t === "selected") return this.headsetById(this.selectedId);
-		let m = /^id:(\d+)$/.exec(t);
+		// page:N = column N (1..4) of the main page shown now (4 headsets per page).
+		let m = /^page:(\d+)$/.exec(t);
+		if (m) return this.headsets[pageSlot(this.mainPage, Number(m[1]), this.headsets.length) - 1];
+		m = /^id:(\d+)$/.exec(t);
 		if (m) return this.headsetById(Number(m[1]));
 		m = /^slot:(\d+)$/.exec(t);
 		const slot = m ? Number(m[1]) : fallbackSlot;
