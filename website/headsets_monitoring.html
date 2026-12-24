@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="assets/vendor/uplot/uPlot.min.css">
   <script src="assets/vrhm_common.js"></script>
   <script src="assets/topbar.js"></script>
+  <script src="assets/features.js"></script>
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
   <!-- Loaded here, not at the end of <body>: renderTable() calls into
@@ -404,9 +405,7 @@
     </div>
 
     <div class="topbar-right">
-      <script>document.write(TopBar.monitoringBtnHTML)</script>
-      <script>document.write(TopBar.manageDevicesBtnHTML)</script>
-      <script>document.write(TopBar.configMenuHTML)</script>
+      <script>document.write(TopBar.navHTML)</script>
     </div>
   </header>
 
@@ -704,7 +703,7 @@
           '<td>' + metricButton(r, 'cpu_temp', r['cpu_temp']) + '</td>' +
           '<td style="color:#666" title="' + esc(modelTip) + '">' + esc(r['model'] || '-') + (r['refresh_hz'] ? ' <span style="font-size:11px">' + esc(r['refresh_hz']) + ' Hz' + (r['refresh_forced_hz'] ? ' (forced)' : '') + '</span>' : '') + '</td>' +
           '<td>' + appCell + '</td>' +
-          '<td><button class="mon-launch-btn" data-launch-app="' + esc(dn) + '" title="Launch an app on ' + esc(r['name'] || '') + '">' +
+          '<td><button class="mon-launch-btn" data-feature="apps" data-launch-app="' + esc(dn) + '" title="Launch an app on ' + esc(r['name'] || '') + '">' +
             '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>' +
           '</button></td>' +
         '</tr>';

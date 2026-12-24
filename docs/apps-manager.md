@@ -32,16 +32,30 @@ Each headset also has **favorite apps** (star icon) so your event's games are al
 From top to bottom:
 
 - **Header**: firmware version, storage gauge of the headset, and the active ADB transport (**USB / WIFI**)
-- **Install application**: drag-and-drop an `.apk` file, or give a **local folder** containing the `.apk` plus its optional OBB data folder — VRHM pushes everything to the headset with a progress bar (installs can be cancelled mid-way)
+- **Headset list**: headsets that ADB can reach come first with a filled dot and their link (USB or Wi-Fi). For the others the last known app list is shown, but install, launch and uninstall are off
+- **Install application**: see below
 - **App list**: every installed application with icon, name, package, size on disk, version, pending update, and type — with launch (▶), filter, sort, and uninstall (✕) controls
 
+### Installing an app
+
+![Install application](pics/web_apps_install.png)
+
+1. Drop an `.apk` file or an app folder on the page, or use **Choose APK** / **Choose folder**. The files come from **the computer you are browsing from**, which does not have to be the VRHM server.
+2. Click **Install**. The page shows the transfer to the server, then to the headset. You can cancel at any time.
+
+An app folder holds the `.apk` and its game data: `.obb` files next to it, or a folder named after the app (`com.studio.game`). Other files are ignored.
+
+If the app is already installed, VRHM shows both versions and asks before overwriting. Android refuses an older version: uninstall the app first.
+
 > [!NOTE]
-> Installing APK files is only available when browsing the web UI **from the VRHM computer itself** (the server needs direct access to the file you pick).
+> The files are stored on the VRHM server during the install, so it needs that much free disk space. For very large games already on the server, open **Install from a folder on the VRHM server** and type the path: nothing is copied.
 
 > [!TIP]
 > Counter-intuitively, pushing an app over **WiFi ADB is often faster than USB**: the transfer goes through ADB (not MTP), which is the bottleneck.
 
 ### App updates
+
+The **Update** column only shows a version that is newer than the installed one.
 
 **Search app updates** finds update sessions already staged on the headset (downloaded by the store but not applied) and lets you commit them immediately — handy to force-update a game before the doors open. OTA firmware updates can also be **blocked/unblocked** per headset from Headset Settings → Advanced Settings, so a headset does not decide to update itself in the middle of an event.
 

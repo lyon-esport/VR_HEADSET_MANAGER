@@ -13,7 +13,7 @@
 #
 # - A TcpListener + SslStream, not an http.sys binding: no machine certificate store, no netsh
 #   sslcert, so no administrator prompt at each certificate renewal. Only the firewall rule needs one.
-# - A proxied request reaches the web server from 127.0.0.1 with X-Forwarded-For / -Proto set by this
+# - A proxied request reaches the web server from 127.0.0.1 with X-Forwarded-For / -Proto / -Host set by this
 #   front (a client's own copies are dropped). No route may trust a loopback caller without checking
 #   X-Forwarded-Proto: every page and route of the HTTP site is reachable here (ADR-0057).
 # - Certificates: a small local CA (20 years: the one a device trusts, once) plus a server certificate
@@ -31,13 +31,12 @@ $script:TalkHttpsCaYears         = 20      # what a tablet trusts once: more tha
 $script:TalkHttpsRetrySec        = 60      # wait after a failed start before trying again
 $script:TalkHttpsState           = @{ LastError = ''; RetryAt = [datetime]::MinValue; HostKey = '' }
 
-# The Talk HTTPS settings: @{ Enabled; Port }. Off when push to talk itself is off.
+# The HTTPS settings: @{ Enabled; Port }. PTT.enabled plays no part: the whole site is served here, not only Talk.
 # Example: (Get-TalkHttpsSetting).Port   # -> 8443
 function Get-TalkHttpsSetting {
     $enabled = if ($null -ne $global:PTT_https_enabled) { [bool]$global:PTT_https_enabled } else { $true }
-    $ptt     = if ($null -ne $global:PTT_enabled) { [bool]$global:PTT_enabled } else { $true }
     $port    = if ($global:PTT_https_port) { [int]$global:PTT_https_port } else { $script:TalkHttpsDefaultPort }
-    return @{ Enabled = ($enabled -and $ptt -and [bool]$global:WebServer_enabled); Port = $port }
+    return @{ Enabled = ($enabled -and [bool]$global:WebServer_enabled); Port = $port }
 }
 
 # Folder of the certificate files (data\https). Example: Get-TalkHttpsFolder
@@ -373,7 +372,7 @@ public sealed class VrhmTalkTlsProxy
     const int MaxHeadBytes = 16384;
     const int MaxBodyBytes = 1048576;
     const int HeadTimeoutMs = 10000;
-    const int UpstreamTimeoutMs = 120000;
+    const int UpstreamTimeoutMs = 300000;       // as long as a browser waits: a slow route must not fail only over HTTPS
     const int IdleTimeoutMs = 15000;            // a kept connection with no new request is closed after this
     const int MaxRequestsPerConnection = 1000;
 
@@ -552,7 +551,7 @@ public sealed class VrhmTalkTlsProxy
             case "connection": case "keep-alive": case "proxy-connection": case "upgrade": case "te":
             case "expect": case "forwarded": case "host": return true;
             // Set by this proxy only: a client-sent value must never reach the server.
-            case "x-forwarded-for": case "x-forwarded-proto": return true;
+            case "x-forwarded-for": case "x-forwarded-proto": case "x-forwarded-host": return true;
         }
         return name.StartsWith("x-forwarded-", StringComparison.OrdinalIgnoreCase);
     }
@@ -633,6 +632,16 @@ public sealed class VrhmTalkTlsProxy
         }
         string hostName = CleanHost(host);
         if (hostName == null) { Reply(ssl, "400 Bad Request", "", "bad host"); return false; }
+        // The address the browser used, with its port: the web server compares it with Origin (Get-RequestSiteHost).
+        string siteHost = hostName;
+        int pc = host.IndexOf(':');
+        if (pc >= 0 && pc < host.Length - 1)
+        {
+            int hp;
+            if (!int.TryParse(host.Substring(pc + 1), System.Globalization.NumberStyles.None, null, out hp) || hp < 1 || hp > 65535)
+            { Reply(ssl, "400 Bad Request", "", "bad host"); return false; }
+            siteHost += ":" + hp;
+        }
 
         string mapped = webrtcPort > 0 ? MapWebrtc(method, path) : null;
         bool rtc = mapped != null;
@@ -676,7 +685,7 @@ public sealed class VrhmTalkTlsProxy
         sb.Append(method).Append(' ').Append(rtc ? mapped : path).Append(query).Append(" HTTP/1.1\r\n");
         sb.Append("Host: ").Append(rtc ? "127.0.0.1:" + webrtcPort : hostName + ":" + httpPort).Append("\r\n");
         foreach (string h in headers) sb.Append(h).Append("\r\n");
-        sb.Append("X-Forwarded-Proto: https\r\nX-Forwarded-For: ").Append(((IPEndPoint)c.Client.RemoteEndPoint).Address).Append("\r\n");
+        sb.Append("X-Forwarded-Proto: https\r\nX-Forwarded-Host: ").Append(siteHost).Append("\r\nX-Forwarded-For: ").Append(((IPEndPoint)c.Client.RemoteEndPoint).Address).Append("\r\n");
         if (bodyLen > 0 || method == "POST" || method == "PATCH") sb.Append("Content-Length: ").Append(bodyLen).Append("\r\n");
         sb.Append(rtc ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n");
         string reqHead = sb.ToString();
@@ -767,15 +776,20 @@ public sealed class VrhmTalkTlsProxy
 
         if (!sized)
         {
-            // Length unknown (event stream, chunked reply): relay until the web server closes, then close.
-            if (first.Length > 0) { ssl.Write(first, 0, first.Length); ssl.Flush(); }
+            // Length unknown (event stream, chunked reply): relay until the last chunk or until the web server
+            // closes, then close. The web server keeps its side open about 2 minutes after a chunked reply:
+            // waiting for that would hold one of the MaxClients slots for nothing.
+            ChunkEnd end = chunked ? new ChunkEnd() : null;
+            bool ended = false;
+            if (first.Length > 0) { ssl.Write(first, 0, first.Length); ssl.Flush(); ended = end != null && end.Feed(first, first.Length); }
             byte[] sbuf = new byte[16384];
-            while (running)
+            while (running && !ended)
             {
                 int n = us.Read(sbuf, 0, sbuf.Length);
                 if (n <= 0) break;
                 ssl.Write(sbuf, 0, n);
                 ssl.Flush();
+                ended = end != null && end.Feed(sbuf, n);
             }
             try { up.Close(); } catch { }
             up = null; us = null;
@@ -801,6 +815,52 @@ public sealed class VrhmTalkTlsProxy
             if (sent < toCopy) return false;
         }
         return keep;
+    }
+
+    // Finds the end of a chunked body in the bytes as they pass (RFC 9112, 7.1): the "0" chunk, then its
+    // trailer lines up to an empty one. Malformed data never ends it: the relay then stops with the connection.
+    sealed class ChunkEnd
+    {
+        const int Size = 0, Data = 1, Trailer = 2, Broken = 3;
+        int state = Size, lineLen;
+        long left;             // chunk bytes still to come, with their CRLF
+        bool digits = true;    // still inside the size, before an extension
+        bool any;
+
+        // True once the whole body has passed.
+        public bool Feed(byte[] b, int n)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (state == Broken) return false;
+                if (state == Data)
+                {
+                    long take = Math.Min(left, n - i);
+                    left -= take;
+                    i += (int)take - 1;
+                    if (left == 0) { state = Size; digits = true; any = false; }
+                    continue;
+                }
+                int ch = b[i];
+                if (state == Trailer)
+                {
+                    if (ch == 10) { if (lineLen == 0) return true; lineLen = 0; }
+                    else if (ch != 13) lineLen++;
+                    continue;
+                }
+                if (ch == 10)
+                {
+                    if (!any) { state = Broken; continue; }
+                    if (left == 0) { state = Trailer; lineLen = 0; }
+                    else { left += 2; state = Data; }
+                    continue;
+                }
+                int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+                if (digits && v >= 0 && left < (1L << 50)) { left = left * 16 + v; any = true; }
+                else digits = false;
+            }
+            return false;
+        }
     }
 
     // Host header without its port; null when it is not a plain host name or IPv4 address.
@@ -872,7 +932,7 @@ function Sync-TalkHttpsServer {
             $new = New-Object VrhmTalkTlsProxy([System.Net.IPAddress]::Any, $set.Port, $HttpPort, $webrtc, $c.Certificate, [string[]]$allow.Exact, [string[]]$allow.Prefix)
             $new.Start()
             [VrhmTalkTlsProxy]::Current = $new
-            Write-Log ((Get-VoiceText -Key 'HttpsListening' -Fallback 'Talk page also served over HTTPS on port {0}.') -f $set.Port) -Level SUCCESS
+            Write-Log ((Get-VoiceText -Key 'HttpsListening' -Fallback 'The web site is also served over HTTPS on port {0}.') -f $set.Port) -Level SUCCESS
         }
         $st.HostKey = $hostKey + '|' + $today
         $st.LastError = ''
@@ -880,7 +940,7 @@ function Sync-TalkHttpsServer {
     } catch {
         $err = [string]$_.Exception.GetBaseException().Message
         if ($st.LastError -ne $err) {
-            Write-Log ((Get-VoiceText -Key 'HttpsFailed' -Fallback 'The Talk page cannot be served over HTTPS on port {0}: {1}') -f $set.Port, $err) -Level WARNING
+            Write-Log ((Get-VoiceText -Key 'HttpsFailed' -Fallback 'The web site cannot be served over HTTPS on port {0}: {1}') -f $set.Port, $err) -Level WARNING
         }
         $st.LastError = $err
         $st.RetryAt = [datetime]::UtcNow.AddSeconds($script:TalkHttpsRetrySec)

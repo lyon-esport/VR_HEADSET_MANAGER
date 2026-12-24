@@ -108,7 +108,7 @@
         BRAND_SVG +
         '<span class="topbar-btn-label">VR Headset Manager</span>' +
       '</a>' +
-      '<a href="/headsets_monitoring.html#vqa-section" id="topbar-vqa-warning" ' +
+      '<a href="/headsets_monitoring.html#vqa-section" id="topbar-vqa-warning" data-feature="vqa" ' +
          'title="Video quality mitigation needed" ' +
          'style="display:none;align-items:center;gap:6px;padding:4px 10px;margin-left:8px;' +
          'border-radius:6px;text-decoration:none;font-size:11px;font-weight:700;letter-spacing:0.04em;' +
@@ -264,7 +264,7 @@
     // feature (PTT.enabled) is on (initTalkButton). It opens talk_trust.html, which jumps to
     // the HTTPS Talk page as soon as this browser trusts the certificate (ADR-0052).
     monitoringBtnHTML:
-      '<a class="topbar-btn" href="/talk_trust.html" id="topbar-talk-btn" title="Talk" style="display:none">' +
+      '<a class="topbar-btn" href="/talk_trust.html" id="topbar-talk-btn" data-feature="talk" title="Talk" style="display:none">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
           '<line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/><line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/>' +
         '</svg>' +
@@ -389,7 +389,7 @@
               '</svg>' +
               'Headset Settings' +
             '</a>' +
-            '<a class="drop-item" href="/kiosk_screens.html">' +
+            '<a class="drop-item" href="/kiosk_screens.html" data-feature="kiosks">' +
               '<svg class="drop-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
                 '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>' +
               '</svg>' +
@@ -402,7 +402,7 @@
               '</svg>' +
               'Recordings' +
             '</a>' +
-            '<a class="drop-item" href="/vrhm_talk.html">' +
+            '<a class="drop-item" href="/vrhm_talk.html" data-feature="talk">' +
               '<svg class="drop-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
                 '<line x1="9" y1="8" x2="9" y2="2"/><line x1="15" y1="8" x2="15" y2="5"/><rect x="6" y="8" width="12" height="14" rx="2"/><rect x="9" y="11" width="6" height="3"/><line x1="9.5" y1="17" x2="14.5" y2="17"/><line x1="9.5" y1="19.5" x2="14.5" y2="19.5"/>' +
               '</svg>' +
@@ -410,16 +410,16 @@
             '</a>' +
           '</div>' +
 
-          '<div class="drop-section">' +
+          '<div class="drop-section" data-feature="apps">' +
             '<div class="drop-section-label">Applications Management</div>' +
-            '<a class="drop-item" href="/headsets_apps_manager.html">' +
+            '<a class="drop-item" href="/headsets_apps_manager.html" data-feature="apps">' +
               '<svg class="drop-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
                 '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>' +
                 '<path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>' +
               '</svg>' +
               'Headsets Apps' +
             '</a>' +
-            '<a class="drop-item" href="/known_apps_manager.html">' +
+            '<a class="drop-item" href="/known_apps_manager.html" data-feature="apps">' +
               '<svg class="drop-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
                 '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>' +
                 '<rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>' +
@@ -539,6 +539,12 @@
       else boot();
     }
   };
+
+  // The navigation tabs of the top bar, the same on every page and in this order: Talk (shown only when the
+  // Talk feature is on), Monitoring, Headset Settings (with its menu), Config (with its menu). Every page
+  // writes this one string, so a page can no longer miss a tab. Links of optional features carry
+  // data-feature="talk|kiosks|apps|vqa" so a page script can hide the ones of a disabled feature.
+  TopBar.navHTML = TopBar.monitoringBtnHTML + TopBar.manageDevicesBtnHTML + TopBar.configMenuHTML;
 
   // Auto-init the VQA warning chip for every page that loads topbar.js.
   TopBar.initVqaWarning();
@@ -661,7 +667,8 @@
     // Pages that have a dedicated standalone topbar button
     var BTN_MAP = {
       '/headsets_monitoring.html': 'headsets-monitoring-btn',
-      '/headsets_settings.html':   'headset-settings-btn'
+      '/headsets_settings.html':   'headset-settings-btn',
+      '/vrhm_talk.html':           'topbar-talk-btn'
     };
 
     if (BTN_MAP[path]) {
@@ -861,7 +868,7 @@
         '</div>' +
         '<div class="shutdown-all-modal__sub">This will power off every ADB-connected headset.</div>' +
         '<div id="vrhm-sd-list"></div>' +
-        '<label class="shutdown-all-modal__app-row shutdown-all-modal__kiosk-row is-disabled" id="vrhm-sd-kiosk-row">' +
+        '<label class="shutdown-all-modal__app-row shutdown-all-modal__kiosk-row is-disabled" id="vrhm-sd-kiosk-row" data-feature="kiosks">' +
           '<input type="checkbox" id="vrhm-sd-kiosk-chk" disabled>' +
           '<span id="vrhm-sd-kiosk-label">Also shutdown kiosk computers (checking...)</span>' +
         '</label>' +

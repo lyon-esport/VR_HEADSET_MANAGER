@@ -115,7 +115,7 @@ A capture running over USB whose cable is pulled restarts over WiFi immediately.
 
 ## Network discovery
 
-VRHM sweeps the PC's network every 60 seconds (`VRMonitor.networkDiscovery`) for headsets that answer ADB — classic port scan and TLS announcements. An unknown headset is never added by itself; it is **proposed**:
+VRHM sweeps the PC's network every 60 seconds (`VRMonitor.networkDiscovery`) for headsets that answer ADB — classic port scan and TLS announcements. The PC itself is skipped, so a program using port 5555 on it is not taken for a headset. An unknown headset is never added by itself; it is **proposed**:
 
 - **Headset Settings** shows a blinking **Discovered devices** button. Open it, then **Add** (give it a name) or **Forget**.
 - In the console, the **D** tile appears on the main screen when devices are waiting.
@@ -145,6 +145,8 @@ On start it finds the VRHM server on the network by itself (or asks you to pick 
 | `[1]` Headset Toolbox | Waits for a headset on USB, enables WiFi ADB and registers it with the server (a known headset just has its IP corrected). Then offers to move it to one of the server's WiFi networks or to install the wireless ADB app. Unplug it and the next one can be plugged in — no keyboard needed. |
 | `[2]` Kiosk Agent | Turns that PC into a managed kiosk screen — see [Kiosk screens](kiosk-screens.md). |
 | `[3]` Change VRHM server | Search again, or type an address. |
+| `[4]` Stream Deck plugin | Installs the VRHM plugin in the Stream Deck app of that PC. |
+| `[5]` HTTPS certificate | Makes Chrome and Edge on that PC open `https://<server>:8443` without a warning. The toolbox does it by itself at start; Windows asks once for a confirmation (none in kiosk mode). |
 
 `adb.exe` is not inside the toolbox: it is downloaded from the server on first use, so it always matches the server's version. WiFi passwords never go through the toolbox — the server pushes the network itself.
 

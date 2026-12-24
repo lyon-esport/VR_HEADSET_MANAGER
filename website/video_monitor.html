@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="assets/topbar.css">
   <script src="assets/vrhm_common.js"></script>
   <script src="assets/topbar.js"></script>
+  <script src="assets/features.js"></script>
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
   <script src="assets/accessories.js"></script>
@@ -707,7 +708,7 @@
         <span class="topbar-btn-label">Timer</span>
       </button>
       <!-- Talk buttons on / off: shows or hides the talk button of every tile, kept in this browser (assets/ptt_button.js adds the icon) -->
-      <button class="actions-btn" id="talk-toggle" type="button" hidden style="display:none">
+      <button class="actions-btn" id="talk-toggle" data-feature="talk" type="button" hidden style="display:none">
         <span class="topbar-btn-label">Talk buttons</span>
       </button>
       <button class="actions-btn" id="hidetopbar-toggle" title="Hide status bar (wall view: keeps the current filter, fills the window)">
@@ -720,9 +721,7 @@
 
     <!-- Right: shared Config dropdown -->
     <div class="topbar-right">
-      <script>document.write(TopBar.monitoringBtnHTML)</script>
-      <script>document.write(TopBar.manageDevicesBtnHTML)</script>
-      <script>document.write(TopBar.configMenuHTML)</script>
+      <script>document.write(TopBar.navHTML)</script>
     </div>
 
   </header>
@@ -1000,6 +999,7 @@
     document.body.appendChild(castPanel);
 
     function fetchKioskList() {
+      if (!VRHMFeatures.on('kiosks')) { kioskList = []; return Promise.resolve(); }
       return fetch('/api/kiosks')
         .then(function(r) { return r.json(); })
         .then(function(d) {
@@ -2051,7 +2051,7 @@
               '<line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>' +
             '</svg>' +
           '</a>' +
-          '<button class="cell-action-btn launch-app-btn" data-launch-app="' + esc(dn) + '" title="Launch app" aria-label="Launch app">' +
+          '<button class="cell-action-btn launch-app-btn" data-feature="apps" data-launch-app="' + esc(dn) + '" title="Launch app" aria-label="Launch app">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
               '<polygon points="5 3 19 12 5 21 5 3"/>' +
             '</svg>' +
@@ -2065,7 +2065,7 @@
               '<line x1="1" y1="1" x2="23" y2="23"/>' +
             '</svg>' +
           '</button>' +
-          '<button class="cell-action-btn cast-btn" data-cast-headset="' + esc(dn) + '" title="Cast to kiosk screen" aria-label="Cast to kiosk screen">' +
+          '<button class="cell-action-btn cast-btn" data-feature="kiosks" data-cast-headset="' + esc(dn) + '" title="Cast to kiosk screen" aria-label="Cast to kiosk screen">' +
             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
               '<path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>' +
               '<path d="M6 8a6 6 0 0 1 6 6"/><path d="M2 12a10 10 0 0 1 10 10"/><line x1="2" y1="20" x2="2.01" y2="20"/>' +
@@ -2074,7 +2074,7 @@
         '</div>' +
         '<div class="running-app hidden" data-running-app="' + esc(dn) + '"><span class="running-app-name"></span></div>' +
         '<div class="cell-bottom"><div class="cell-accessories" data-accessories-cell="' + esc(dn) + '"></div>' +
-        '<button type="button" class="cell-ptt" data-ptt-cell="' + esc(dn) + '" hidden></button></div>' +
+        '<button type="button" class="cell-ptt" data-feature="talk" data-ptt-cell="' + esc(dn) + '" hidden></button></div>' +
         '<div class="timer-overlay" data-timer-cell="' + id + '"></div>' +
         '<button class="cell-timer-btn" data-timer-cell="' + id + '" title="Start timer (long press: reset)" aria-label="Timer control">' +
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
@@ -2312,6 +2312,7 @@
     // pick up newly added/removed kiosk screens without a page reload, and
     // added/removed/renamed/reordered headsets without a manual refresh.
     VRHM.poll(fetchKioskList, { intervalMs: 30000 });
+    window.addEventListener('vrhm-features', fetchKioskList);
     VRHM.poll(checkHeadsetListChanged, { intervalMs: 30000, immediate: false });
 
     // Override compact detection: topbar-filters is flex:0 so scrollWidth check doesn't work.
@@ -2386,7 +2387,7 @@
         }
         document.querySelectorAll('#grid .cell').forEach(function(cell) {
           var dn = cell.dataset.display;
-          if (!dn) return;
+          if (!dn || !VRHMFeatures.on('apps')) return;
           fetch('/api/favoriteapps?name=' + encodeURIComponent(dn))
             .then(function(r) { return r.json(); })
             .then(function(favs) { favs.forEach(function(a) { if (a.package && a.displayName) appNameCache[a.package] = a.displayName; }); })

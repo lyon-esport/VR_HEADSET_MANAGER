@@ -74,7 +74,7 @@ function Get-PowerTargetList {
     Resolves the headsets and kiosk screens a power order applies to, from the registries.
     .DESCRIPTION
     -Headsets / -Kiosks: 'all', or a list (headset name in space or underscore form, or ID; kiosk
-    ID). An empty list selects none. Returns @{ Headsets = @(rows); Kiosks = @(rows);
+    ID). An empty list selects none. No kiosk is known while the feature is off. Returns @{ Headsets = @(rows); Kiosks = @(rows);
     UnknownHeadsets = @(); UnknownKiosks = @() }.
     .EXAMPLE
     $t = Get-PowerTargetList -Headsets 'all' -Kiosks @(1, 3)
@@ -99,7 +99,7 @@ function Get-PowerTargetList {
 
     $wantAllK = ($Kiosks -is [string]) -and $Kiosks -eq 'all'
     if ($wantAllK -or @($Kiosks).Count -gt 0) {
-        $rows = @(Get-KnownKiosks)
+        $rows = @(if (Test-FeatureEnabled -Name kiosks) { Get-KnownKiosks })
         if ($wantAllK) { $out.Kiosks = $rows }
         else {
             foreach ($k in @($Kiosks)) {

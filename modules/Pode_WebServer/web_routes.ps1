@@ -848,6 +848,8 @@ foreach ($routeRow in @(
     ,@('GET',   '/api/update-app-versions-progress',      'Invoke-RouteUpdateAppVersionsProgress')
     ,@('POST',  '/api/refresh-headset-apps-cache',        'Invoke-RouteRefreshHeadsetAppsCache')
     ,@('POST',  '/api/installapk',                        'Invoke-RouteInstallapk')
+    ,@('POST',  '/api/install-upload',                    'Invoke-RouteInstallUpload')        # opens an upload (file list)
+    ,@('POST',  '/api/install-upload/chunk',              'Invoke-RouteInstallUploadChunk')   # one piece of one file
     ,@('GET',   '/api/foregroundapp',                     'Invoke-RouteForegroundapp')
     ,@('POST',  '/api/launchapp',                         'Invoke-RouteLaunchapp')
     ,@('POST',  '/api/stopapp',                           'Invoke-RouteStopapp')
@@ -921,6 +923,7 @@ foreach ($routeRow in @(
     ,@('POST',  '/api/favorites/reorder',                 'Invoke-RouteFavoritesReorder')
     ,@('GET',   '/api/config',                            'Invoke-RouteConfig')
     ,@('GET',   '/api/config/defaults',                   'Invoke-RouteConfigDefaults')
+    ,@('GET',   '/api/features',                          'Invoke-RouteFeatures')            # which features are on
     ,@('GET',   '/api/shortcuts',                         'Invoke-RouteShortcuts')
     ,@('POST',  '/api/shortcuts',                         'Invoke-RouteShortcutsSet')
     ,@('GET',   '/api/server-info',                       'Invoke-RouteServerInfo')
@@ -987,6 +990,70 @@ $script:RoutePrefixes = @(
     @{ Method = 'GET'; Match = '^/proxy/mediamtx(/.*)$'; Handler = 'Invoke-RouteMediaMtxProxy' }
 )
 
+# What a disabled feature takes away from the web server (Test-FeatureEnabled). Routes: exact paths, or a
+# prefix ending with '/'. Pages: sent to feature_disabled.html. Quiet: routes polled by things that are not a
+# page (Stream Deck, kiosk agents) keep their shape with an empty answer, so nothing retries or fails.
+# The voice and VQA routes refuse by themselves (their status / config routes must keep answering).
+$script:FeatureGates = @{
+    kiosks = @{
+        Routes = @('/api/kiosks', '/api/kiosks/')
+        Pages  = @('/kiosk_screens.html')
+        Quiet  = @{ '/api/kiosks' = '{"ok":true,"kiosks":[]}'; '/api/kiosks/agent-report' = '{"ok":true,"command":null}' }
+    }
+    talk   = @{ Routes = @(); Pages = @('/vrhm_talk.html', '/talk_trust.html'); Quiet = @{} }
+    apps   = @{
+        Routes = @('/api/favoriteapps', '/api/togglefavorite', '/api/favorites/reorder', '/api/defaultfavorites', '/api/defaultfavorites/',
+                   '/api/appnames', '/api/appnames/', '/api/installedapps', '/api/refresh-headset-apps-cache', '/api/uninstallapp',
+                   '/api/update-app', '/api/update-app-versions', '/api/update-app-versions-progress', '/api/resolve-app-names', '/api/resolve-progress',
+                   '/api/installapk', '/api/install-upload', '/api/install-upload/', '/api/install-progress', '/api/install-cancel',
+                   '/api/launchapp', '/api/stopapp', '/api/foregroundapp')
+        Pages  = @('/headsets_apps_manager.html', '/known_apps_manager.html')
+        Quiet  = @{ '/api/favoriteapps' = '[]'; '/api/installedapps' = '[]' }
+    }
+}
+# The same table by path, for one lookup per request.
+$script:FeatureOfPath = @{}
+$script:FeatureOfPrefix = @{}
+foreach ($gateName in @($script:FeatureGates.Keys)) {
+    foreach ($gatePath in @($script:FeatureGates[$gateName].Routes) + @($script:FeatureGates[$gateName].Pages)) {
+        if ($gatePath.EndsWith('/')) { $script:FeatureOfPrefix[$gatePath] = $gateName } else { $script:FeatureOfPath[$gatePath] = $gateName }
+    }
+}
+Remove-Variable -Name gateName, gatePath -ErrorAction SilentlyContinue
+
+function Get-DisabledFeatureOfPath {
+    # Name of the disabled feature a request path belongs to, '' when the request may go on.
+    # Example: Get-DisabledFeatureOfPath -Path '/api/kiosks/push'   # -> kiosks while Kiosks.enabled is false
+    param([string]$Path)
+    $name = $script:FeatureOfPath[$Path]
+    if (-not $name) {
+        foreach ($prefix in $script:FeatureOfPrefix.Keys) {
+            if ($Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { $name = $script:FeatureOfPrefix[$prefix]; break }
+        }
+    }
+    if ($name -and -not (Test-FeatureEnabled -Name $name)) { return $name }
+    return ''
+}
+
+function Send-FeatureDisabledResponse {
+    # Answer of a request that belongs to a disabled feature: the quiet body, a redirect for a page, else 404 JSON.
+    param([Parameter(Mandatory = $true)] $Context, [Parameter(Mandatory = $true)][string]$Feature)
+    $response = $Context.Response
+    $path = $Context.Request.Url.LocalPath
+    $gate = $script:FeatureGates[$Feature]
+    try {
+        if ($gate.Quiet.ContainsKey($path)) {
+            Send-JsonResponse -Response $response -Raw $gate.Quiet[$path]
+        } elseif ($gate.Pages -contains $path) {
+            $response.StatusCode = 302
+            $response.Headers.Add('Location', '/feature_disabled.html?feature=' + $Feature)
+            $response.Headers.Add('Cache-Control', 'no-store')
+        } else {
+            Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = ("The feature '{0}' is disabled in the configuration" -f $Feature); featureDisabled = $Feature }
+        }
+    } catch { } finally { Close-HttpResponse -Response $response }
+}
+
 function Invoke-HttpRoute {
     # Dispatch one request (S9-3): CORS preflight, then the exact table, then the prefix list,
     # then the static files. Each handler owns $response.Close() and leaves with `return`.
@@ -1010,12 +1077,13 @@ function Invoke-HttpRoute {
 
     # Power routes: CSRF guard first (see $script:PowerGuardedRoutes).
     if ($routeMethod -eq 'POST' -and $script:PowerGuardedRoutes.ContainsKey($routePath)) {
-        $routeGuard = Test-VrhmActionRequestAllowed -Headers $Context.Request.Headers -HostHeader ([string]$Context.Request.Headers['Host']) -Action 'power'
+        $routeGuard = Test-VrhmActionRequestAllowed -Headers $Context.Request.Headers -HostHeader (Get-RequestSiteHost -Request $Context.Request) -Action 'power'
         if (-not $routeGuard.Allowed) {
             $routeClient = ''
             try { $routeClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
-            Write-Log ("{0} refused ({1}) from {2}" -f $routePath, $routeGuard.Reason, $routeClient) -Level WARNING
-            try { Send-JsonResponse -Response $Context.Response -StatusCode 403 -NoCors -Body @{ ok = $false; error = ('forbidden: ' + $routeGuard.Reason + " (send the header 'X-VRHM-Action: power')") } } catch { }
+            Write-Log ("{0} refused ({1}, origin '{2}') from {3}" -f $routePath, $routeGuard.Reason, [string]$Context.Request.Headers['Origin'], $routeClient) -Level WARNING
+            $routeHint = if ($routeGuard.Reason -eq 'missing action header') { " (send the header 'X-VRHM-Action: power')" } else { '' }
+            try { Send-JsonResponse -Response $Context.Response -StatusCode 403 -NoCors -Body @{ ok = $false; error = ('forbidden: ' + $routeGuard.Reason + $routeHint) } } catch { }
             Close-HttpResponse -Response $Context.Response
             return
         }
@@ -1023,7 +1091,7 @@ function Invoke-HttpRoute {
 
     # Voice routes: refuse a request another site's page made the browser send (Test-VoiceRequestAllowed).
     if ($routeMethod -eq 'POST' -and $routePath -like '/api/voice/*') {
-        $voiceGuard = Test-VoiceRequestAllowed -Headers $Context.Request.Headers -HostHeader ([string]$Context.Request.Headers['Host'])
+        $voiceGuard = Test-VoiceRequestAllowed -Headers $Context.Request.Headers -HostHeader (Get-RequestSiteHost -Request $Context.Request)
         if (-not $voiceGuard.Allowed) {
             $routeClient = ''
             try { $routeClient = [string]$Context.Request.RemoteEndPoint.Address } catch { }
@@ -1033,6 +1101,9 @@ function Invoke-HttpRoute {
             return
         }
     }
+
+    $routeOff = Get-DisabledFeatureOfPath -Path $routePath
+    if ($routeOff) { Send-FeatureDisabledResponse -Context $Context -Feature $routeOff; return }
 
     $routeHandler = $script:RouteTable[$routeMethod + ' ' + $routePath]
     if (-not $routeHandler) {

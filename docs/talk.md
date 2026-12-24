@@ -84,13 +84,13 @@ The gear opens your settings: operator name (the dice picks a random one), micro
 | `PTT.latch_mode` | Default mode of a new browser: walkie-talkie (false) or phone call (true). |
 | `PTT.hotkey` | Hold-to-talk key (default Space). |
 | `PTT.announce_sound` / `announce_end_sound` | Announcement start and end sounds. |
-| `PTT.https_enabled` / `https_port` | HTTPS Talk page for tablets and phones (port 8443). |
+| `PTT.https_enabled` / `https_port` | HTTPS copy of the site, needed by the microphone of tablets and phones (port 8443). Stays on when Talk is off. |
 
 ## On a phone or a tablet
 
 ![First use on a phone](pics/talk_trust_phone.jpg)
 
-The microphone only works on a secure page. From another device the Talk button opens `https://<server>:8443`. The first time, the device must trust the VRHM certificate: the page explains the one-time step (Android, iOS).
+The microphone only works on a secure page. From another device the Talk button opens `https://<server>:8443`. The first time, the device must trust the VRHM certificate: the page explains the one-time step (Android, iOS). On a Windows PC, the [Headset Toolbox](connecting-headsets.md#the-headset-toolbox-onboarding-from-another-pc) does it for you.
 
 ## Troubleshooting
 

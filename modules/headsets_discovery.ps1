@@ -332,7 +332,7 @@ function Invoke-HeadsetNetworkSweep {
             Write-Log ($msg.Discovery.SweepStart -f $net.NetworkCIDR) -Level DEBUG
             $open = @()
             try {
-                $open = @(Test-PortForCidr -CIDR $net.NetworkCIDR -Port $Port -Timeout $Timeout)
+                $open = @(Test-PortForCidr -CIDR $net.NetworkCIDR -Port $Port -Timeout $Timeout -SkipLocal)
             } catch {
                 Write-Log ($msg.Discovery.SweepFailed -f $_.Exception.Message) -Level WARNING
                 continue

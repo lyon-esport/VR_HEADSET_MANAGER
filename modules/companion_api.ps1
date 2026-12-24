@@ -813,7 +813,7 @@ function Get-ApkManifestInfo {
     Package, versionName and versionCode of a local .apk file, read from its binary
     AndroidManifest.xml (Android AXML: string pool + resource map + start elements). No Android SDK
     needed. Memoised per process on path + size + last write time. Returns
-    @{Package;VersionName;VersionCode} or $null when the file is missing or cannot be parsed. Never throws.
+    @{Package;VersionName;VersionCode;Split} (Split = '' for a base APK) or $null when the file is missing or cannot be parsed. Never throws.
     .EXAMPLE
     (Get-ApkManifestInfo -Path $global:CompanionAPK).VersionName
     #>
@@ -836,7 +836,7 @@ function Get-ApkManifestInfo {
         } finally { $zip.Dispose() }
 
         $strings = @(); $resIds = @()
-        $info = @{ Package = $null; VersionName = $null; VersionCode = $null }
+        $info = @{ Package = $null; VersionName = $null; VersionCode = $null; Split = '' }
         $none = [uint32]::MaxValue
         $pos = 8   # skip the XML file header chunk
         while ($pos + 8 -le $b.Length) {
@@ -889,6 +889,7 @@ function Get-ApkManifestInfo {
                         if ($name -eq 'versionName' -or $rid -eq 0x0101021c) { $info.VersionName = $(if ($null -ne $str) { [string]$str } else { [string]$data }) }
                         elseif ($name -eq 'versionCode' -or $rid -eq 0x0101021b) { $info.VersionCode = [int64]$data }
                         elseif ($name -eq 'package') { $info.Package = [string]$str }
+                        elseif ($name -eq 'split') { $info.Split = [string]$str }
                     }
                     break
                 }
@@ -2182,7 +2183,8 @@ function Invoke-CompanionRevive {
         $script = @(
             "pkg=$pkg",
             'svc=$pkg/$pkg.ApproveService',
-            'n=$(dumpsys activity services $pkg | grep -c ServiceRecord)',
+            # CompanionService only: ApproveService (accessibility) alone does not report to VRHM.
+            'n=$(dumpsys activity services $pkg/.CompanionService | grep -c ServiceRecord)',
             'if [ "$n" = 0 ]; then dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1; am broadcast -f 0x20 -n $pkg/.CmdReceiver -a $pkg.CMD --es cmd start >/dev/null 2>&1; echo REVIVE_START; fi',
             'cur=$(settings get secure enabled_accessibility_services)',
             'case ":$cur:" in *":$svc:"*) ;; *) if [ -z "$cur" ] || [ "$cur" = null ]; then new=$svc; else new="$cur:$svc"; fi; settings put secure enabled_accessibility_services "$new"; settings put secure accessibility_enabled 1; echo REVIVE_A11Y;; esac',

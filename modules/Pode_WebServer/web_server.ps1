@@ -310,127 +310,33 @@ $script:headsetInfosCacheMtime = $null
 
 
 
-# Background job script block for async app installs.
-# Runs in a NEW PowerShell process - no access to web server functions.
-# Calls adb.exe directly and writes progress JSON to a temp file.
+# Background job of one app install (Invoke-AppInstall, app_install.ps1). A NEW PowerShell process:
+# it loads only the two modules it needs, not scripts_init. -PlanJson = { adb, deviceId, uploadId,
+# path, overwrite }; progress goes to -ProgressFile, read by /api/install-progress.
 $installJobBlock = {
-    param(
-        [string]$adbExe,
-        [string]$deviceId,
-        [string]$installPath,
-        [bool]$isFolder,
-        [string]$obbPath,
-        [string]$pkgName,
-        [string]$progressFile,
-        [bool]$cleanupApk
-    )
-
-    function Set-InstProg {
-        param([string]$step, [int]$pct=0, [string]$file='', [string]$err='', [int]$pid2=0,
-              [double]$obbMB=0, [double]$totalSec=0, [double]$obbSec=0, [double]$bwMBs=0)
-        # ConvertTo-Json escapes quotes, backslashes (Windows paths) and newlines; the
-        # interpolated string used to break on any of them, so the progress file went bad.
-        $json = ConvertTo-Json -InputObject ([ordered]@{ step = $step; pct = $pct; file = $file; error = $err; adbPid = $pid2;
-                obbMB = $obbMB; totalSec = $totalSec; obbSec = $obbSec; bwMBs = $bwMBs }) -Compress
-        try { [System.IO.File]::WriteAllText($progressFile, $json) } catch {}
-    }
-
-    function Run-AdbExe {
-        # $TimeoutSec bounds the wait. An unbounded WaitForExit() here meant a wedged
-        # "adb install" or "shell mkdir" hung the whole install job with nothing able
-        # to recover it - the operator saw a progress bar frozen at a step forever and
-        # the only way out was /api/install-cancel. 15 minutes is generous enough for a
-        # large install over WiFi ADB while still being finite.
-        param([string]$args2, [int]$TimeoutSec = 900)
-        $psi = [System.Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName               = $adbExe
-        $psi.Arguments              = $args2
-        $psi.UseShellExecute        = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError  = $true
-        $psi.CreateNoWindow         = $true
-        $proc = [System.Diagnostics.Process]::new()
-        $proc.StartInfo = $psi
-        $proc.Start() | Out-Null
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
-            try { $proc.Kill() } catch {}
-            return @{ ExitCode = -2; Output = "adb timed out after $TimeoutSec s"; Ok = $false }
+    param([string]$ScriptPath, [string]$PlanJson, [string]$ProgressFile)
+    $writeProgress = {
+        param($h)
+        $o = [ordered]@{ step = ''; pct = 0; file = ''; error = ''; adbPid = 0 }
+        foreach ($k in $h.Keys) { $o[$k] = $h[$k] }
+        $json = ConvertTo-Json -InputObject $o -Compress
+        # A reader holding the file makes one write fail: the last state must not be the lost one.
+        for ($try = 0; $try -lt 20; $try++) {
+            try { [System.IO.File]::WriteAllText($ProgressFile, $json); break } catch { Start-Sleep -Milliseconds 50 }
         }
-        $out = $outTask.GetAwaiter().GetResult()
-        $err = $errTask.GetAwaiter().GetResult()
-        return @{ ExitCode = $proc.ExitCode; Output = "$out $err".Trim(); Ok = ($proc.ExitCode -eq 0) }
     }
-
     try {
-        $installStart = [datetime]::UtcNow
-        Set-InstProg 'apk_installing' 0
-
-        # Resolve APK path
-        $apkPath = if ($isFolder) {
-            $apks = @(Get-ChildItem -LiteralPath $installPath -Filter '*.apk' -File -ErrorAction SilentlyContinue)
-            if ($apks.Count -eq 0) { Set-InstProg 'error' 0 '' 'No APK file found in folder'; return }
-            $apks[0].FullName
-        } else { $installPath }
-
-        # Install APK
-        $r = Run-AdbExe "-s `"$deviceId`" install -r `"$apkPath`""
-        if (-not $r.Ok -or $r.Output -match 'Failure|INSTALL_FAILED') {
-            $detail = if ($r.Output -match '(INSTALL_FAILED_\S+)') { $Matches[1] } else { 'APK install failed' }
-            Set-InstProg 'error' 0 '' $detail
-            if ($cleanupApk -and (Test-Path -LiteralPath $installPath)) { Remove-Item -LiteralPath $installPath -Force -ErrorAction SilentlyContinue }
-            return
-        }
-        if ($cleanupApk -and (Test-Path -LiteralPath $installPath)) { Remove-Item -LiteralPath $installPath -Force -ErrorAction SilentlyContinue }
-
-        Set-InstProg 'apk_done' 100
-
-        # OBB push (folder mode only, when OBB subfolder exists)
-        $obbMB   = 0
-        $obbSec  = 0
-        $bwMBs   = 0
-        if ($isFolder -and $obbPath -and (Test-Path -LiteralPath $obbPath -PathType Container)) {
-            $obbSizeBytes = (Get-ChildItem -LiteralPath $obbPath -Recurse -File -ErrorAction SilentlyContinue |
-                Measure-Object -Property Length -Sum).Sum
-            $obbMB = [math]::Round($obbSizeBytes / 1MB, 1)
-
-            Run-AdbExe "-s `"$deviceId`" shell mkdir -p /sdcard/Android/obb/$pkgName" | Out-Null
-
-            $psi2 = [System.Diagnostics.ProcessStartInfo]::new()
-            $psi2.FileName               = $adbExe
-            $psi2.Arguments              = "-s `"$deviceId`" push `"$obbPath`" /sdcard/Android/obb/$pkgName"
-            $psi2.UseShellExecute        = $false
-            $psi2.RedirectStandardOutput = $true
-            $psi2.RedirectStandardError  = $true
-            $psi2.CreateNoWindow         = $true
-            $pushProc = [System.Diagnostics.Process]::new()
-            $pushProc.StartInfo = $psi2
-            $pushProc.Start() | Out-Null
-
-            $obbStart = [datetime]::UtcNow
-            Set-InstProg 'obb_push' 0 '' '' $pushProc.Id -obbMB $obbMB
-
-            $outTask2 = $pushProc.StandardOutput.ReadToEndAsync()
-            $errTask2 = $pushProc.StandardError.ReadToEndAsync()
-            $pushProc.WaitForExit()
-            $outTask2.GetAwaiter().GetResult() | Out-Null
-            $errTask2.GetAwaiter().GetResult() | Out-Null
-
-            if ($pushProc.ExitCode -ne 0) {
-                Set-InstProg 'error' 0 '' 'OBB data push failed'
-                return
-            }
-
-            $obbSec = [math]::Round(([datetime]::UtcNow - $obbStart).TotalSeconds, 1)
-            $bwMBs  = if ($obbSec -gt 0) { [math]::Round($obbMB / $obbSec, 1) } else { 0 }
-        }
-
-        $totalSec = [math]::Round(([datetime]::UtcNow - $installStart).TotalSeconds, 1)
-        Set-InstProg 'done' 100 '' '' 0 -obbMB $obbMB -totalSec $totalSec -obbSec $obbSec -bwMBs $bwMBs
-
+        $global:ScriptPath = $ScriptPath
+        . (Join-Path $ScriptPath 'modules\companion_api.ps1')
+        . (Join-Path $ScriptPath 'modules\app_install.ps1')
+        $plan = $PlanJson | ConvertFrom-Json
+        if ($plan.uploadId) { $files = Get-UploadedInstallFiles -Dir (Get-AppInstallUploadPath -UploadId $plan.uploadId) }
+        else                { $files = Get-LocalInstallFiles -Path $plan.path }
+        $end = Invoke-AppInstall -Adb $plan.adb -DeviceId $plan.deviceId -Files @($files) -Overwrite:([bool]$plan.overwrite) -CompanionPackage ([string]$plan.companionPackage) -OnProgress $writeProgress
+        # 'confirm' keeps the upload: the operator may answer "Overwrite".
+        if ($plan.uploadId -and $end.step -ne 'confirm') { Remove-AppInstallUpload -UploadId $plan.uploadId }
     } catch {
-        Set-InstProg 'error' 0 '' ([string]$_.Exception.Message)
+        & $writeProgress @{ step = 'error'; error = [string]$_.Exception.Message }
     }
 }
 
@@ -974,6 +880,7 @@ function Start-RequestBodyRead {
 # a loop iteration, so it needs one request per interval (any polling page provides it).
 $script:InstallFileKeepSec     = 60
 $script:InstallFileMaxAgeSec   = 86400
+$script:AppUploadMaxAgeSec     = 7200
 $script:HousekeepingIntervalMs = 10000
 $script:HousekeepingWatch      = [System.Diagnostics.Stopwatch]::StartNew()
 $script:installJobFinished     = @{}   # jobId -> DateTime the finished job was released
@@ -1011,6 +918,13 @@ function Invoke-WebHousekeeping {
         foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path -Parent (Get-JobFilePath -Name 'x')) -Filter 'vrm_install_*.json' -File -ErrorAction SilentlyContinue)) {
             if (($now - $f.LastWriteTime).TotalSeconds -ge $script:InstallFileMaxAgeSec) {
                 try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        }
+        # app uploads nobody installed (page closed, "Overwrite" never answered): they can be several GB,
+        # so they go after two hours without a new chunk, but never while an install is running
+        if ($script:installJobs.Count -eq 0) {
+            foreach ($d in @(Get-ChildItem -LiteralPath (Split-Path -Parent (Get-JobFilePath -Name 'x')) -Filter 'vrm_apk_*' -Directory -ErrorAction SilentlyContinue)) {
+                if (($now - $d.LastWriteTime).TotalSeconds -ge $script:AppUploadMaxAgeSec) { Remove-AppInstallUpload -UploadId $d.Name.Substring(8) }
             }
         }
         # upload bodies left by a crash mid-upload (ADR-0049): a live one is written continuously

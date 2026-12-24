@@ -928,6 +928,20 @@
         FolderCreated    = "Timer folder created: {0}"
     }
 
+    Features = @{
+        Menu      = "Features (turn on / off)"
+        Title     = "FEATURES"
+        kiosks    = "Kiosk screens"
+        talk      = "Talk (operator voice)"
+        vqa       = "Video quality automation"
+        apps      = "Applications management"
+        On        = "on"
+        Off       = "off"
+        TurnedOn  = "{0}: turned on."
+        TurnedOff = "{0}: turned off. Its menus, buttons and background jobs are gone, its data is kept."
+        Failed    = "Not saved: {0}"
+        Hint      = "Press 1 to 4 to turn a feature on or off. No restart needed."
+    }
     Shortcuts = @{
         Title        = "SHORTCUTS"
         Desktop      = "Desktop shortcut"
@@ -1463,8 +1477,8 @@
         CliHttpsDown        = 'The HTTPS Talk page is not running on port {0}. Restart the application and approve the firewall prompt; see the log for the reason.'
         CliHttpsOn          = 'The HTTPS Talk page is running on port {0}. On the tablet, open:'
         CliHttpsFingerprint = 'Certificate fingerprint (SHA-256), to compare on the tablet:'
-        HttpsListening      = 'Talk page also served over HTTPS on port {0}.'
-        HttpsFailed         = 'The Talk page cannot be served over HTTPS on port {0}: {1}'
+        HttpsListening      = 'The web site is also served over HTTPS on port {0}.'
+        HttpsFailed         = 'The web site cannot be served over HTTPS on port {0}: {1}'
         HttpsFirewallPending = 'the Windows firewall rule is not set up yet. Restart the application and approve the administrator prompt.'
         HttpsNewCa          = 'Talk over HTTPS: new local certificate authority created. Tablets that trusted the previous one must trust it again.'
         CliEnabled          = 'Talk for the whole application: {0} (off stops every communication)'
@@ -1900,6 +1914,9 @@
         ShutdownEverything   = 'Shut down everything: headsets, kiosks, this app and this PC'
         Confirm              = '{0}? (Y/N)'
         ConfirmEverything    = 'Type YES to shut down every headset, every kiosk screen, the app and this PC'
+        CountsNoKiosk             = 'Headsets: {0}'
+        ShutdownEverythingNoKiosk = 'Shut down everything: headsets, this app and this PC'
+        ConfirmEverythingNoKiosk  = 'Type YES to shut down every headset, the app and this PC'
         ResultOk             = 'order sent'
         ResultFailed         = 'FAILED: {0}'
         NothingToDo          = 'No device registered for this order.'

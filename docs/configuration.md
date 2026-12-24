@@ -65,6 +65,19 @@ Location and package name of the bundled [oculus-wireless-adb](https://github.co
 
 Levels: `DEBUG` < `INFO` < `SUCCESS` < `WARNING` < `ERROR` < `NONE`.
 
+### Feature switches
+
+Turn off what you do not use. A disabled feature shows no menu, tab or button (web pages, console), runs nothing in the background and refuses its web requests. Its data is kept, so turning it on again brings everything back. No restart needed.
+
+| Key | Default | Turns off |
+|---|---|---|
+| `Kiosks.enabled` | `true` | [Kiosk screens](kiosk-screens.md): page, cast buttons, power options, reachability checks and screenshots |
+| `PTT.enabled` | `true` | [Talk](talk.md): page, tab, buttons and every communication. The HTTPS site stays on (`PTT.https_enabled` turns it off) |
+| `VideoQualityAutomation.enabled` | `true` | [Video Quality Automation](vqa.md): recommendations, auto-apply and their panel. The Monitoring page stays |
+| `Apps.enabled` | `true` | [Applications management](apps-manager.md): pages, launch buttons, installs and the periodic application scan. The running application stays shown |
+
+Where: the first switch (**Enabled**) of the section in **App Configuration**, or the console **C** Config, then **F** Features. `GET /api/features` returns the four states.
+
 ### `VRMonitor`
 
 | Key | Default | Description |

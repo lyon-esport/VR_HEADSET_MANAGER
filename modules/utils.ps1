@@ -475,8 +475,8 @@ function Read-ValidPort {
 # The web server process and the VRMonitor background job can both call
 # VQA apply/restore, and the web server's /api/config/save handler also
 # uses this lock around its own mediamtx/scrcpy restart sequence. Lives
-# here (not in video_quality_automation.ps1) so it is always loaded even
-# when VideoQualityAutomation.enabled is false and that module is skipped.
+# here (not in video_quality_automation.ps1) because the poll runspaces do
+# not load that module.
 # Always release via Exit-VqaLock in a finally block.
 #
 # Re-entrant per runspace: a caller that already holds the lock (e.g. the

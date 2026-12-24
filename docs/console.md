@@ -64,10 +64,12 @@ The result of an action appears on the line under the table for a minute instead
 | **W** (or **B**) Web monitor | Opens the web interface in your browser |
 | **I** Internet | Checks the internet connection |
 | **V** Services | Restart the web server or MediaMTX, stop MediaMTX, the [benchmark](streaming.md#benchmark-what-each-option-costs-this-pc) (`B`) |
-| **C** Config | WiFi networks (`W`), [ADB WiFi modes](connecting-headsets.md#wifi-adb-modes-classic-and-tls) (`A`), capture mode (`V`), Video Quality Automation (`Q`) |
+| **C** Config | WiFi networks (`W`), [ADB WiFi modes](connecting-headsets.md#wifi-adb-modes-classic-and-tls) (`A`), capture mode (`V`), Video Quality Automation (`Q`), [features on / off](configuration.md#feature-switches) (`F`) |
 | **F** Files/logs | Open the config, data and log folders; pick and open a log file (also `L`) |
 | **X** Power | Restart or shut down every headset, every kiosk screen or both; *shut down everything* (headsets, kiosks, the app and this PC, asks `YES`). Same orders as the [Power API](power-api.md) |
 | **Q** Quality | [Video Quality Automation](vqa.md) — only when it is enabled |
+
+The tiles of a [disabled feature](configuration.md#feature-switches) (Apps, Talk, Kiosks, Quality) are not shown.
 
 In every sub-menu, press the key shown in front of an option (no Enter); **0** or **Esc** goes back. Names, addresses and values are typed and confirmed with Enter.
 

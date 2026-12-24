@@ -19,7 +19,7 @@
 
 1. On the **Kiosk Screens** page, click **Download kiosk launcher**, then **Download VRHM Headset Toolbox (.exe)**.
 2. Copy `VRHM-Headset-Toolbox.exe` to the kiosk PC and run it. It finds the VRHM server (or asks you to pick one / type `ip:port`).
-3. Choose **`[2]` Kiosk Agent**. It restarts elevated (one UAC prompt), installs Chrome silently when missing, opens the firewall for the DevTools port and ping, starts Chrome in kiosk mode and starts reporting.
+3. Choose **`[2]` Kiosk Agent**. It restarts elevated (one UAC prompt), installs Chrome silently when missing, opens the firewall for the DevTools port and ping, installs the server's HTTPS certificate, starts Chrome in kiosk mode and starts reporting.
 
 ![Download kiosk launcher panel](pics/web_kiosk_launcher.png)
 

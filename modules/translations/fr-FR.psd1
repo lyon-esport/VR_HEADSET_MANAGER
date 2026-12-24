@@ -928,6 +928,20 @@
         FolderCreated    = "Dossier minuterie cree : {0}"
     }
 
+    Features = @{
+        Menu      = "Fonctionnalites (activer / desactiver)"
+        Title     = "FONCTIONNALITES"
+        kiosks    = "Ecrans kiosques"
+        talk      = "Talk (voix de l'operateur)"
+        vqa       = "Automatisation de la qualite video"
+        apps      = "Gestion des applications"
+        On        = "active"
+        Off       = "desactive"
+        TurnedOn  = "{0} : active."
+        TurnedOff = "{0} : desactive. Ses menus, boutons et taches de fond disparaissent, ses donnees sont conservees."
+        Failed    = "Non enregistre : {0}"
+        Hint      = "Touches 1 a 4 pour activer ou desactiver une fonctionnalite. Aucun redemarrage necessaire."
+    }
     Shortcuts = @{
         Title        = "RACCOURCIS"
         Desktop      = "Raccourci sur le Bureau"
@@ -1463,8 +1477,8 @@
         CliHttpsDown        = 'La page Parler en HTTPS ne tourne pas sur le port {0}. Redemarrez l''application et acceptez la demande du pare-feu ; la raison est dans le journal.'
         CliHttpsOn          = 'La page Parler en HTTPS tourne sur le port {0}. Sur la tablette, ouvrez :'
         CliHttpsFingerprint = 'Empreinte du certificat (SHA-256), a comparer sur la tablette :'
-        HttpsListening      = 'Page Parler aussi servie en HTTPS sur le port {0}.'
-        HttpsFailed         = 'La page Parler ne peut pas etre servie en HTTPS sur le port {0} : {1}'
+        HttpsListening      = 'Le site web est aussi servi en HTTPS sur le port {0}.'
+        HttpsFailed         = 'Le site web ne peut pas etre servi en HTTPS sur le port {0} : {1}'
         HttpsFirewallPending = 'la regle du pare-feu Windows n''est pas encore creee. Redemarrez l''application et acceptez la demande administrateur.'
         HttpsNewCa          = 'Parler en HTTPS : nouvelle autorite de certification locale creee. Les tablettes qui faisaient confiance a la precedente doivent recommencer.'
         CliEnabled          = 'Talk pour toute l''application : {0} (couper arrete toutes les communications)'
@@ -1900,6 +1914,9 @@
         ShutdownEverything   = 'Tout eteindre : casques, kiosques, cette application et ce PC'
         Confirm              = '{0} ? (O/N)'
         ConfirmEverything    = 'Tapez YES pour eteindre tous les casques, tous les ecrans kiosque, l''application et ce PC'
+        CountsNoKiosk             = 'Casques : {0}'
+        ShutdownEverythingNoKiosk = 'Tout eteindre : casques, cette application et ce PC'
+        ConfirmEverythingNoKiosk  = "Tapez YES pour eteindre tous les casques, l'application et ce PC"
         ResultOk             = 'ordre envoye'
         ResultFailed         = 'ECHEC : {0}'
         NothingToDo          = 'Aucun appareil enregistre pour cet ordre.'

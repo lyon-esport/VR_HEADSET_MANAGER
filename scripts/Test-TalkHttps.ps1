@@ -30,7 +30,7 @@ try {
     $s = Get-TalkHttpsSetting
     Assert-Case 'on by default, port 8443' ($s.Enabled -and $s.Port -eq 8443)
     $global:PTT_enabled = $false
-    Assert-Case 'off when push to talk is off' (-not (Get-TalkHttpsSetting).Enabled)
+    Assert-Case 'still on when Talk is off, with its firewall port' ((Get-TalkHttpsSetting).Enabled -and (Get-TalkHttpsFirewallPort) -eq 8443)
     $global:PTT_enabled = $true; $global:PTT_https_enabled = $false
     Assert-Case 'off with https_enabled = false, no firewall port' (-not (Get-TalkHttpsSetting).Enabled -and (Get-TalkHttpsFirewallPort) -eq 0)
     $global:PTT_https_enabled = $true
@@ -102,7 +102,7 @@ try {
             if ($q.Url.LocalPath -eq '/api/voice/quit') { $a.Close(); $l.Stop(); break }
             $body = (New-Object System.IO.StreamReader($q.InputStream)).ReadToEnd()
             if ($q.Url.LocalPath -like '/ptt/*') { $a.StatusCode = 201; $a.Headers.Add('Location', '/ptt/op-a/whip/sess1') }
-            $txt = '{0}|{1}|{2}|{3}|{4}' -f $q.HttpMethod, $q.RawUrl, $q.UserHostName, $q.Headers['X-Forwarded-Proto'], $body
+            $txt = '{0}|{1}|{2}|{3}|{4}|site={5}' -f $q.HttpMethod, $q.RawUrl, $q.UserHostName, $q.Headers['X-Forwarded-Proto'], $body, $q.Headers['X-Forwarded-Host']
             if ($q.Url.LocalPath -eq '/api/events') {
                 $a.SendChunked = $true
                 foreach ($n in 1..3) { $b = [Text.Encoding]::ASCII.GetBytes("data: $n`n`n"); $a.OutputStream.Write($b, 0, $b.Length); $a.OutputStream.Flush(); Start-Sleep -Milliseconds 300 }
@@ -116,6 +116,7 @@ try {
     # One raw request through TLS; returns the whole answer. The certificate is checked by thumbprint.
     function Invoke-TlsRequest([string]$Text) {
         $tcp = New-Object System.Net.Sockets.TcpClient('127.0.0.1', $tlsPort)
+        $tcp.ReceiveTimeout = 30000   # a connection left open fails the test instead of stalling it
         try {
             $cb = [System.Net.Security.RemoteCertificateValidationCallback] { param($o, $cert, $ch, $e) return ($cert.GetCertHashString() -eq $script:WantThumb) }
             $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, $cb)
@@ -131,6 +132,12 @@ try {
     $script:WantThumb = $c3.Certificate.Thumbprint
     $g = Invoke-TlsRequest "GET /api/voice/config?operator=a HTTP/1.1`r`nHost: localhost:$tlsPort`r`nX-Forwarded-Proto: evil`r`n`r`n"
     Assert-Case 'GET forwarded with the http host and one X-Forwarded-Proto' ($g -match '^HTTP/1\.1 200' -and $g -match [regex]::Escape("GET|/api/voice/config?operator=a|localhost:$webPort|https|")) $g
+    # The stub sends no length, so its answers are chunked and it keeps its side open for about 2 minutes.
+    Assert-Case 'a chunked answer ends the connection at its last chunk' ($g -match '(?im)^Transfer-Encoding: chunked' -and $g.EndsWith("0`r`n`r`n") -and $script:TotalMs -lt 5000) "$($script:TotalMs) ms"
+    $g = Invoke-TlsRequest "GET /api/version HTTP/1.1`r`nHost: localhost:$tlsPort`r`nX-Forwarded-Host: evil.example`r`n`r`n"
+    Assert-Case 'the address the browser used is passed on, a client copy dropped' ($g -match "\|site=localhost:$tlsPort(\r|$)" -and $g -notmatch 'evil') $g
+    $g = Invoke-TlsRequest "GET /api/version HTTP/1.1`r`nHost: localhost:99999`r`n`r`n"
+    Assert-Case 'bad port in Host refused' ($g -match '^HTTP/1\.1 400') $g
     $g = Invoke-TlsRequest "POST /api/voice/ptt/start HTTP/1.1`r`nHost: localhost`r`nContent-Length: 7`r`n`r`n{`"a`":1}"
     Assert-Case 'POST body forwarded' ($g -match [regex]::Escape('|{"a":1}')) $g
     $g = Invoke-TlsRequest "POST /webrtc/ptt/op-a/whip HTTP/1.1`r`nHost: localhost`r`nContent-Length: 3`r`n`r`nv=0"

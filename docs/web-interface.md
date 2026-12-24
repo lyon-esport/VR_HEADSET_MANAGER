@@ -102,7 +102,7 @@ CPU, GPU and skin temperatures are also recorded in the [metric history](#metric
 
 ## Config menu
 
-The **Config** menu (top right) lists every page: *Navigate* — Video Monitor, Headsets Monitoring, Headset Settings, Kiosk Screens, Recordings; *Applications management* — Headsets Apps, Known Apps; **Add New Headset**; Help & Diagnostics, Benchmark, App Configuration; and the **Dark mode** switch.
+The **Config** menu (top right) lists every page: *Navigate* — Video Monitor, Headsets Monitoring, Headset Settings, Kiosk Screens, Recordings; *Applications management* — Headsets Apps, Known Apps; **Add New Headset**; Help & Diagnostics, Benchmark, App Configuration; and the **Dark mode** switch. The pages of a [disabled feature](configuration.md#feature-switches) are not listed.
 
 ### App Configuration
 

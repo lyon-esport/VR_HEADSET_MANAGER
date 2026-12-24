@@ -1,7 +1,7 @@
 ###############################################################
 # video_quality_automation.ps1 - VQR (recommender) + VQO (auto-applier).
 #
-# Loaded by scripts_init.ps1 only when $global:VQA_Enabled is true.
+# Always loaded, so VQA can be turned on or off without a restart; callers check $global:VQA_Enabled.
 # All functions ASCII-only (no em dashes, no curly quotes, no accents).
 #
 # Layered design:

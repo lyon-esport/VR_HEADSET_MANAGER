@@ -23,6 +23,7 @@
 .EXAMPLE
     powershell.exe -NoProfile -File "<repo>\scripts\Test-PowerApi.ps1"
     powershell.exe -NoProfile -File "<repo>\scripts\Test-PowerApi.ps1" -BaseUrl http://localhost:8080
+    powershell.exe -NoProfile -File "<repo>\scripts\Test-PowerApi.ps1" -BaseUrl https://localhost:8443
 #>
 param([string]$BaseUrl = '')
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,8 @@ function Get-KnownHeadsets { return @(
 function Get-KnownKiosks { return @(
     [PSCustomObject]@{ ID = 1; Name = 'Entrance'; IPAddress = '10.0.0.21'; Port = 9222 },
     [PSCustomObject]@{ ID = 3; Name = 'Bar'; IPAddress = '10.0.0.23'; Port = 9222 }) }
+$script:kiosksOn = $true
+function Test-FeatureEnabled { param($Name) return $script:kiosksOn }
 $script:batchCalls = @(); $script:kioskCalls = @(); $script:waited = $false
 function Invoke-HeadsetShutdownBatch {
     param($Headsets, $adb, $AdbPort, $TimeoutSec, $Action = 'shutdown')
@@ -62,6 +65,8 @@ function Invoke-DbScalar { param($Name, $Parameters) return 0 }
 
 . (Join-Path $root 'modules\power_actions.ps1')
 . ([scriptblock]::Create((Get-FunctionText (Get-Text 'modules\Pode_WebServer\routes\routes_system.ps1') 'Test-VrhmActionRequestAllowed')))
+. ([scriptblock]::Create((Get-FunctionText (Get-Text 'modules\Pode_WebServer\routes\routes_system.ps1') 'Get-RequestSiteHost')))
+. ([scriptblock]::Create((Get-FunctionText (Get-Text 'modules\kiosk_functions.ps1') 'ConvertTo-KioskPageUrl')))
 
 # ------------------------------------------------------------------ ConvertTo-PowerOrder
 function Get-Order([string]$Json) { return (ConvertTo-PowerOrder -Body ($Json | ConvertFrom-Json)) }
@@ -97,6 +102,10 @@ Assert-Case 'targets: all = every registered headset and kiosk' (@($t.Headsets).
 $t = Get-PowerTargetList -Headsets @('Q3_RED', 'Q3 BLUE', '7', '1', 'NOPE') -Kiosks @(3, 9)
 Assert-Case 'targets: names in both forms and IDs, duplicates once' ((@($t.Headsets | ForEach-Object { $_.ID }) -join ',') -eq '1,2,7')
 Assert-Case 'targets: unknown entries reported' ((@($t.UnknownHeadsets) -join ',') -eq 'NOPE' -and (@($t.UnknownKiosks) -join ',') -eq '9' -and (@($t.Kiosks | ForEach-Object { $_.ID }) -join ',') -eq '3')
+$script:kiosksOn = $false
+$t = Get-PowerTargetList -Headsets 'all' -Kiosks 'all'
+Assert-Case "targets: no kiosk while the kiosk feature is off, headsets unchanged" ($t.Headsets.Count -eq 3 -and @($t.Kiosks).Count -eq 0)
+$script:kiosksOn = $true
 $t = Get-PowerTargetList -Headsets @() -Kiosks @()
 Assert-Case 'targets: empty lists select none' (@($t.Headsets).Count -eq 0 -and @($t.Kiosks).Count -eq 0)
 
@@ -122,6 +131,31 @@ $h['Sec-Fetch-Site'] = 'same-origin'; $h['Origin'] = 'http://10.0.0.5:8080'
 Assert-Case 'guard: same-origin page -> allowed' ((Test-VrhmActionRequestAllowed -Headers $h -HostHeader '10.0.0.5:8080' -Action 'power').Allowed)
 $h['Origin'] = 'http://evil.example'
 Assert-Case 'guard: foreign Origin -> refused' (-not (Test-VrhmActionRequestAllowed -Headers $h -HostHeader '10.0.0.5:8080' -Action 'power').Allowed)
+
+# ------------------------------------------------------------------ the same page over HTTPS
+# A request as the web server sees it: Host is the HTTP port, X-Forwarded-* come from the HTTPS front.
+function New-FakeRequest([string]$Peer, [hashtable]$Headers) {
+    $c = New-Object System.Collections.Specialized.NameValueCollection
+    $c['Host'] = '10.0.0.5:8080'; $c['X-VRHM-Action'] = 'power'; $c['Sec-Fetch-Site'] = 'same-origin'
+    foreach ($k in $Headers.Keys) { $c[$k] = $Headers[$k] }
+    return [PSCustomObject]@{ Headers = $c; RemoteEndPoint = [PSCustomObject]@{ Address = [System.Net.IPAddress]::Parse($Peer) } }
+}
+function Test-FakeRequest($Request) {
+    return (Test-VrhmActionRequestAllowed -Headers $Request.Headers -HostHeader (Get-RequestSiteHost -Request $Request) -Action 'power').Allowed
+}
+$front = @{ 'X-Forwarded-Proto' = 'https'; 'X-Forwarded-Host' = '10.0.0.5:8443' }
+Assert-Case 'https: page of the HTTPS port -> allowed' (Test-FakeRequest (New-FakeRequest '127.0.0.1' ($front + @{ Origin = 'https://10.0.0.5:8443' })))
+Assert-Case 'https: foreign Origin -> refused' (-not (Test-FakeRequest (New-FakeRequest '127.0.0.1' ($front + @{ Origin = 'https://evil.example' }))))
+Assert-Case 'https: same host, another port -> refused' (-not (Test-FakeRequest (New-FakeRequest '127.0.0.1' ($front + @{ Origin = 'https://10.0.0.5:9443' }))))
+Assert-Case 'https: forwarded address from another PC is ignored' (-not (Test-FakeRequest (New-FakeRequest '10.0.0.66' @{ 'X-Forwarded-Proto' = 'https'; 'X-Forwarded-Host' = 'evil.example'; Origin = 'https://evil.example' })))
+
+# ------------------------------------------------------------------ kiosk push from the HTTPS page
+$kp = @{ SiteHost = '10.0.0.5'; HttpsPort = 8443; HttpPort = 8080 }
+Assert-Case 'kiosk url: own HTTPS address -> HTTP one, rest untouched' ((ConvertTo-KioskPageUrl -Url 'https://10.0.0.5:8443/Q3_RED[video].html?nooverlay' @kp) -ceq 'http://10.0.0.5:8080/Q3_RED[video].html?nooverlay')
+Assert-Case 'kiosk url: localhost over HTTPS too' ((ConvertTo-KioskPageUrl -Url 'https://localhost:8443/?hidetopbar' @kp) -ceq 'http://localhost:8080/?hidetopbar')
+$other = @('https://example.com/a', 'https://example.com:8443/a', 'https://10.0.0.5/a', 'http://10.0.0.5:8080/a', 'about:blank')
+$changed = @($other | Where-Object { (ConvertTo-KioskPageUrl -Url $_ @kp) -cne $_ })
+Assert-Case 'kiosk url: other sites and HTTP unchanged' ($changed.Count -eq 0)
 
 # ------------------------------------------------------------------ static checks
 $web  = Get-Text 'modules\Pode_WebServer\web_routes.ps1'
@@ -176,6 +210,8 @@ if ($BaseUrl) {
     function Invoke-Live([string]$Path, [string]$Method = 'POST', [string]$Body = '', [hashtable]$Headers = @{}) {
         $req = [System.Net.HttpWebRequest]::Create($base + $Path)
         $req.Method = $Method; $req.Timeout = 15000
+        # -BaseUrl https://...:8443 : the certificate comes from the local CA of the tested server.
+        if ($base -like 'https:*') { $req.ServerCertificateValidationCallback = { $true } }
         foreach ($k in $Headers.Keys) { if ($k -eq 'Origin') { $req.Headers.Add('Origin', $Headers[$k]) } else { $req.Headers[$k] = $Headers[$k] } }
         if ($Method -eq 'POST') {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body); $req.ContentType = 'application/json'; $req.ContentLength = $bytes.Length
@@ -203,8 +239,11 @@ if ($BaseUrl) {
     Assert-Case 'live: host without confirm -> 400' ($r.Status -eq 400)
     $r = Invoke-Live '/api/power' -Body $dry -Headers @{ 'X-VRHM-Action' = 'power' }
     Assert-Case ('live: dryRun -> 200, nothing done ({0} headset(s), {1} kiosk(s) listed)' -f @($r.Json.headsets).Count, @($r.Json.kiosks).Count) ($r.Status -eq 200 -and $r.Json.ok -and $r.Json.dryRun -and $r.Json.action -eq 'restart' -and -not $r.Cors)
+    $r = Invoke-Live '/api/power' -Body $dry -Headers @{ 'X-VRHM-Action' = 'power'; 'Origin' = $base }
+    Assert-Case 'live: dryRun from the page of this address -> 200' ($r.Status -eq 200 -and $r.Json.ok -and $r.Json.dryRun)
     $r = Invoke-Live '/api/power' -Method 'OPTIONS'
-    Assert-Case 'live: preflight of /api/power grants no CORS' ($r.Status -eq 204 -and -not $r.Cors)
+    # 204 from the web server; the HTTPS front refuses OPTIONS itself (403).
+    Assert-Case 'live: preflight of /api/power grants no CORS' ($r.Status -eq $(if ($base -like 'https:*') { 403 } else { 204 }) -and -not $r.Cors)
 }
 
 Write-Host ''

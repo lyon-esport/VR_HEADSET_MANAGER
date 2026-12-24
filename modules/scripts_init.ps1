@@ -45,31 +45,13 @@ if (-not (Get-Module -Name EPS)) {
     }
 }
 
-# Pre-read config.json (cheap, no globals) to decide whether to load the VQA
-# module. When VideoQualityAutomation.enabled is false we skip
-# video_quality_automation.ps1 entirely so its functions, sub-menu and
-# background work cost zero.
-$vqaPreEnabled = $false
-$vqaPreConfigPath = if ($global:custom_config) { $global:custom_config } else { Join-Path $global:ScriptPath "config\config.json" }
-if (Test-Path -LiteralPath $vqaPreConfigPath) {
-    # Retried: a read landing on a Write-ConfigJson swap gets a sharing violation.
-    for ($vqaPreTry = 1; $vqaPreTry -le 4; $vqaPreTry++) {
-        try {
-            $vqaPreCfg = Get-Content -LiteralPath $vqaPreConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
-            if ($vqaPreCfg.VideoQualityAutomation -and $vqaPreCfg.VideoQualityAutomation.enabled) { $vqaPreEnabled = $true }
-            break
-        } catch { Start-Sleep -Milliseconds 100 }
-    }
-}
-
 $moduleFiles = Get-ChildItem -LiteralPath $ModulesPath -Filter "*.ps1" -File | Sort-Object Name |
     Where-Object {
         $_.Name -notlike "*_init.ps1" -and
 
         $_.Name -notlike "reaper.ps1" -and
         $_.Name -notlike "updater.ps1" -and
-        $_.Name -notlike "*_test.ps1" -and
-        ($vqaPreEnabled -or $_.Name -ne "video_quality_automation.ps1")
+        $_.Name -notlike "*_test.ps1"
     }
 
     if (-not $global:moduleSnapshots) { $global:moduleSnapshots = @{} }
@@ -519,7 +501,8 @@ function Invoke-AppShutdown {
 
     # 0. Restore VQA-applied parameters FIRST, without restarting any service:
     #    a restart after Stop-MediaMtx would leave an orphan mediamtx behind.
-    if ($global:VQA_Enabled -and (Get-Command Restore-VqaOriginals -ErrorAction SilentlyContinue)) {
+    #    Also when VQA was turned off meanwhile: what it had applied must not stay.
+    if (Get-Command Restore-VqaOriginals -ErrorAction SilentlyContinue) {
         try { Restore-VqaOriginals -NoServiceRestart | Out-Null } catch { }
     }
 

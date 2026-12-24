@@ -86,7 +86,7 @@ function Invoke-RouteInstalledapps {
                 $dn  = if ($_.DisplayName -and $_.DisplayName -ne $pkg) { $_.DisplayName } else { $pkg }
                 $sz  = 0L
                 if ($null -ne $_.SizeBytes) { [void][long]::TryParse([string]$_.SizeBytes, [ref]$sz) }
-                @{ package = $pkg; displayName = $dn; localIconPath = $_.LocalIconPath; version = $_.Version; pendingVersion = $_.PendingVersion; storeVersion = $_.StoreVersion; sizeBytes = $sz; favorite = ($favPkgs -contains $pkg -or $pkg -eq $metaHomePkg); thirdParty = (ConvertTo-BoolField $_.ThirdParty) }
+                @{ package = $pkg; displayName = $dn; localIconPath = $_.LocalIconPath; version = $_.Version; pendingVersion = $(if (Test-AppVersionNewer -Candidate $_.PendingVersion -Installed $_.Version) { $_.PendingVersion } else { '' }); storeVersion = $(if (Test-AppVersionNewer -Candidate $_.StoreVersion -Installed $_.Version) { $_.StoreVersion } else { '' }); sizeBytes = $sz; favorite = ($favPkgs -contains $pkg -or $pkg -eq $metaHomePkg); thirdParty = (ConvertTo-BoolField $_.ThirdParty) }
             } | Where-Object { $includeSystem -or $_.thirdParty } | Sort-Object { $_.displayName })
         } else {
             $appNamesLookup = Get-AppCatalogMap
@@ -136,6 +136,8 @@ function Invoke-RouteUninstallapp {
         $device = Get-BestAdbDevice -Headset $headset -AdbPort $adbPort
         if (-not $device) { throw "Could not connect to headset via ADB" }
         $ok = Uninstall-HeadsetApp -Device $device -PackageName $safePkg
+        # Out of the cached list too, or the app comes back in the page until the next full refresh.
+        if ($ok) { Update-InstalledAppsCacheDelta -HeadsetId ([int]$headset.ID) -Remove @($safePkg) | Out-Null }
         Send-JsonResponse -Response $response -Raw ($(if ($ok) { '{"ok":true}' } else { '{"ok":false,"error":"Uninstall failed or app not found"}' }))
     } catch {
         try {
@@ -189,7 +191,13 @@ function Invoke-RouteInstallProgress {
         if (-not $jobId) { throw "Missing jobId" }
         $pFile = Get-JobFilePath -Name "vrm_install_$jobId.json"
         if (Test-Path -LiteralPath $pFile) {
-            $raw = [System.IO.File]::ReadAllText($pFile)
+            # The install job may be writing the file right now: read again rather than answer an error.
+            $raw = ''
+            for ($try = 1; $try -le 5 -and -not $raw.EndsWith('}'); $try++) {
+                if ($try -gt 1) { Start-Sleep -Milliseconds 20 }
+                try { $raw = [System.IO.File]::ReadAllText($pFile) } catch { if ($try -eq 5) { throw } }
+            }
+            if (-not $raw.EndsWith('}')) { throw 'Progress not readable, try again' }
             Send-JsonResponse -Response $response -Raw $raw
         } else {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ error = "Job not found" }
@@ -200,7 +208,8 @@ function Invoke-RouteInstallProgress {
     return
 }
 
-# API: POST /api/install-cancel  body: {"jobId":"xxx"}
+# API: POST /api/install-cancel  body: {"jobId":"xxx"[,"uploadId":"yyy"]}
+# Stops a running install and / or deletes the uploaded files (either id may be alone).
 function Invoke-RouteInstallCancel {
     # POST /api/install-cancel
     param([Parameter(Mandatory = $true)] $Context)
@@ -209,27 +218,32 @@ function Invoke-RouteInstallCancel {
 
     try {
         $body = Read-RequestBody -Request $request -Response $response -MaxBytes 65536
-        $json  = $body | ConvertFrom-Json
-        $jobId = [regex]::Match([string]$json.jobId, '^[a-f0-9]+$').Value
-        if (-not $jobId) { throw "Invalid jobId" }
+        $json     = $body | ConvertFrom-Json
+        $jobId    = [regex]::Match([string]$json.jobId, '^[a-f0-9]+$').Value
+        $uploadId = [regex]::Match([string]$json.uploadId, '^[a-f0-9]{32}$').Value
+        if (-not $jobId -and -not $uploadId) { throw "Invalid jobId" }
 
-        if ($script:installJobs.ContainsKey($jobId)) {
-            $j = $script:installJobs[$jobId]
-            try { Stop-Job  -Job $j -ErrorAction SilentlyContinue } catch {}
-            try { Remove-Job -Job $j -Force -ErrorAction SilentlyContinue } catch {}
-            $script:installJobs.Remove($jobId)
-        }
+        if ($jobId) {
+            if ($script:installJobs.ContainsKey($jobId)) {
+                $j = $script:installJobs[$jobId]
+                try { Stop-Job  -Job $j -ErrorAction SilentlyContinue } catch {}
+                try { Remove-Job -Job $j -Force -ErrorAction SilentlyContinue } catch {}
+                $script:installJobs.Remove($jobId)
+            }
 
-        $pFile = Get-JobFilePath -Name "vrm_install_$jobId.json"
-        if (Test-Path -LiteralPath $pFile) {
-            try {
-                $prog = [System.IO.File]::ReadAllText($pFile) | ConvertFrom-Json
-                if ($prog.adbPid -and $prog.adbPid -gt 0) {
-                    Stop-Process -Id $prog.adbPid -Force -ErrorAction SilentlyContinue
-                }
-            } catch {}
-            [System.IO.File]::WriteAllText($pFile, '{"step":"cancelled","pct":0,"file":"","error":"","adbPid":0}')
+            $pFile = Get-JobFilePath -Name "vrm_install_$jobId.json"
+            if (Test-Path -LiteralPath $pFile) {
+                try {
+                    # Only an adb process: the id may have been given to another program since.
+                    $prog = [System.IO.File]::ReadAllText($pFile) | ConvertFrom-Json
+                    if ($prog.adbPid -and $prog.adbPid -gt 0) {
+                        Get-Process -Id $prog.adbPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'adb' } | Stop-Process -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {}
+                [System.IO.File]::WriteAllText($pFile, '{"step":"cancelled","pct":0,"file":"","error":"","adbPid":0}')
+            }
         }
+        if ($uploadId) { Remove-AppInstallUpload -UploadId $uploadId }
 
         Send-JsonResponse -Response $response -Body @{ ok = $true }
     } catch {
@@ -403,10 +417,63 @@ function Invoke-RouteRefreshHeadsetAppsCache {
     return
 }
 
-# API: POST /api/installapk
-# Mode A (binary upload): Content-Type: application/octet-stream, headers X-Headset-Name + X-File-Name
-# Mode B (overwrite confirm): JSON body {"name","tempId","overwrite":true}
-# Mode C (local folder path): JSON body {"name","path"[,"overwrite":true]}
+# API: POST /api/install-upload  body: {"files":[{"path":"MyGame/game.apk","size":123}]}
+# Opens an upload. Returns {ok,uploadId,chunkBytes}: the page then sends each file in pieces of
+# chunkBytes to /api/install-upload/chunk and starts the install with /api/installapk.
+function Invoke-RouteInstallUpload {
+    # POST /api/install-upload
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+
+    try {
+        $body = Read-RequestBody -Request $request -Response $response -MaxBytes 1048576
+        $json = $body | ConvertFrom-Json
+        $up   = New-AppInstallUpload -Files @($json.files)
+        if ($up.Ok) { Send-JsonResponse -Response $response -Body @{ ok = $true; uploadId = $up.UploadId; chunkBytes = $up.ChunkBytes } }
+        else        { Send-JsonResponse -Response $response -StatusCode 400 -Body @{ ok = $false; error = $up.Error } }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/install-upload/chunk?uploadId=<id>&file=<n>&chunk=<n>  body: the bytes (application/octet-stream)
+# The accept loop received the body off-thread (ADR-0049); this only moves it in place. Sending a
+# piece again replaces it, so the page can retry.
+function Invoke-RouteInstallUploadChunk {
+    # POST /api/install-upload/chunk
+    param([Parameter(Mandatory = $true)] $Context)
+    $request  = $Context.Request
+    $response = $Context.Response
+
+    try {
+        $q    = [string]$request.Url.Query
+        $path = ''
+        if ($q -match '[?&]uploadId=([a-f0-9]{32})(&|$)') {
+            $upId = $Matches[1]
+            if ($q -match '[?&]file=(\d{1,6})(&|$)') {
+                $fileNo = [int]$Matches[1]
+                if ($q -match '[?&]chunk=(\d{1,6})(&|$)') { $path = Get-AppInstallChunkPath -UploadId $upId -File $fileNo -Chunk ([int]$Matches[1]) }
+            }
+        }
+        if (-not $path) {
+            Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'Upload not found or expired' }
+            return
+        }
+        $save = Save-RequestBodyToFile -Request $request -Path $path -MaxBytes $script:AppInstallChunkBytes
+        if ($save.TooBig) { Send-JsonResponse -Response $response -StatusCode 413 -Body @{ ok = $false; error = 'body too large' } }
+        else              { Send-JsonResponse -Response $response -Body @{ ok = $true; length = $save.Length } }
+    } catch {
+        Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
+    } finally { Close-HttpResponse -Response $response }
+    return
+}
+
+# API: POST /api/installapk  body: {"name":"Q3_BLUE","uploadId":"<id>"[,"overwrite":true]}
+#   or {"name":"Q3_BLUE","path":"D:\\Apps\\MyGame"[,"overwrite":true]} for an APK or a folder of the server PC.
+# Optional header X-Transport: usb | wifi. Returns {ok,jobId}; follow it with /api/install-progress.
+# When the app is already installed the job ends at step 'confirm': call again with overwrite.
 function Invoke-RouteInstallapk {
     # POST /api/installapk
     param([Parameter(Mandatory = $true)] $Context)
@@ -414,8 +481,7 @@ function Invoke-RouteInstallapk {
     $response = $Context.Response
 
     try {
-        $contentType = $request.ContentType -replace ';.*','' | ForEach-Object { $_.Trim() }
-        $transport   = $request.Headers['X-Transport']  # 'usb', 'wifi', or empty (auto)
+        $transport = $request.Headers['X-Transport']  # 'usb', 'wifi', or empty (auto)
 
         # Helper: resolve device by transport preference.
         #
@@ -450,120 +516,36 @@ function Invoke-RouteInstallapk {
             return Get-BestAdbDevice -Headset $headset2 -AdbPort $adbPort -adb $adbPath
         }
 
-        # Helper: start the install background job and respond with jobId
-        $startJob = {
-            param($deviceId2, $installPath2, $isFolder2, $obbPath2, $pkgName2, $cleanupApk2)
-            $jobId    = [guid]::NewGuid().ToString('N')
-            $pFile    = Get-JobFilePath -Name "vrm_install_$jobId.json"
-            [System.IO.File]::WriteAllText($pFile, '{"step":"queued","pct":0,"file":"","error":"","adbPid":0}')
-            $job = Start-Job -ScriptBlock $installJobBlock -ArgumentList $adbPath, $deviceId2, $installPath2, $isFolder2, $obbPath2, $pkgName2, $pFile, $cleanupApk2
-            $script:installJobs[$jobId] = $job
-            Send-JsonResponse -Response $response -Body @{ ok = $true; jobId = $jobId }
-        }
+        $body = Read-RequestBody -Request $request -Response $response -MaxBytes 65536
+        $json     = $body | ConvertFrom-Json
+        $safeName = [regex]::Match(([string]$json.name -replace ' ','_'), '^[\w\-]+$').Value
+        if (-not $safeName) { throw "Invalid headset name" }
 
-        if ($contentType -eq 'application/octet-stream') {
-            # Mode A: binary APK upload
-            $safeNameRaw  = $request.Headers['X-Headset-Name']
-            $safeFileName = [regex]::Match($request.Headers['X-File-Name'], '^[\w\.\-]+\.apk$').Value
-            $safeName     = [regex]::Match(($safeNameRaw -replace ' ','_'), '^[\w\-]+$').Value
-            if (-not $safeName -or -not $safeFileName) { throw "Invalid upload headers" }
-
-            $rows    = Get-KnownHeadsets
-            $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
-            if (-not $headset) { throw "Headset not found" }
-            $device = & $resolveDevice $headset
-            if (-not $device) { throw "Could not connect to headset via ADB" }
-
-            # Stream the body straight to a temp file (S6-2): never held in memory.
-            # The cap is a constant (4 GB: an APK plus OBB-sized upload), enforced up
-            # front on ContentLength64 and again while copying (a chunked body has
-            # length -1). An over-cap upload leaves no partial file behind.
-            $maxUploadBytes = 4GB
-            if ($request.ContentLength64 -gt $maxUploadBytes) {
-                Send-JsonResponse -Response $response -StatusCode 413 -Body @{ ok = $false; error = 'body too large' }
-                return
-            }
-            $tempPath = Get-JobFilePath -Name "vrmapk_${safeName}_${safeFileName}"
-            # The accept loop already received the upload off-thread (ADR-0049): this moves
-            # it in place. An over-cap upload leaves no partial file behind.
-            $apkSave = Save-RequestBodyToFile -Request $request -Path $tempPath -MaxBytes $maxUploadBytes
-            if ($apkSave.TooBig) {
-                Send-JsonResponse -Response $response -StatusCode 413 -Body @{ ok = $false; error = 'body too large' }
-                return
-            }
-
-            $pkgName     = [System.IO.Path]::GetFileNameWithoutExtension($safeFileName)
-            $pmOut       = Invoke-AdbCmd -Device $device -Command "shell pm list packages $pkgName"
-            $isInstalled = $pmOut -ne $false -and ($pmOut -match "package:$([regex]::Escape($pkgName))")
-            if ($isInstalled) {
-                $verLine = (Invoke-AdbCmd -Device $device -Command "shell dumpsys package $pkgName" | Select-String 'versionName') | Select-Object -First 1
-                $curVer  = if ($verLine -match 'versionName=(\S+)') { $Matches[1] } else { '' }
-                $tempId  = "vrmapk_${safeName}_${safeFileName}"
-                Send-JsonResponse -Response $response -Body @{ ok = $false; alreadyInstalled = $true; package = $pkgName; installedVersion = $curVer; tempId = $tempId }
-            } else {
-                & $startJob $device.DeviceId $tempPath $false '' $pkgName $true
-            }
-
+        $uploadId = ''
+        $srcPath  = ''
+        if ($json.uploadId) {
+            $uploadId = [string]$json.uploadId
+            if (-not (Get-AppInstallChunkPath -UploadId $uploadId -File 0 -Chunk 0)) { throw "Upload not found or expired" }
+        } elseif ([string]$json.path) {
+            $rawPath = ([string]$json.path).Trim().Trim('"')
+            try { $srcPath = [System.IO.Path]::GetFullPath($rawPath) } catch { throw "Invalid path" }
+            if (-not (Test-Path -LiteralPath $srcPath)) { throw "Path not found on the VRHM server: $srcPath" }
         } else {
-            # Mode B or C: JSON body
-            $body = Read-RequestBody -Request $request -Response $response -MaxBytes 65536
-            $json     = $body | ConvertFrom-Json
-            $safeName = [regex]::Match(($json.name -replace ' ','_'), '^[\w\-]+$').Value
-            if (-not $safeName) { throw "Invalid headset name" }
-
-            $rows    = Get-KnownHeadsets
-            $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
-            if (-not $headset) { throw "Headset not found" }
-            $device = & $resolveDevice $headset
-            if (-not $device) { throw "Could not connect to headset via ADB" }
-
-            if ($json.tempId) {
-                # Mode B: overwrite-confirmed APK (temp file already on disk)
-                $safeTempId = [regex]::Match($json.tempId, '^vrmapk_[\w\-]+_[\w\.\-]+\.apk$').Value
-                if (-not $safeTempId) { throw "Invalid tempId" }
-                $tempPath = Get-JobFilePath -Name $safeTempId
-                if (-not (Test-Path -LiteralPath $tempPath)) { throw "Temp file not found or expired" }
-                $pkgName  = [System.IO.Path]::GetFileNameWithoutExtension(([System.IO.Path]::GetFileName($safeTempId) -replace '^vrmapk_[\w\-]+_',''))
-                & $startJob $device.DeviceId $tempPath $false '' $pkgName $true
-
-            } elseif ($json.path) {
-                # Mode C: local folder/file path
-                $rawPath = [string]$json.path
-                if ($rawPath -match "`0" -or $rawPath.Trim() -eq '') { throw "Invalid path" }
-                try { $safePath = [System.IO.Path]::GetFullPath($rawPath) } catch { throw "Invalid path" }
-                if (-not $safePath) { throw "Invalid path" }
-                $overwrite = [bool]$json.overwrite
-                $isFolder  = Test-Path -LiteralPath $safePath -PathType Container
-
-                # Find APK to determine package name
-                $pkgName = if ($isFolder) {
-                    $apks = @(Get-ChildItem -LiteralPath $safePath -Filter '*.apk' -File -ErrorAction SilentlyContinue)
-                    if ($apks.Count -eq 0) { throw "No APK file found in folder" }
-                    [System.IO.Path]::GetFileNameWithoutExtension($apks[0].Name)
-                } else {
-                    [System.IO.Path]::GetFileNameWithoutExtension($safePath)
-                }
-
-                # Pre-check: already installed?
-                if (-not $overwrite) {
-                    $allApps     = Get-HeadsetInstalledApps -Device $device -ThirdPartyOnly:$false -adb $adbPath
-                    $isInstalled = [bool]($allApps | Where-Object { $_.PackageName -eq $pkgName })
-                    if ($isInstalled) {
-                        $verMatch = Invoke-AdbCmd -Device $device -Command "shell dumpsys package $pkgName" -adb $adbPath | Select-String 'versionName' | Select-Object -Last 1
-                        $curVer   = if ($verMatch -and "$verMatch" -match 'versionName=(\S+)') { $Matches[1] } else { '' }
-                        Send-JsonResponse -Response $response -Body @{ ok = $false; alreadyInstalled = $true; package = $pkgName; installedVersion = $curVer }
-                        return  # finally will close response
-                    }
-                }
-
-                $obbPath = if ($isFolder) { Join-Path $safePath $pkgName } else { '' }
-
-                & $startJob $device.DeviceId $safePath $isFolder $obbPath $pkgName $false
-
-            } else {
-                throw "Missing tempId or path"
-            }
+            throw "Missing uploadId or path"
         }
+
+        $rows    = Get-KnownHeadsets
+        $headset = $(@($rows).Where({ ($_.Name -replace ' ','_') -eq $safeName }, 'First'))
+        if (-not $headset) { throw "Headset not found" }
+        $device = & $resolveDevice $headset
+        if (-not $device) { throw "Could not connect to headset via ADB" }
+
+        $jobId = [guid]::NewGuid().ToString('N')
+        $pFile = Get-JobFilePath -Name "vrm_install_$jobId.json"
+        [System.IO.File]::WriteAllText($pFile, '{"step":"queued","pct":0,"file":"","error":"","adbPid":0}')
+        $plan = ConvertTo-Json -Compress -InputObject @{ adb = $adbPath; deviceId = $device.DeviceId; uploadId = $uploadId; path = $srcPath; overwrite = [bool]$json.overwrite; companionPackage = [string]$global:CompanionPackageName }
+        $script:installJobs[$jobId] = Start-Job -ScriptBlock $installJobBlock -ArgumentList $ScriptPath, $plan, $pFile
+        Send-JsonResponse -Response $response -Body @{ ok = $true; jobId = $jobId }
     } catch {
         Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = $_.Exception.Message }
     } finally {

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="assets/topbar.css">
   <script src="assets/vrhm_common.js"></script>
   <script src="assets/topbar.js"></script>
+  <script src="assets/features.js"></script>
   <script src="assets/offline_guard.js"></script>
   <script src="assets/live_events.js"></script>
   <script src="assets/accessories.js"></script>
@@ -912,9 +913,7 @@
         </svg>
         <span class="shutdown-all-label">Shutdown All</span>
       </button>
-      <script>document.write(TopBar.monitoringBtnHTML)</script>
-      <script>document.write(TopBar.manageDevicesBtnHTML)</script>
-      <script>document.write(TopBar.configMenuHTML)</script>
+      <script>document.write(TopBar.navHTML)</script>
     </div>
   </header>
 
@@ -996,7 +995,7 @@
         This will power off every ADB-connected headset.
       </div>
       <div id="shutdownAllList"></div>
-      <label class="shutdown-all-modal__app-row shutdown-all-modal__kiosk-row is-disabled" id="shutdownAllKioskRow">
+      <label class="shutdown-all-modal__app-row shutdown-all-modal__kiosk-row is-disabled" id="shutdownAllKioskRow" data-feature="kiosks">
         <input type="checkbox" id="shutdownAllKioskChk" disabled>
         <span id="shutdownAllKioskLabel">Also shutdown kiosk computers (checking...)</span>
       </label>
@@ -1144,7 +1143,7 @@
               </button>
               <span class="adv-note" id="adv-keepawake-note"></span>
             </div>
-            <div class="adv-field">
+            <div class="adv-field" data-feature="talk">
               <label title="Off: operators cannot talk to this headset from the Talk page. Can also be switched in the VRHM Companion app on the headset.">Talk</label>
               <button class="toggle-btn" id="adv-voice-toggle" style="font-size:.8rem;">
                 <span id="adv-voice-label">--</span>
@@ -1536,7 +1535,7 @@
               '<img id="app-icon-' + esc(dn) + '" style="width:14px;height:14px;border-radius:2px;object-fit:cover;flex-shrink:0;display:none" />' +
               '<span id="app-name-' + esc(dn) + '" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">-</span>' +
             '</span>' +
-            '<button class="card-launch-btn" data-launch-app="' + esc(dn) + '" title="Launch an app">' +
+            '<button class="card-launch-btn" data-feature="apps" data-launch-app="' + esc(dn) + '" title="Launch an app">' +
               '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
                 '<polygon points="5 3 19 12 5 21 5 3"/>' +
               '</svg>' +
@@ -4826,7 +4825,7 @@
     TopBar.initManageDevicesBtn();
     function _handleHash() {
       if (window.location.hash === '#manage') { window.location.hash = ''; openNewDevicesModal(); }
-      if (window.location.hash === '#launch' && _headsetFilter) { window.location.hash = ''; openLaunchModal(_headsetFilter); }
+      if (window.location.hash === '#launch' && _headsetFilter && VRHMFeatures.on('apps')) { window.location.hash = ''; openLaunchModal(_headsetFilter); }
     }
     _handleHash();
     window.addEventListener('hashchange', _handleHash);

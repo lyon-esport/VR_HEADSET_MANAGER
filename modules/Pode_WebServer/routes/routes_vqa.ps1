@@ -46,7 +46,7 @@ function Invoke-RouteVqaStatus {
     try {
         $derivedVqo = ($global:VQA_AutoApplyProfiles -or $global:VQA_AutoApplyHeadsets -or $global:VQA_AutoApplyMediaMtx)
         Send-JsonResponse -Response $response -Body @{
-            enabled              = [bool]$global:VQA_Enabled
+            enabled              = [bool](Test-FeatureEnabled -Name vqa)
             auto_apply_profiles  = [bool]$global:VQA_AutoApplyProfiles
             auto_apply_headsets  = [bool]$global:VQA_AutoApplyHeadsets
             auto_apply_mediamtx  = [bool]$global:VQA_AutoApplyMediaMtx
@@ -70,7 +70,7 @@ function Invoke-RouteVqaApply {
     $response = $Context.Response
 
     try {
-        if (-not $global:VQA_Enabled) {
+        if (-not (Test-FeatureEnabled -Name vqa)) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'VQA disabled' }
         } else {
             $bodyText = (Read-RequestBody -Request $request -Response $response -MaxBytes 65536)
@@ -93,7 +93,7 @@ function Invoke-RouteVqaRestore {
     $response = $Context.Response
 
     try {
-        if (-not $global:VQA_Enabled) {
+        if (-not (Test-FeatureEnabled -Name vqa)) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'VQA disabled' }
         } else {
             $ok = Reset-VqaToOriginals
@@ -116,7 +116,7 @@ function Invoke-RouteVqaToggleAutoApply {
     $response = $Context.Response
 
     try {
-        if (-not $global:VQA_Enabled) {
+        if (-not (Test-FeatureEnabled -Name vqa)) {
             Send-JsonResponse -Response $response -StatusCode 404 -Body @{ ok = $false; error = 'VQA disabled' }
         } else {
             $bodyText = (Read-RequestBody -Request $request -Response $response -MaxBytes 65536)
@@ -187,9 +187,7 @@ function Invoke-RouteComputerMonitoring {
         }
     } catch {
         try { Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' } } catch {}
-    } finally {
-        try { $response.Close() } catch {}
-    }
+    } finally { Close-HttpResponse -Response $response }
     return
 }
 
@@ -212,9 +210,7 @@ function Invoke-RouteVqaRecommendation {
         }
     } catch {
         try { Send-JsonResponse -Response $response -StatusCode 500 -Body @{ ok = $false; error = 'server error' } } catch {}
-    } finally {
-        try { $response.Close() } catch {}
-    }
+    } finally { Close-HttpResponse -Response $response }
     return
 }
 

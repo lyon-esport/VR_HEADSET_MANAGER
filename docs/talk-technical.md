@@ -13,7 +13,7 @@ Operators talk to headsets from a browser and hear the players' microphones. Bac
 | Operator voice | browser -> headsets | WHIP publish to MediaMTX `ptt/op-<operator>`; the VRHM Companion app of each target plays it over RTSP (`POST /voice/play`, `/voice/stop` on port 8765, sent to all targets in parallel). An announcement is `exclusive`: the headset silences its other voices. |
 | Player voice | headset -> browser | Companion app microphone (G.722 or Opus, 20 ms packets) -> MediaMTX `mic/<headset>` -> WHEP in the page. scrcpy audio is the fallback (`PTT.headset_mic_source`). |
 | Conference | headsets <-> headsets | Mixer process `modules\voice\voice_mixer_host.ps1` + `voice_mixer.cs`: plays the loudest voices (`conference_max_speakers`) back to the players of the group. |
-| HTTPS | phone / tablet -> server | Allowlisted TLS front `VrhmTalkTlsProxy` on `PTT.https_port` (8443) inside the web server process, local CA in `data\https`. A request on a kept upstream connection that died is retried once, GET / HEAD only. |
+| HTTPS | phone / tablet -> server | Allowlisted TLS front `VrhmTalkTlsProxy` on `PTT.https_port` (8443) inside the web server process, local CA in `data\https`. A request on a kept upstream connection that died is retried once, GET / HEAD only. The whole web UI works on this port; `X-Forwarded-Host` carries the address the browser used, for the same-site checks (`Get-RequestSiteHost`). |
 | Stream Deck | key -> Talk page | `/api/voice/remote-ptt` lease queue, read by the Talk page of that operator; the voice is that page's microphone. |
 
 ## State
@@ -26,7 +26,7 @@ Operators talk to headsets from a browser and hear the players' microphones. Bac
 
 - **Periodic clean-up:** the VRMonitor slow tick runs `Invoke-VoiceStateMaintenanceTick` every 30 s: ready links nobody renews, dead listens and ended sounds are closed, and `Stop-VoiceUnheardListens` stops a listen whose `mic/<headset>` path had no reader on two checks (not recorded, not in a conference).
 - **STOP ALL** raises the stop epoch; a talk, a listen or a ready link set up meanwhile is undone (`Set-VoiceReady` is fenced too). Headsets that are not connected do not make it report a failure.
-- **Talk on / off** (`PTT.enabled`) is followed by every process within a second (`Update-VoiceEnabledFromConfig` watches config.json).
+- **Talk on / off** (`PTT.enabled`) is followed by every process within a second (`Sync-FeatureSwitches` watches config.json, as for the other [feature switches](configuration.md#feature-switches)).
 - **Cross-site guard:** a POST to `/api/voice/*` whose `Origin` is another host, or marked `Sec-Fetch-Site: cross-site`, is refused with 403 (`Test-VoiceRequestAllowed`). No header is required, so the Stream Deck plugin and scripts are unaffected.
 
 ## Web API (`/api/voice/...`)
@@ -55,7 +55,7 @@ Errors: 400 bad input, 403 not allowed, 404 unknown group, 409 Talk disabled.
 | `conference_start_sound`, `conference_stop_sound`, `conference_max_speakers` | rise, fall, 4 | Conference sounds and voices mixed at once. |
 | `headset_mic_source`, `listen_codec`, `listen_agc` | auto, g722, true | Who sends the player microphone, its codec, PC levelling of quiet microphones. |
 | `ready_player_mics`, `answer_tail_sec` | true, 0 | Keep player microphones ready (unheard); seconds players stay heard after a walkie release. |
-| `https_enabled`, `https_port` | true, 8443 | HTTPS Talk page for phones and tablets (a port change needs a restart). |
+| `https_enabled`, `https_port` | true, 8443 | HTTPS copy of the whole site, independent of `PTT.enabled` (a port change needs a restart). |
 
 Every key has a default in `modules\config_files_loader.ps1` (`$global:PTT_<key>`, read through `Get-VoiceSetting`) and is edited on the configuration page, section Talk.
 

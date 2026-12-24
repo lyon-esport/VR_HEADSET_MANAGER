@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="assets/topbar.css">
   <script src="assets/topbar.js"></script>
+  <script src="assets/features.js"></script>
   <script src="assets/offline_guard.js" data-no-reload></script>
   <script src="assets/hotkey.js"></script>
   <style>
@@ -291,9 +292,7 @@
     <script>document.write(TopBar.brandHTML)</script>
     <div class="v-sep"></div>
     <div class="topbar-right">
-      <script>document.write(TopBar.monitoringBtnHTML)</script>
-      <script>document.write(TopBar.manageDevicesBtnHTML)</script>
-      <script>document.write(TopBar.configMenuHTML)</script>
+      <script>document.write(TopBar.navHTML)</script>
     </div>
   </header>
 
@@ -455,6 +454,16 @@
         <span class="acc-chevron">&#9654;</span>
       </button>
       <div class="acc-body" id="acc-kiosks-body"></div>
+    </div>
+
+    <!-- Applications management -->
+    <div class="acc" id="acc-apps">
+      <button class="acc-hdr" onclick="accToggle('acc-apps')">
+        <svg class="acc-hdr-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        Applications
+        <span class="acc-chevron">&#9654;</span>
+      </button>
+      <div class="acc-body" id="acc-apps-body"></div>
     </div>
 
     <!-- Services & Network -->
@@ -776,6 +785,15 @@
       });
     }
 
+    // The on / off switch of each feature (see assets/features.js). The settings below a switch are hidden while it is off.
+    var FEATURE_PATHS = ['Kiosks.enabled', 'PTT.enabled', 'VideoQualityAutomation.enabled', 'Apps.enabled'];
+    // Value of a field as the app applies it: a config.json older than a feature switch has no key for it and
+    // the feature runs. Same defaults as Get-FeatureSwitchValue (only VQA is off without its key).
+    function cfgShown(path) {
+      var v = cfgGet(_cfg, path);
+      return (v == null && FEATURE_PATHS.indexOf(path) !== -1) ? path !== 'VideoQualityAutomation.enabled' : v;
+    }
+
     // ── Auto-save ────────────────────────────────────────────────────────────
     function saveField(path, value, statusEl) {
       if (!_cfg) return;
@@ -794,6 +812,7 @@
           setTimeout(function() { statusEl.textContent = ''; statusEl.className = 'fld-status'; }, 2000);
         }
         if (j.ok) {
+          if (FEATURE_PATHS.indexOf(path) !== -1) VRHMFeatures.refresh();   // the menus of the page follow at once
           var r = j.restarted || {};
           if (r.requested) {
             // The restart runs in the monitor process a moment after this answer.
@@ -822,6 +841,7 @@
         var curStr = String(el.checked);
         defEl.style.display = (curStr === defVal) ? 'none' : '';
       }
+      document.querySelectorAll('.fld-master[data-master="' + path + '"]').forEach(function(box) { box.hidden = !el.checked; });
       saveField(path, el.checked, st);
     }
 
@@ -983,7 +1003,7 @@
     // ── Field renderer ───────────────────────────────────────────────────────
     function renderFieldRow(f) {
       var path    = f.path;
-      var val     = cfgGet(_cfg, path);
+      var val     = cfgShown(path);
       var defVal  = _defaults ? cfgGet(_defaults, path) : undefined;
       var valStr  = (val != null) ? String(val) : '';
       var defStr  = (!f.noDefault && defVal != null) ? String(defVal) : null;
@@ -1065,8 +1085,9 @@
 
     function renderSection(fields, targetId) {
       if (!fields || !_cfg) return;
-      var html = '';
+      var html = '', inMaster = false;
       fields.forEach(function(f) {
+        if (f.always && inMaster) { html += '</div>'; inMaster = false; }   // still useful while the feature is off
         if (f.type === 'subgroup') {
           html += '<div class="fld-subgroup">' + esc(f.label) + '</div>';
         } else if (f.type === 'opnames') {
@@ -1077,8 +1098,13 @@
           setTimeout(function () { if (_sounds) renderSounds(); loadSounds(); }, 0);
         } else {
           html += renderFieldRow(f);
+          if (FEATURE_PATHS.indexOf(f.path) !== -1) {
+            html += '<div class="fld-master" data-master="' + f.path + '"' + (cfgShown(f.path) ? '' : ' hidden') + '>';
+            inMaster = true;
+          }
         }
       });
+      if (inMaster) html += '</div>';
       var el = document.getElementById(targetId);
       if (el) el.innerHTML = html;
     }
@@ -1269,6 +1295,10 @@
           desc: 'Enable the built-in HTTP web server. Requires restart.' },
         { path: 'WebServer.port', label: 'Port', type: 'number', min: 1, max: 65535,
           desc: 'HTTP port for the web UI. Default: 8080. Full restart required.' },
+        { path: 'PTT.https_enabled', label: 'HTTPS site', type: 'boolean',
+          desc: 'Also serve the whole site over HTTPS, next to the normal HTTP one, which keeps working. Browsers on tablets and phones only give the microphone to an HTTPS page, so the Talk page opened from another device is sent there.' },
+        { path: 'PTT.https_port', label: 'HTTPS port', type: 'number', min: 1024, max: 65535,
+          desc: 'Port of the HTTPS site. After a change, restart the application so the Windows firewall rule is updated (one administrator prompt).' },
         { path: 'WebServer.openBrowserOnStartup', label: 'Auto-Open Browser on Startup', type: 'boolean',
           desc: 'Automatically open the default web browser to the dashboard when the application starts. Enabled by default.' },
         { type: 'subgroup', label: 'mDNS Responder' },
@@ -1421,7 +1451,7 @@
       ],
       'acc-ptt-body': [
         { path: 'PTT.enabled', label: 'Enabled', type: 'boolean',
-          desc: 'Allow the operator to talk to players and to listen to their headset microphone. When off, talk requests are refused. Takes effect on the next request, no restart.' },
+          desc: 'Allow the operator to talk to players and to listen to their headset microphone. When off, every communication ends and the Talk page, tab and buttons disappear. No restart.' },
         { path: 'PTT.chime', label: 'Chime', type: 'boolean',
           desc: 'The headset plays a short tone when an operator starts talking.' },
         { type: 'subgroup', label: 'Sounds' },
@@ -1460,10 +1490,6 @@
           desc: 'Receive buffer on the headset. Lower = less delay, higher = fewer audio glitches on poor WiFi.' },
         { path: 'PTT.companion_timeout_ms', label: 'Headset reply timeout', type: 'number', min: 300, max: 5000, unit: 'ms',
           desc: 'How long VRHM waits for each headset to confirm a talk start or stop. A headset that does not answer in time is reported as failed.' },
-        { path: 'PTT.https_enabled', label: 'HTTPS Talk page', type: 'boolean',
-          desc: 'Also serve the Talk page over HTTPS, next to the normal HTTP site. Browsers on tablets and phones only give the microphone to an HTTPS page. Only the Talk page opened from another device is sent there; everything else stays on HTTP.' },
-        { path: 'PTT.https_port', label: 'HTTPS port', type: 'number', min: 1024, max: 65535,
-          desc: 'Port of the HTTPS Talk page. After a change, restart the application so the Windows firewall rule is updated (one administrator prompt).' },
         { type: 'subgroup', label: 'Random operator names' },
         { type: 'opnames' }
       ],
@@ -1488,14 +1514,20 @@
         { path: 'Recordings.playback.idle_timeout_sec', label: 'Idle Timeout', type: 'number', min: 10, max: 3600, unit: 'seconds',
           desc: 'A preview whose browser tab stopped responding is stopped after this delay.' }
       ],
+      'acc-apps-body': [
+        { path: 'Apps.enabled', label: 'Enabled', type: 'boolean',
+          desc: 'Install, update, launch and favourite applications. When off, the Applications pages, the launch buttons and the periodic application scan of the headsets are off. The running application stays shown, and favourites are kept. No restart.' }
+      ],
       'acc-kiosks-body': [
+        { path: 'Kiosks.enabled', label: 'Enabled', type: 'boolean',
+          desc: 'Manage kiosk screens. When off, the Kiosk Screens page and every kiosk button are hidden and VRHM no longer checks, captures or commands the kiosks. The kiosk list is kept. No restart.' },
         { type: 'subgroup', label: 'Screen preview' },
         { path: 'Kiosks.screenshot_interval_sec', label: 'Screenshot Interval', type: 'number', min: 0, max: 3600, unit: 'seconds',
           desc: 'How often each kiosk screen is captured for the thumbnail on the Kiosk Screens page (0 = off, minimum 15). Needs the kiosk Chrome debug port reachable from this PC. Pushing a URL always captures 5 s and 10 s after the push.' }
       ],
       'acc-vqa-body': [
         { path: 'VideoQualityAutomation.enabled', label: 'Enable VQA', type: 'boolean',
-          desc: 'Master switch. When disabled, the entire feature is skipped. Requires restart.' },
+          desc: 'Master switch. When off, no recommendation is computed or applied, and the VQA panel and buttons are hidden. The Monitoring page stays. Settings it had changed go back to yours when the application closes. No restart.' },
         { path: 'Performance.Adaptive_Monitoring.enabled', label: 'Adaptive Monitoring', type: 'boolean',
           desc: 'Adjust monitoring frequency based on system load.' },
         { type: 'subgroup', label: 'Auto-Apply' },
@@ -1532,7 +1564,7 @@
           desc: 'Consecutive VQR cycles that must agree before VQO auto-applies the recommendation.' },
         { path: 'VideoQualityAutomation.cooldown_cycles', label: 'Cooldown Cycles', type: 'number', min: 0, max: 60,
           desc: 'After any apply or flag toggle, suppress auto-apply for N new VQR cycles to let workload settle.' },
-        { type: 'subgroup', label: 'Computer Monitoring' },
+        { type: 'subgroup', label: 'Computer Monitoring', always: true },
         { path: 'ComputerMonitoring.refresh_timer_sec', label: 'Refresh Interval', type: 'number', min: 10, max: 3600, unit: 'seconds',
           desc: 'How often the CPU/RAM/GPU snapshot is refreshed. This data feeds VQA recommendations.' }
       ],
