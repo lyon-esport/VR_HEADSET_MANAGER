@@ -1059,6 +1059,7 @@
         TokenHealed    = "Companion sur {0} : jeton renvoye via ADB apres des envois refuses a repetition (jeton {1}, serie {2})"
         SerialHealed   = "Companion sur {0} : numero de serie adb renvoye via ADB (l'application n'etait reconnue que par son adresse) - {1}"
         Adopt          = "Adopter"
+        AdoptCancel    = "Annuler"
         TileForeign    = "Companion rattache a un autre serveur VRHM"
         InstallBusy    = "Une autre installation du Companion est en cours, reessayez dans une minute"
         AutoLabel      = "MAJ auto"

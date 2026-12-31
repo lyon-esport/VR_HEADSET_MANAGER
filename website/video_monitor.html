@@ -525,6 +525,7 @@
       font-size: 12px;
       font-weight: 600;
     }
+    .foreign-notice .fn-actions { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
     .foreign-notice button {
       cursor: pointer;
       flex-shrink: 0;
@@ -536,10 +537,11 @@
       font-size: 12px;
       font-weight: 700;
     }
+    .foreign-notice button[data-adopt-cancel] { background: transparent; border-color: rgba(255,255,255,0.4); }
     .foreign-notice button:hover { background: rgba(245,158,11,0.5); }
     .foreign-notice button:disabled { opacity: 0.6; cursor: wait; }
     .cell.companion-foreign:not(.no-stream):not(.capture-black) .foreign-notice { display: flex; }
-    .cell.companion-foreign:not(.no-stream):not(.capture-black) .cell-bottom { bottom: 48px; }
+    .cell.companion-foreign:not(.no-stream):not(.capture-black) .cell-bottom { bottom: 84px; }
     .status-hidden.timer-hidden .foreign-notice { display: none !important; }   /* wall view without overlays */
 
     /* Local-only capture mode banner */
@@ -1270,6 +1272,8 @@
       }
       var adoptBtn = e.target.closest('[data-adopt]');
       if (adoptBtn) { e.stopPropagation(); adoptCompanion(adoptBtn); return; }
+      var cancelBtn = e.target.closest('[data-adopt-cancel]');
+      if (cancelBtn) { e.stopPropagation(); cancelAdopt(cancelBtn); return; }
       var launchBtn = e.target.closest('.launch-app-btn');
       if (launchBtn) { openLaunchModal(launchBtn.dataset.launchApp); return; }
       var setBtn = e.target.closest('[data-settings-headset]');
@@ -1285,6 +1289,21 @@
       var castBtn = e.target.closest('.cast-btn');
       if (castBtn) { e.stopPropagation(); openCastPanel(castBtn); }
     });
+
+    // "Cancel" of the foreign Companion notice: hides it on this browser only and leaves the Companion as it is.
+    // The owner URL is stored, so the notice comes back when the headset moves to yet another server.
+    var ADOPT_CANCEL_KEY = 'vrhm-adopt-cancelled';
+    var adoptCancelled = {};
+    try { adoptCancelled = JSON.parse(localStorage.getItem(ADOPT_CANCEL_KEY)) || {}; } catch (e) {}
+    function saveAdoptCancelled() {
+      try { localStorage.setItem(ADOPT_CANCEL_KEY, JSON.stringify(adoptCancelled)); } catch (e) {}
+    }
+    function cancelAdopt(btn) {
+      var cell = btn.closest('.cell');
+      adoptCancelled[btn.dataset.adoptCancel] = (headsetStatus[cell.dataset.display] || {}).foreignUrl || '';
+      saveAdoptCancelled();
+      applyOfflineState();
+    }
 
     // "Adopt" of the foreign Companion notice: same action as the headset settings (Connectivity).
     function adoptCompanion(btn) {
@@ -1363,6 +1382,7 @@
               foreign:    item.companion_notice || '',
               foreignUrl: item.companion_owner_url || '',
               adoptLabel: item.companion_adopt_label || 'Adopt',
+              adoptCancelLabel: item.companion_adopt_cancel_label || 'Cancel',
               adb:        item.adb,
               record:     !!item.record,
               runningApp: item.running_app || '',
@@ -1371,6 +1391,8 @@
               pttReady:   !!item.ptt_ready
             };
             autoRestartState[item.display_name] = item.scrcpy_auto_restart;
+            // Attached to this server again: a later change of server must be announced.
+            if (item.companion_owner === 'ours' && item.id in adoptCancelled) { delete adoptCancelled[item.id]; saveAdoptCancelled(); }
           });
           headsetStatus = newStatus;
           feedStatusFrames(items);
@@ -1491,14 +1513,15 @@
         // tile or already the expanded cell waiting for its first picture.
         cell.classList.toggle('starting',  !!stat.starting && !streaming);
         cell.classList.toggle('capture-black', !!stat.black && streaming);
-        cell.classList.toggle('companion-foreign', !!stat.foreign);
+        cell.classList.toggle('companion-foreign', !!stat.foreign && adoptCancelled[stat.id] !== stat.foreignUrl);
         if (stat.foreign) {
           var fn = cell.querySelector('.foreign-notice');
           if (fn) {
             fn.title = stat.foreignUrl;
             fn.querySelector('span').textContent = stat.foreign;
-            var ab = fn.querySelector('button');
+            var ab = fn.querySelector('[data-adopt]');
             if (!ab.disabled) ab.textContent = stat.adoptLabel;
+            fn.querySelector('[data-adopt-cancel]').textContent = stat.adoptCancelLabel;
           }
         }
         if (wasStream !== streaming) scaleNeeded = true;
@@ -2089,7 +2112,8 @@
         '</button>' +
         '<div class="offline-overlay">OFFLINE</div>' +
         '<div class="starting-overlay"><span class="spin"></span>Capture starting...</div>' +
-        '<div class="foreign-notice"><span></span><button type="button" data-adopt="' + id + '">Adopt</button></div>' +
+        '<div class="foreign-notice"><span></span><div class="fn-actions"><button type="button" data-adopt="' + id + '">Adopt</button>' +
+          '<button type="button" data-adopt-cancel="' + id + '">Cancel</button></div></div>' +
         '<div class="black-overlay"><span>Screen capture is not working properly, please restart the headset interface.</span>' +
           '<button type="button" data-reset-ui="' + id + '">Reset headset interface</button>' +
           '<button type="button" data-reboot-ui="' + id + '">Reboot headset</button></div>';

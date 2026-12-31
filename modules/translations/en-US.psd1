@@ -1059,6 +1059,7 @@
         TokenHealed    = "Companion on {0}: token re-sent over ADB after repeated rejected pushes (token {1}, serial {2})"
         SerialHealed   = "Companion on {0}: adb serial re-sent over ADB (the app was matched by address only) - {1}"
         Adopt          = "Adopt"
+        AdoptCancel    = "Cancel"
         TileForeign    = "Companion attached to another VRHM server"
         InstallBusy    = "Another Companion install is running, try again in a minute"
         AutoLabel      = "Auto-update"

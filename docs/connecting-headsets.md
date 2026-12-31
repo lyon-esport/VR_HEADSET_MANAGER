@@ -67,7 +67,7 @@ As soon as a registered headset is reachable (USB or WiFi), VRHM compares its Co
  Connectivity 
 →
  *Auto-update Companion* (console: headset panel, key **V**).
-- **Companion attached to another VRHM server:** it is never touched. A notice with an **Adopt** button appears at the bottom of its capture tile and in its Connectivity tab (console: key **C**). Adopting attaches it to this server and updates it.
+- **Companion attached to another VRHM server:** it is never touched. A notice with an **Adopt** button appears at the bottom of its capture tile and in its Connectivity tab (console: key **C**). Adopting attaches it to this server and updates it. **Cancel**, below Adopt on the tile, hides the notice in that browser and leaves the Companion on its server.
 - **ADB Auto Enable** (the former helper app) is no longer installed. VRHM removes it from a headset once the Companion works there.
 
 ### OpenHaptic Bridge (optional, Internet required)

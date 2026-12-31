@@ -893,6 +893,7 @@ function Invoke-RouteHeadsetsStatus {
                     companion_owner_url   = $(if ($owner) { [string]$owner.reportUrl } else { '' })
                     companion_notice      = $(if ($owner -and [string]$owner.state -eq 'foreign') { (Get-CompanionText -Key 'TileForeign' -Fallback 'Companion attached to another VRHM server') } else { '' })
                     companion_adopt_label = (Get-CompanionText -Key 'Adopt' -Fallback 'Adopt')
+                    companion_adopt_cancel_label = (Get-CompanionText -Key 'AdoptCancel' -Fallback 'Cancel')
                     plugged                      = $pw.plugged
                     batt_status          = $pw.batt_status
                     charge_counter_mah   = $pw.charge_counter_mah
